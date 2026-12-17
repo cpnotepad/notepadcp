@@ -105,7 +105,7 @@ Function SetupHome
   Pop $SetupSubtitle
   SetCtlColors $SetupSubtitle 52647B FFFFFF
 
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04000000" 0 30% 78% 40% 14% "$5"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04008080" 0 30% 78% 40% 14% "$5"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
 
@@ -192,7 +192,7 @@ Function SetupComplete
   ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04000000" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04008080" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
   Call SetupCreateClose

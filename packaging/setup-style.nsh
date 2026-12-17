@@ -231,6 +231,10 @@ Function SetupPaintButtonSurface
   System::Call 'gdi32::DeleteDC(p r4) i'
   System::Call 'user32::ReleaseDC(p $SetupPaintButton,p r3) i'
   System::Free $0
+  ; Use the same bitmap on the actual button. A native focus repaint or
+  ; accessibility redraw can no longer show an unstyled face underneath.
+  StrCmp $SetupPaintButton $SetupInstall 0 +2
+  SendMessage $SetupInstall 0xF7 ${IMAGE_BITMAP} $5 ; BM_SETIMAGE
   SendMessage $SetupPaintOverlay ${STM_SETIMAGE} ${IMAGE_BITMAP} $5 $6
   ShowWindow $SetupPaintOverlay ${SW_SHOW}
   System::Call 'user32::RedrawWindow(p $SetupPaintOverlay,p 0,p 0,i 0x101) i'
@@ -244,6 +248,7 @@ FunctionEnd
 
 Function SetupFreeButtonImages
   StrCmp $SetupPaintMainBmp "" free_close
+  SendMessage $SetupInstall 0xF7 ${IMAGE_BITMAP} 0 ; BM_SETIMAGE
   SendMessage $SetupInstallFace ${STM_SETIMAGE} ${IMAGE_BITMAP} 0 $0
   StrCmp $0 0 +3
   StrCmp $0 $SetupPaintMainBmp +2
