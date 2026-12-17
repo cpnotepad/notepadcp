@@ -1061,3 +1061,25 @@ fn selection_scope_counts_and_replaces_captures_in_one_undo_and_fails_closed_if_
     assert!(!s.app.doc().text().contains("风3"));
     s.snapshot("search-selection");
 }
+
+#[test]
+fn all_open_results_paginate_and_reveal_a_match_below_the_viewport() {
+    let mut s = Desktop::new(850., 550.);
+    let text = (0..135)
+        .map(|i| format!("row {i} needle\n"))
+        .collect::<String>();
+    s.app.doc_mut().insert(&text);
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.app.search.value = "needle".into();
+    s.app.open_results();
+    s.app.search.result_page = 1;
+    s.settle();
+    assert_eq!(s.app.search.hits.len(), 135);
+    assert_eq!(s.app.search.result_page, 1);
+    assert!(s.app.open_search_hit(125));
+    s.settle();
+    assert_eq!(s.app.doc().line_index(s.app.doc().cursor()), 125);
+    assert_eq!(s.app.doc().selected_text(), "needle");
+    assert!(s.app.tab().view.y > 0.);
+    s.snapshot("search-paginated");
+}
