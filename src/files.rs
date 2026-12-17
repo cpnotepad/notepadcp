@@ -478,6 +478,9 @@ impl Editor {
     }
 
     pub fn begin_flow(&mut self, ui: &mut Ui<'_>, flow: Flow) {
+        if matches!(flow, Flow::Close | Flow::CloseAll) && !self.can_close_tab(self.current) {
+            return;
+        }
         if flow == Flow::Idle || self.flow != Flow::Idle || self.picker.is_some() {
             return;
         }

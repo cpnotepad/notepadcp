@@ -429,7 +429,18 @@ fn tab_indents_without_losing_keyboard_focus() {
 fn column_modal_and_repeatable_edit_use_the_same_range() {
     let mut s = Desktop::new(700., 430.);
     s.open("columns.txt", "alpha\nbeta\ngamma\n");
-    s.shortcut("alt-c");
+    let binding = Cmd::Column.binding().unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(binding, Shortcut::parse("ctrl-alt-c").unwrap());
+        s.shortcut("alt-c");
+        s.text("ç");
+        assert_eq!(s.app.modal, Modal::None);
+        assert!(s.app.doc().text().starts_with("çalpha"));
+        s.shortcut("mod-z");
+    }
+    assert!(binding.mods.alt);
+    s.shortcut(&binding.to_text().unwrap());
     s.settle();
     assert_eq!(s.app.modal, Modal::Column);
     s.app.column.number = true;
@@ -533,4 +544,42 @@ fn file_session_picker_requires_confirmation_and_cancel_preserves_buffers() {
     assert!(other.app.pending_session.is_none());
     assert_eq!(other.app.doc().text(), "keep");
     assert!(other.app.doc().is_dirty());
+}
+
+#[test]
+fn a_single_blank_tab_is_not_closable_or_renumbered() {
+    let mut s = Desktop::new(925., 580.);
+    let original = s.app.tab().id;
+    let label = s.app.tab().name.clone();
+    let number = s.app.untitled;
+    assert!(!s.app.enabled(Cmd::Close));
+    assert!(!s.app.enabled(Cmd::CloseAll));
+    assert!(!s.app.enabled(Cmd::CloseOthers));
+    let (_, left, width) = s.app.tab_hits[0];
+    for _ in 0..4 {
+        s.click(left + width - 14., 70.);
+        s.shortcut("mod-w");
+        s.shortcut("mod-shift-w");
+        s.shortcut("mod-f4");
+        assert_eq!(s.app.tab().id, original);
+        assert_eq!(s.app.tab().name, label);
+        assert_eq!(s.app.untitled, number);
+        assert_eq!(s.app.tabs.len(), 1);
+    }
+    s.shortcut("mod-n");
+    assert!(s.app.enabled(Cmd::CloseOthers));
+    s.shortcut("mod-w");
+    assert_eq!(s.app.tab().id, original);
+    assert_eq!(s.app.untitled, number + 1);
+    s.text("This tab should still ask before closing.");
+    assert!(s.app.enabled(Cmd::Close));
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.tab().id, original);
+    assert!(s.app.doc().text().starts_with("This tab"));
+    assert!(!s.app.close_requested(Window::MAIN));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
 }

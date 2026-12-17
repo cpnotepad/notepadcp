@@ -382,6 +382,15 @@ impl Editor {
         self.current = index;
         self.focus_editor = true;
     }
+    pub fn can_close_tab(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|t| {
+            self.tabs.len() > 1
+                || t.doc.path().is_some()
+                || t.dirty()
+                || !t.doc.text().is_empty()
+                || t.snapshot.is_some()
+        })
+    }
     pub fn new_tab(&mut self) {
         self.untitled += 1;
         let name = format!("{} {}", self.tr("新文件", "new"), self.untitled);

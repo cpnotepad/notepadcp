@@ -293,7 +293,8 @@ impl Editor {
                     {
                         self.activate(from);
                         self.move_tab(from, i);
-                    } else if resp.middle_clicked() || at >= x + w - 23. {
+                    } else if self.can_close_tab(i) && (resp.middle_clicked() || at >= x + w - 23.)
+                    {
                         self.activate(i);
                         self.command(ui, Cmd::Close);
                     } else {
@@ -387,16 +388,18 @@ impl Editor {
                 if selected { sk.ink } else { sk.muted },
                 r,
             );
-            if self.tab_hover == Some((i, true)) {
-                f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
+            if self.can_close_tab(i) {
+                if self.tab_hover == Some((i, true)) {
+                    f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
+                }
+                self.icons.draw(
+                    f,
+                    "tab-close",
+                    sk.set,
+                    Rect::new(x + width - 19., mid - 6., 12., 12.),
+                    r,
+                );
             }
-            self.icons.draw(
-                f,
-                "tab-close",
-                sk.set,
-                Rect::new(x + width - 19., mid - 6., 12., 12.),
-                r,
-            );
         }
         for (n, id) in ["previous", "next", "new"].iter().enumerate() {
             let x = area.x + area.w - 75. + n as f32 * 25.;

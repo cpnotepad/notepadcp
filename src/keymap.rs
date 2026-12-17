@@ -38,9 +38,11 @@ fn safe_shortcut(input: &str) -> Option<Shortcut> {
     let raw = input
         .trim()
         .to_ascii_lowercase()
-        .replace('+', "-")
-        .replace("ctrl-", "mod-")
-        .replace("command-", "mod-");
+        .replace("ctrl+", "mod-")
+        .replace("control+", "ctrl-")
+        .replace("command+", "mod-")
+        .replace("option+", "alt-")
+        .replace('+', "-");
     let shortcut = Shortcut::parse(&raw)?;
     let text = shortcut.to_text()?;
     let key = text.split('-').next_back().unwrap_or("");
@@ -50,6 +52,16 @@ fn safe_shortcut(input: &str) -> Option<Shortcut> {
         .is_some_and(|n| (1..=12).contains(&n));
     let printable = key.len() == 1 || key == "space" || text.ends_with("--");
     if !(function || (printable && (shortcut.mods.ctrl || shortcut.mods.cmd || shortcut.mods.alt)))
+    {
+        return None;
+    }
+    // On macOS, an Option-only character is text (for instance Option+C inserts ç).
+    // Refuse custom bindings that would claim a printable system input chord.
+    if cfg!(target_os = "macos")
+        && printable
+        && shortcut.mods.alt
+        && !shortcut.mods.ctrl
+        && !shortcut.mods.cmd
     {
         return None;
     }

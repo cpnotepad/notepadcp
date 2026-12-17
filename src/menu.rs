@@ -16,7 +16,17 @@ macro_rules! commands {
    pub fn label(self,english:bool)->&'static str{let (zh,en,_,_)=self.info();if english{en}else{zh}}
    pub fn key(self)->&'static str{match self{$(Self::$id=>stringify!($id)),*}}
    pub fn icon(self)->&'static str{self.info().3}
-   pub fn binding(self)->Option<Shortcut>{Shortcut::parse(self.info().2)}
+   pub fn binding(self)->Option<Shortcut>{
+      #[cfg(target_os="macos")]
+      {
+       let apple=match self {
+        Self::Column=>Some("ctrl-alt-c"), Self::FoldAll=>Some("ctrl-alt-0"),
+        Self::UnfoldAll=>Some("ctrl-alt-shift-0"), _=>None,
+       };
+       if let Some(apple)=apple {return Shortcut::parse(apple);}
+      }
+      Shortcut::parse(self.info().2)
+   }
   }
  };
 }
@@ -164,6 +174,7 @@ impl Editor {
             SaveSession => self.tabs.iter().any(|t| t.doc.path().is_some()),
             SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
             Reload | CopyPath | CopyFolder => doc.path().is_some(),
+            Close | CloseAll => self.can_close_tab(self.current),
             CloseOthers => self.tabs.len() > 1,
             Next | Previous => self.tabs.len() > 1,
             SwitchView => self.secondary.is_some(),
