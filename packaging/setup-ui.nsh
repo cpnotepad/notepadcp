@@ -88,6 +88,7 @@ Function SetupHome
   StrCmp $SetupDialog error 0 +2
   Abort
   StrCpy $SetupMode "home"
+  ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
 
@@ -104,7 +105,7 @@ Function SetupHome
   Pop $SetupSubtitle
   SetCtlColors $SetupSubtitle 52647B FFFFFF
 
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x04000000" 0 30% 78% 40% 14% "$5"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04000000" 0 30% 78% 40% 14% "$5"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
 
@@ -130,9 +131,12 @@ Function SetupHome
 
   Call SetupCreateClose
   Call SetupOptionsLayout
+  ; The native button becomes visible only after its branded face exists.
+  ShowWindow $SetupInstall ${SW_SHOW}
+  ${NSD_SetFocus} $SetupInstall
+  Call SetupRepaint
   ${NSD_CreateTimer} SetupVisiblePaint 20
   ${NSD_CreateTimer} SetupButtonTick 50
-  ${NSD_SetFocus} $SetupInstall
   nsDialogs::Show
 FunctionEnd
 
@@ -188,10 +192,12 @@ Function SetupComplete
   ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x04000000" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04000000" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
   Call SetupCreateClose
+  Call SetupRepaint
+  ShowWindow $SetupInstall ${SW_SHOW}
   ${NSD_SetFocus} $SetupInstall
   Call SetupRepaint
   ; Reveal the completion status only after its button surfaces are ready.
