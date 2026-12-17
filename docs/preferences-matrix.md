@@ -8,7 +8,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Toolbar | Visibility and theme default, compact or large size | Custom button sets and ordering |
 | Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, optional close buttons, independently configurable middle/double-click close | Vertical and multiline bars, inactive coloring |
 | Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
-| Editing 2 | Wrapping, current-line fill, adjustable caret blink including steady mode, optional scroll beyond the last visual row | Caret width and shape choices |
+| Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row | Wrap indent modes and copy/cut without a selection |
 | Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
 | Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
 | New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |

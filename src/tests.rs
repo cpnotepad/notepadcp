@@ -2264,3 +2264,84 @@ fn legacy_session_dialog_loads_saved_files_and_keeps_dirty_buffers_and_originals
         "existing"
     );
 }
+
+#[test]
+fn caret_shape_and_line_indicator_render_and_persist_at_editor_scale() {
+    use crate::preferences::{CaretShape, CurrentLine};
+    let mut s = Desktop::new(760., 480.);
+    s.text("界X");
+    s.app.prefs.caret_blink = 0;
+    s.app.prefs.current_line = Some(CurrentLine::None);
+    s.app.prefs.caret_shape = CaretShape::Hidden;
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.settle();
+    assert!(s.app.tab().view.focused);
+    let rect = s.app.tab().view.rect;
+    let (caret_x, caret_y) = s.app.tab().view.caret_xy(s.app.doc());
+    let height = s.app.tab().view.line_height() as usize;
+    let (x, y) = ((caret_x + rect.x) as usize, (caret_y + rect.y) as usize);
+    let width = s.surface.snapshot().width as usize;
+    let hidden = s.surface.snapshot().pixels.to_vec();
+    s.app.prefs.caret_shape = CaretShape::Thick;
+    s.settle();
+    let thick = s.surface.snapshot().pixels.to_vec();
+    s.app.prefs.caret_shape = CaretShape::Block;
+    s.settle();
+    let block = s.surface.snapshot().pixels.to_vec();
+    let changed = |snapshot: &[u32], left: usize, right: usize, top: usize, bottom: usize| {
+        (top..bottom)
+            .flat_map(|row| (left..right).map(move |col| row * width + col))
+            .filter(|&pos| hidden[pos] != snapshot[pos])
+            .count()
+    };
+    let thick_changed = changed(&thick, x, x + 22, y, y + height);
+    let block_changed = changed(&block, x, x + 22, y, y + height);
+    assert!(thick_changed > 10, "three-pixel bar must be painted");
+    assert!(
+        block_changed > thick_changed * 2,
+        "block must cover the wide glyph"
+    );
+    s.app.prefs.current_line = Some(CurrentLine::Frame);
+    s.app.prefs.line_frame_width = 3;
+    s.snapshot("current-line-frame-and-block-caret");
+    let frame = s.surface.snapshot();
+    assert!(
+        changed(frame.pixels.as_slice(), x + 28, x + 150, y, y + height) > 100,
+        "current-line frame must paint beyond the glyph itself"
+    );
+    assert!(s.app.save_settings());
+    let reopened = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert_eq!(reopened.prefs.caret_shape, CaretShape::Block);
+    assert_eq!(reopened.prefs.current_line_indicator(), CurrentLine::Frame);
+    assert_eq!(reopened.prefs.line_frame_width, 3);
+    let legacy: crate::persistence::Preferences =
+        serde_json::from_str(r#"{"mark_current":false}"#).unwrap();
+    assert_eq!(legacy.current_line_indicator(), CurrentLine::None);
+    assert_eq!(legacy.caret_shape, CaretShape::Thin);
+}
+
+#[test]
+fn right_click_can_preserve_a_selection_without_modifying_the_document() {
+    let mut s = Desktop::new(800., 510.);
+    s.text("select here");
+    let revision = s.app.doc().revision();
+    let rect = s.app.tab().view.rect;
+    let outside = (rect.x + 180., rect.y + 7.);
+    let click = |s: &mut Desktop| {
+        s.ctx.input.pointer = Some(outside);
+        s.frame();
+        s.ctx.input.secondary = true;
+        s.settle();
+    };
+    s.app.prefs.keep_right_click_selection = true;
+    s.app.doc_mut().set_selection(0, 6).unwrap();
+    click(&mut s);
+    assert_eq!(s.app.doc().selection(), 0..6);
+    s.key(Key::Escape);
+    s.settle();
+    s.app.prefs.keep_right_click_selection = false;
+    click(&mut s);
+    assert!(s.app.doc().selection().is_empty());
+    assert_eq!(s.app.doc().revision(), revision);
+    assert_eq!(s.app.doc().text(), "select here");
+}

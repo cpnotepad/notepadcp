@@ -9,6 +9,27 @@ use notepadcp_plugins::PluginManager;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CurrentLine {
+    None,
+    #[default]
+    Background,
+    Frame,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaretShape {
+    Hidden,
+    #[default]
+    Thin,
+    Medium,
+    Thick,
+    Block,
+    BlockAfter,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Indentation {
     pub width: usize,
@@ -38,6 +59,14 @@ impl Tab {
 }
 
 impl Preferences {
+    pub(crate) fn current_line_indicator(&self) -> CurrentLine {
+        self.current_line.unwrap_or(if self.mark_current {
+            CurrentLine::Background
+        } else {
+            CurrentLine::None
+        })
+    }
+
     pub(crate) fn default_indentation(&self) -> Indentation {
         Indentation {
             width: self.tab,
@@ -101,6 +130,7 @@ impl Preferences {
         self.completion_chars = self.completion_chars.clamp(1, 8);
         self.backup_secs = self.backup_secs.clamp(2, 300);
         self.caret_blink = self.caret_blink.min(2000);
+        self.line_frame_width = self.line_frame_width.clamp(1, 4);
     }
     pub(crate) fn picker_directory<'a>(&'a self, current: Option<&'a Path>) -> Option<&'a Path> {
         let candidate = match self.folder_mode {
@@ -231,6 +261,7 @@ impl Editor {
         let mut changed = false;
         let mut search_changed = false;
         let mut scroll_changed = false;
+        let mut surface_changed = false;
         let h = (ui.window_size().1 - 160.).clamp(165., 440.);
         ui.row().w_fill().gap(14).children(|ui| {
             ui.scroll().w(125.).h(h).scrollbar_gutter().children(|ui| {
@@ -366,13 +397,74 @@ impl Editor {
                                         t("允许滚动超过最后一行", "Scroll beyond the last line"),
                                     )
                                     .changed();
-                                check!(mark_current, "高亮当前行", "Highlight current line");
-                                number!(
-                                    caret_blink,
-                                    0usize..=2000,
+                                ui.text(t("当前行指示", "Current line indicator")).muted();
+                                let mut indicator = self.prefs.current_line_indicator();
+                                if ui
+                                    .select(
+                                        &mut indicator,
+                                        &[
+                                            (CurrentLine::None, t("不显示", "None")),
+                                            (
+                                                CurrentLine::Background,
+                                                t("背景高亮", "Highlight background"),
+                                            ),
+                                            (CurrentLine::Frame, t("边框", "Frame")),
+                                        ],
+                                    )
+                                    .changed()
+                                {
+                                    self.prefs.mark_current = indicator != CurrentLine::None;
+                                    self.prefs.current_line = Some(indicator);
+                                    surface_changed = true;
+                                }
+                                if indicator == CurrentLine::Frame {
+                                    ui.text(t("边框宽度（像素）", "Frame width (px)")).muted();
+                                    surface_changed |= ui
+                                        .number_input(&mut self.prefs.line_frame_width, 1usize..=4)
+                                        .w(100)
+                                        .small()
+                                        .changed();
+                                }
+                                ui.text(t("光标宽度与形状", "Caret width and shape"))
+                                    .muted();
+                                surface_changed |= ui
+                                    .select(
+                                        &mut self.prefs.caret_shape,
+                                        &[
+                                            (CaretShape::Thin, "1 px"),
+                                            (CaretShape::Medium, "2 px"),
+                                            (CaretShape::Thick, "3 px"),
+                                            (CaretShape::Block, t("方块（选区内）", "Block")),
+                                            (
+                                                CaretShape::BlockAfter,
+                                                t("方块（选区后）", "Block after"),
+                                            ),
+                                            (
+                                                CaretShape::Hidden,
+                                                t("0 px（隐藏）", "0 px (hidden)"),
+                                            ),
+                                        ],
+                                    )
+                                    .changed();
+                                ui.text(t(
                                     "光标闪烁周期（毫秒，0 为常亮）",
-                                    "Caret blink interval (ms, 0 for steady)"
-                                );
+                                    "Caret blink interval (ms, 0 for steady)",
+                                ))
+                                .muted();
+                                surface_changed |= ui
+                                    .number_input(&mut self.prefs.caret_blink, 0usize..=2000)
+                                    .w(100)
+                                    .small()
+                                    .changed();
+                                surface_changed |= ui
+                                    .checkbox(
+                                        &mut self.prefs.keep_right_click_selection,
+                                        t(
+                                            "在选区外右键时保留选区",
+                                            "Keep selection when right-clicking outside it",
+                                        ),
+                                    )
+                                    .changed();
                             }
                             5 => {
                                 check!(numbers, "显示行号", "Show line numbers");
@@ -552,6 +644,11 @@ impl Editor {
                 });
             });
         });
+        if surface_changed {
+            // Paint and pointer preferences apply without resetting scroll or focus.
+            self.prefs.validate_extra();
+            self.changed_settings = true;
+        }
         if scroll_changed {
             // The pane updates its scroll limits each frame. Do not reveal
             // the caret and jump to a different part of the document.

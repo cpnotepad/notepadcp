@@ -5,6 +5,7 @@ use crate::{
     editing::{self, Edit},
     menu::Cmd,
     persistence::Preferences,
+    preferences::{CaretShape, CurrentLine},
 };
 use cpui::{Color, CursorIcon, Font, Frame, Key, Rect, Response, Sizing, Ui};
 use notepadcp_core::Document;
@@ -29,6 +30,58 @@ fn fold_width(p: &Preferences) -> f32 {
 fn edge_position(column: usize, text_start: f32, cell: f32, body: Rect) -> Option<f32> {
     let x = text_start + column as f32 * cell;
     (column != 0 && x >= body.x && x < body.x + body.w).then_some(x)
+}
+
+fn editor_caret_position(doc: &Document, shape: CaretShape) -> usize {
+    let cursor = doc.cursor();
+    if shape == CaretShape::Block
+        && !doc.overwrite()
+        && doc.anchor() < cursor
+        && let Some((previous, _)) = doc.text()[..cursor].grapheme_indices(true).next_back()
+    {
+        return previous;
+    }
+    cursor
+}
+fn editor_caret_rect(
+    shape: CaretShape,
+    x: f32,
+    y: f32,
+    height: f32,
+    span: f32,
+    overwrite: bool,
+) -> Option<Rect> {
+    if shape == CaretShape::Hidden {
+        return None;
+    }
+    if overwrite {
+        return Some(Rect::new(x, y + height - 3., span, 2.));
+    }
+    let width = match shape {
+        CaretShape::Hidden => return None,
+        CaretShape::Thin => 1.,
+        CaretShape::Medium => 2.,
+        CaretShape::Thick => 3.,
+        CaretShape::Block | CaretShape::BlockAfter => span,
+    };
+    Some(Rect::new(x, y + 1., width, height - 2.))
+}
+fn line_frame(f: &mut Frame<'_>, area: Rect, width: f32, first: bool, last: bool, color: Color) {
+    let width = width.min(area.w / 2.).min(area.h / 2.);
+    f.rect(Rect::new(area.x, area.y, width, area.h), color);
+    f.rect(
+        Rect::new(area.x + area.w - width, area.y, width, area.h),
+        color,
+    );
+    if first {
+        f.rect(Rect::new(area.x, area.y, area.w, width), color);
+    }
+    if last {
+        f.rect(
+            Rect::new(area.x, area.y + area.h - width, area.w, width),
+            color,
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -355,16 +408,18 @@ impl View {
         self.height
     }
     pub fn caret_xy(&self, doc: &Document) -> (f32, f32) {
-        let n = self.row_at(doc, doc.cursor());
-        let row = self.row(doc, n);
-        let pos = doc.cursor().clamp(row.start, row.end);
+        let (n, _, _, column) = self.caret_grid(doc, doc.cursor());
         (
-            self.gutter
-                + PAD
-                + columns(&doc.text()[row.start..pos], doc.tab_width()) as f32 * self.cell
-                - self.x,
+            self.gutter + PAD + column as f32 * self.cell - self.x,
             n as f32 * self.height - self.y,
         )
+    }
+    fn caret_grid(&self, doc: &Document, position: usize) -> (usize, Row, usize, usize) {
+        let n = self.row_at(doc, position);
+        let row = self.row(doc, n);
+        let at = position.clamp(row.start, row.end);
+        let column = columns(&doc.text()[row.start..at], doc.tab_width());
+        (n, row, at, column)
     }
     fn row_for_y(&self, doc: &Document, y: f32) -> Row {
         let n = ((y + self.y).max(0.) / self.height).floor() as usize;
@@ -538,7 +593,8 @@ impl Editor {
             v.caret_on = blink == 0
                 || (elapsed / u128::from(blink)).is_multiple_of(2)
                 || !v.preedit.is_empty();
-            if blink != 0 {
+            if blink != 0 && (self.prefs.caret_shape != CaretShape::Hidden || !v.preedit.is_empty())
+            {
                 ui.request_repaint_after(Duration::from_millis(
                     blink - (elapsed % u128::from(blink)) as u64,
                 ));
@@ -790,6 +846,16 @@ impl Editor {
                 ui.grab(resp);
                 return;
             }
+            if resp.secondary_clicked()
+                && self.prefs.keep_right_click_selection
+                && x >= v.gutter
+                && x < area.w - BAR
+                && y < area.h - BAR
+                && (!d.selection().is_empty() || tab.multi.active(d))
+            {
+                v.last_input = Instant::now();
+                return; // Let the normal context-menu handler consume the click.
+            }
             if x < area.w - BAR && y < area.h - BAR {
                 tab.multi.clear();
             }
@@ -946,7 +1012,7 @@ impl Editor {
         } else {
             ""
         };
-        let (cx, cy) = v.caret_xy(d);
+        let line_indicator = self.prefs.current_line_indicator();
         let edge = sk.line;
         let first = (v.y / v.height).floor().max(0.) as usize;
         let last = (first + v.visible() + 2).min(v.count(d));
@@ -974,7 +1040,7 @@ impl Editor {
                 let baseline = y + v.baseline;
                 let current = r.line == cursor_line && active;
                 let first_segment = r.start == d.line_start(r.line);
-                if self.prefs.mark_current && current {
+                if line_indicator == CurrentLine::Background && current {
                     let color = if let Some(modern) = sk.modern {
                         modern.line_highlight
                     } else if sk.classic && !sk.dark {
@@ -984,7 +1050,7 @@ impl Editor {
                     };
                     f.rect(Rect::new(left, y, body.w, v.height), color);
                 }
-                if self.prefs.mark_current
+                if line_indicator != CurrentLine::None
                     && current
                     && let Some(x) = edge_position(self.prefs.edge_column, text_start, v.cell, body)
                 {
@@ -1214,19 +1280,37 @@ impl Editor {
                             .take_while(|s| s.range.end <= r.end)
                         {
                             let pos = s.range.end;
-                            if pos == cursor && s.pad == 0 {
+                            if (pos == cursor && s.pad == 0) || v.row_at(d, pos) != n {
                                 continue;
                             }
-                            let at = columns(&d.text()[r.start..pos], d.tab_width()) + s.pad;
-                            f.rect(
-                                Rect::new(
-                                    text_start + v.cell * at as f32,
-                                    y + 1.,
-                                    1.5,
-                                    v.height - 2.,
-                                ),
-                                Color::hex(theme.caret),
-                            );
+                            let column = columns(&d.text()[r.start..pos], d.tab_width()) + s.pad;
+                            let unit = d.text()[pos..r.end]
+                                .graphemes(true)
+                                .next()
+                                .unwrap_or_default();
+                            let span = width(unit, column, d.tab_width()) as f32 * v.cell;
+                            if let Some(rect) = editor_caret_rect(
+                                self.prefs.caret_shape,
+                                text_start + v.cell * column as f32,
+                                y,
+                                v.height,
+                                span,
+                                d.overwrite(),
+                            ) {
+                                let color = Color::hex(theme.caret);
+                                f.rect(
+                                    rect,
+                                    if matches!(
+                                        self.prefs.caret_shape,
+                                        CaretShape::Block | CaretShape::BlockAfter
+                                    ) && !d.overwrite()
+                                    {
+                                        color.alpha(0.58)
+                                    } else {
+                                        color
+                                    },
+                                );
+                            }
                         }
                     }
                     let end = text_start + v.cell * col as f32;
@@ -1272,26 +1356,76 @@ impl Editor {
                         f.rect(Rect::new(body.x, y + v.height - 1., body.w, 1.), sk.line);
                     }
                 });
+                if current && line_indicator == CurrentLine::Frame {
+                    f.within(body, |f| {
+                        line_frame(
+                            f,
+                            Rect::new(left, y, body.w, v.height),
+                            self.prefs.line_frame_width as f32,
+                            first_segment,
+                            r.end == d.line_end(r.line),
+                            sk.paper.mix(sk.accent, 0.68),
+                        )
+                    });
+                }
             }
             if active && v.focused {
-                let x = area.x + cx;
-                let y = area.y + cy;
+                let composing = !v.preedit.is_empty();
+                let shape = if composing {
+                    CaretShape::Thin
+                } else {
+                    self.prefs.caret_shape
+                };
+                let position = editor_caret_position(d, shape);
+                let (n, row, cell_position, column) = v.caret_grid(d, position);
+                let x = text_start + column as f32 * v.cell;
+                let y = area.y + n as f32 * v.height - v.y;
+                let unit = d.text()[cell_position..row.end]
+                    .graphemes(true)
+                    .next()
+                    .unwrap_or_default();
+                let cells = width(unit, column, d.tab_width());
+                let overwrite = d.overwrite() && !composing;
                 f.within(body, |f| {
                     let mut caret = x;
-                    if !v.preedit.is_empty() {
+                    if composing {
                         let needed = f.measure(font, &v.preedit);
                         f.rect(Rect::new(x, y, needed + 3., v.height), sk.paper);
                         f.text(font, (x, y + v.baseline), &v.preedit, sk.ink, body);
                         f.rect(Rect::new(x, y + v.height - 1., needed, 1.), sk.accent);
                         caret += f.measure(font, &v.preedit[..v.preedit_cursor]);
                     }
-                    if v.caret_on {
-                        let r = if d.overwrite() {
-                            Rect::new(caret, y + v.height - 3., v.cell, 2.)
-                        } else {
-                            Rect::new(caret, y + 1., 1.5, v.height - 2.)
-                        };
-                        f.rect(r, Color::hex(theme.caret));
+                    if v.caret_on
+                        && let Some(rect) = editor_caret_rect(
+                            shape,
+                            caret,
+                            y,
+                            v.height,
+                            cells as f32 * v.cell,
+                            overwrite,
+                        )
+                    {
+                        f.rect(rect, Color::hex(theme.caret));
+                        if !overwrite
+                            && matches!(shape, CaretShape::Block | CaretShape::BlockAfter)
+                            && !unit.is_empty()
+                            && unit != "\t"
+                        {
+                            let text = if unit.starts_with(char::is_control) {
+                                "□"
+                            } else {
+                                unit
+                            };
+                            f.cell_text(
+                                font,
+                                (caret, y + v.baseline),
+                                v.cell,
+                                cells,
+                                text,
+                                sk.paper,
+                                body,
+                            );
+                        }
                     }
                 });
             }
@@ -1337,6 +1471,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn block_and_block_after_respect_the_selection_direction() {
+        let mut doc = Document::from_text("ab界c");
+        doc.set_selection(0, 5).unwrap();
+        assert_eq!(editor_caret_position(&doc, CaretShape::Block), 2);
+        assert_eq!(editor_caret_position(&doc, CaretShape::BlockAfter), 5);
+        doc.set_selection(5, 2).unwrap();
+        assert_eq!(editor_caret_position(&doc, CaretShape::Block), 2);
+        assert_eq!(editor_caret_position(&doc, CaretShape::BlockAfter), 2);
+        let r = editor_caret_rect(CaretShape::Thick, 10., 20., 18., 16., false).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (10., 21., 3., 16.));
+        let r = editor_caret_rect(CaretShape::Thick, 10., 20., 18., 16., true).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (10., 35., 16., 2.));
+        assert!(editor_caret_rect(CaretShape::Hidden, 10., 20., 18., 16., false).is_none());
+    }
+
     #[test]
     fn grapheme_projection() {
         let s = "A\t中e\u{301}🥽";
