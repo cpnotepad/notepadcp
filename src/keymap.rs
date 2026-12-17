@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 pub struct Mapper {
     pub filter: String,
     editing: Option<Cmd>,
+    plugin_mode: bool,
+    editing_plugin: Option<String>,
     value: String,
     error: String,
 }
@@ -31,7 +33,7 @@ impl Cmd {
     }
 }
 
-fn safe_shortcut(input: &str) -> Option<Shortcut> {
+pub(crate) fn safe_shortcut(input: &str) -> Option<Shortcut> {
     if input.len() > 52 {
         return None;
     }
@@ -157,6 +159,17 @@ impl Editor {
             );
             return false;
         }
+        if let Some(chord) = shortcut
+            && self
+                .plugins
+                .commands()
+                .any(|p| self.plugin_binding(p.id) == Some(chord))
+        {
+            self.mapper.error = self
+                .tr("快捷键已分配给插件", "Shortcut is assigned to a plugin")
+                .into();
+            return false;
+        }
         if cmd.binding() == shortcut {
             self.prefs.shortcuts.remove(cmd.key());
         } else {
@@ -173,6 +186,42 @@ impl Editor {
     pub fn shortcut_mapper(&mut self, ui: &mut Ui<'_>) {
         let english = self.prefs.english;
         let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        if let Some(id) = self.mapper.editing_plugin.clone() {
+            let name = self
+                .plugins
+                .commands()
+                .find(|p| p.id == id)
+                .map(|p| p.name.to_owned());
+            if let Some(name) = name {
+                ui.text(name).font_semibold();
+                ui.text_input(&mut self.mapper.value)
+                    .w_fill()
+                    .autofocus()
+                    .placeholder("Ctrl+Shift+K");
+                ui.text(tr("留空可解除快捷键。", "Leave empty to unbind."))
+                    .muted()
+                    .text_sm();
+                if !self.mapper.error.is_empty() {
+                    ui.text(&self.mapper.error).text_sm();
+                }
+                ui.row().gap(8).w_fill().justify_end().children(|ui| {
+                    if ui.button(tr("返回", "Back")).small().ghost().clicked() {
+                        self.mapper.editing_plugin = None;
+                    }
+                    if ui.button(tr("应用", "Apply")).small().primary().clicked() {
+                        match self.set_plugin_binding(&id, &self.mapper.value.clone()) {
+                            Ok(()) => {
+                                self.mapper.editing_plugin = None;
+                                self.mapper.error.clear();
+                            }
+                            Err(e) => self.mapper.error = e,
+                        }
+                    }
+                });
+                return;
+            }
+            self.mapper.editing_plugin = None;
+        }
         if let Some(cmd) = self.mapper.editing {
             ui.text(cmd.label(english)).font_semibold();
             ui.text_input(&mut self.mapper.value)
@@ -198,7 +247,12 @@ impl Editor {
                     .outline()
                     .clicked()
                 {
-                    self.set_shortcut(cmd, cmd.info().2);
+                    self.set_shortcut(
+                        cmd,
+                        &cmd.binding()
+                            .and_then(Shortcut::to_text)
+                            .unwrap_or_default(),
+                    );
                 }
                 if ui.button(tr("应用", "Apply")).small().primary().clicked() {
                     self.set_shortcut(cmd, &self.mapper.value.clone());
@@ -206,12 +260,81 @@ impl Editor {
             });
             return;
         }
+        ui.row().items_center().gap(8).children(|ui| {
+            for (value, label) in [
+                (false, tr("主程序命令", "Editor commands")),
+                (true, tr("插件命令", "Plugin commands")),
+            ] {
+                let button = ui.button(label).small();
+                if (if self.mapper.plugin_mode == value {
+                    button.primary()
+                } else {
+                    button.ghost()
+                })
+                .clicked()
+                {
+                    self.mapper.plugin_mode = value;
+                    self.mapper.filter.clear();
+                }
+            }
+        });
         ui.text_input(&mut self.mapper.filter)
             .w_fill()
             .placeholder(tr("筛选命令或快捷键", "Filter commands or shortcuts"));
         let query = self.mapper.filter.trim().to_lowercase();
         let h = (ui.window_size().1 - 195.).clamp(126., 420.);
         ui.scroll().h(h).w_fill().scrollbar_gutter().children(|ui| {
+            if self.mapper.plugin_mode {
+                let entries = self
+                    .plugins
+                    .commands()
+                    .map(|p| (p.id.to_owned(), p.name.to_owned(), p.plugin_name.to_owned()))
+                    .collect::<Vec<_>>();
+                for (id, name, plugin) in entries {
+                    let key = self
+                        .plugin_binding(&id)
+                        .map(|k| k.to_string())
+                        .unwrap_or_default();
+                    if !query.is_empty()
+                        && ![&id, &name, &plugin, &key]
+                            .iter()
+                            .any(|s| s.to_lowercase().contains(&query))
+                    {
+                        continue;
+                    }
+                    ui.key(&id, |ui| {
+                        ui.row()
+                            .items_center()
+                            .w_fill()
+                            .gap(7)
+                            .py(2)
+                            .children(|ui| {
+                                ui.column().w_fill().gap(1).children(|ui| {
+                                    ui.text(&name).truncate().w_fill();
+                                    ui.text(&plugin).truncate().w_fill().muted().text_sm();
+                                });
+                                if !key.is_empty() {
+                                    ui.kbd(&key);
+                                }
+                                if ui
+                                    .button(tr("修改", "Edit"))
+                                    .small()
+                                    .outline()
+                                    .w(60)
+                                    .clicked()
+                                {
+                                    self.mapper.editing_plugin = Some(id.clone());
+                                    self.mapper.value = self
+                                        .plugin_binding(&id)
+                                        .and_then(Shortcut::to_text)
+                                        .unwrap_or_default();
+                                    self.mapper.error.clear();
+                                }
+                            });
+                    });
+                }
+                return;
+            }
             for &cmd in Cmd::ALL {
                 let label = cmd.label(english);
                 let key = self.binding(cmd).map(|k| k.to_string()).unwrap_or_default();

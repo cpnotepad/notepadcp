@@ -10,6 +10,8 @@ const MAX_JSON_DEPTH: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandInfo<'a> {
+    pub plugin_id: &'a str,
+    pub plugin_name: &'a str,
     pub id: &'a str,
     pub name: &'a str,
 }

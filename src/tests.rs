@@ -802,3 +802,71 @@ fn classic_default_editor_type_is_compact_and_explicit_font_and_line_gap_persist
     .unwrap();
     assert_eq!(Editor::open(legacy, true, vec![]).prefs.font_size, 13.);
 }
+
+#[test]
+fn actual_wasm_command_requires_review_then_respects_selection_undo_and_revocation() {
+    let mut s = Desktop::new(920., 600.);
+    let path = s.root.path().join("example-portable.json");
+    let body = include_str!("../crates/plugin-sdk/examples/sample-wasm.json");
+    fs::write(&path, body).unwrap();
+    let command = "sample-wasm.upper-ascii";
+    s.app.pick(Picker::Plugin);
+    let (id, picker) = s.frame().file_dialog.unwrap();
+    assert_eq!(picker.kind, FileDialogKind::OpenFile);
+    s.ctx.input.file_dialog = Some((id, vec![path.clone()]));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    assert!(s.app.plugin_review.as_ref().unwrap().info().needs_approval);
+    assert!(!s.app.plugins.commands().any(|p| p.id == command));
+    assert!(!s.app.dir.join("plugins").exists());
+    s.snapshot("plugin-permission-review");
+    s.key(Key::Escape);
+    s.settle();
+    assert!(s.app.plugin_review.is_none());
+    assert!(!s.app.dir.join("plugins").exists());
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    s.app.inspect_plugin(&path).unwrap();
+    s.app.finish_plugin_review().unwrap();
+    s.app.modal = Modal::None;
+    s.app.show_modal = false;
+    s.settle();
+    assert!(
+        s.app
+            .plugins
+            .commands()
+            .any(|p| p.id == command && p.plugin_name == "Sample WebAssembly Tools")
+    );
+    assert!(s.app.set_plugin_binding(command, "Ctrl+S").is_err());
+    s.app.set_plugin_binding(command, "F9").unwrap();
+    s.open("selection.txt", "before abc中文 after");
+    let start = "before ".len();
+    let end = start + "abc中文".len();
+    s.app.doc_mut().set_selection(start, end).unwrap();
+    s.shortcut("f9");
+    assert_eq!(s.app.doc().text(), "before ABC中文 after");
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "before abc中文 after");
+    s.app.save_settings();
+    let dir = s.app.dir.clone();
+    let next = Editor::open(dir.clone(), true, vec![]);
+    assert!(next.plugins.commands().any(|p| p.id == command));
+    assert_eq!(next.plugin_binding(command), Shortcut::parse("f9"));
+    let installed = dir.join("plugins/plugin-sample-wasm.json");
+    fs::write(installed, format!("{body}\n")).unwrap();
+    let mut changed = Editor::open(dir, true, vec![]);
+    assert!(!changed.plugins.commands().any(|p| p.id == command));
+    let info = changed
+        .plugins
+        .plugins()
+        .find(|p| p.id == "sample-wasm")
+        .unwrap();
+    assert!(info.needs_approval);
+    changed.request_plugin_enable(info);
+    changed.finish_plugin_review().unwrap();
+    assert!(changed.plugins.commands().any(|p| p.id == command));
+    changed.remove_plugin("sample-wasm").unwrap();
+    assert!(!changed.prefs.plugin_approvals.contains_key("sample-wasm"));
+    assert!(!changed.prefs.plugin_shortcuts.contains_key(command));
+}

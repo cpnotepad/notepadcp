@@ -22,6 +22,7 @@ enum Action {
     Discard,
     Program,
     Install,
+    Review(notepadcp_plugins::PluginInfo),
     Uninstall(String),
     Language(Option<String>),
 }
@@ -93,6 +94,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
         Modal::SessionPlan => ("文件会话", "File Session"),
         Modal::ConfirmPlugin => ("卸载插件？", "Uninstall plugin?"),
+        Modal::ReviewPlugin => ("审核插件", "Review plugin"),
         Modal::Settings => ("首选项", "Preferences"),
         Modal::Plugins => ("插件管理", "Plugin Manager"),
         Modal::About => ("关于 NotepadCP", "About NotepadCP"),
@@ -162,6 +164,28 @@ impl Editor {
                     ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
                     ui.text(tr("重新读取磁盘版本，并丢弃当前未保存的修改。", "Reload the disk version and lose unsaved changes in this tab.")).muted();
                     footer(ui, cancel, tr("重新载入", "Reload"), true, true)
+                }
+                Modal::ReviewPlugin => {
+                    let Some(review)=&self.plugin_review else{return Action::Cancel;};
+                    let info=review.info();
+                    ui.text(&info.name).font_semibold().truncate().w_fill();
+                    stat(ui,tr("插件 ID","Plugin ID"),&info.id);
+                    stat(ui,tr("清单版本","Manifest version"),format!("{} · API v{}",info.version,info.api_version));
+                    let roles=info.permissions.iter().map(|p|match p.as_str(){
+                        "themes"=>tr("主题配色","Theme palettes"),
+                        "syntax"=>tr("词法高亮","Syntax highlighting"),
+                        "commands"=>tr("显式调用的选区命令","Explicit selection commands"),
+                        _=>tr("不支持的能力","Unsupported"),
+                    }).collect::<Vec<_>>().join(" · ");
+                    stat(ui,tr("能力","Capabilities"),roles);
+                    if info.command_count>0 {stat(ui,tr("命令","Commands"),info.command_count);}
+                    if info.api_version==2 {
+                        ui.text(tr("选区内容仅在你主动调用该命令时交给隔离的 WebAssembly。无文件、网络、进程权限，不会自动执行。","Only explicit invocation sends selected text to isolated WebAssembly. No file, network, or process access; never runs automatically.")).muted().text_sm();
+                        ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();
+                    }else{
+                        ui.text(tr("这是数据清单，不包含可执行插件代码。","This is a data manifest and includes no executable plugin code.")).muted().text_sm();
+                    }
+                    footer(ui,cancel,if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")},true,false)
                 }
                 Modal::ConfirmPlugin => {
                     ui.text(&self.plugin_remove).mono().truncate().w_fill();
@@ -359,7 +383,8 @@ impl Editor {
         if mode == Modal::SessionPlan {
             self.pending_session = None;
         }
-        if mode == Modal::ConfirmPlugin {
+        if matches!(mode, Modal::ConfirmPlugin | Modal::ReviewPlugin) {
+            self.plugin_review = None;
             self.prompt(Modal::Plugins);
             return;
         }
@@ -390,6 +415,10 @@ impl Editor {
                 self.tab_mut().language = value;
                 self.tab_mut().syntax_rev = None;
                 close(self, ui);
+            }
+            Action::Review(info) => {
+                ui.close_dialog(DIALOG);
+                self.request_plugin_enable(info);
             }
             Action::Uninstall(id) => {
                 self.plugin_remove = id;
@@ -447,13 +476,16 @@ impl Editor {
                     close(self, ui);
                     self.revert(None);
                 }
+                Modal::ReviewPlugin => {
+                    if let Err(e) = self.finish_plugin_review() {
+                        self.notify(e);
+                    }
+                    ui.close_dialog(DIALOG);
+                    self.prompt(Modal::Plugins);
+                }
                 Modal::ConfirmPlugin => {
                     let id = self.plugin_remove.clone();
-                    let result = self.plugins.uninstall(&id);
-                    if result.is_ok() {
-                        self.prefs.disabled.retain(|value| value != &id);
-                        self.apply_settings();
-                    }
+                    let result = self.remove_plugin(&id);
                     self.dialog_result(result, self.tr("插件已卸载", "Plugin uninstalled"));
                     ui.close_dialog(DIALOG);
                     self.prompt(Modal::Plugins);
@@ -565,8 +597,8 @@ impl Editor {
         let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
         let mut action = Action::Wait;
         ui.text(tr(
-            "支持 JSON 主题、语法与文本转换。不运行代码，也没有网络或文件权限。",
-            "JSON themes, syntax and text transforms. No code execution, network, or file access.",
+            "主题、高亮和文本命令。Wasm 命令需要审核，只在你主动调用时运行。",
+            "Themes, syntax and text commands. Wasm commands require review and explicit invocation.",
         ))
         .muted()
         .text_sm();
@@ -578,8 +610,9 @@ impl Editor {
                     ui.column().w_fill().gap(3).py(5).children(|ui| {
                         ui.text(&info.name).font_semibold().w_fill().truncate();
                         ui.text(format!(
-                            "{}  ·  {}",
+                            "{}  ·  API v{}  ·  {}",
                             info.version,
+                            info.api_version,
                             if info.builtin {
                                 tr("内置", "Built-in")
                             } else {
@@ -590,7 +623,16 @@ impl Editor {
                         .text_sm();
                         ui.row().gap(6).items_center().children(|ui| {
                             let mut enabled = info.enabled;
-                            if ui
+                            if info.needs_approval {
+                                if ui
+                                    .button(tr("审核并启用…", "Review to enable…"))
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    action = Action::Review(info.clone());
+                                }
+                            } else if ui
                                 .checkbox(&mut enabled, tr("启用", "Enabled"))
                                 .disabled(info.id == "notepadcp-core-themes")
                                 .changed()

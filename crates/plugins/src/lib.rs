@@ -330,19 +330,25 @@ impl PluginManager {
     }
     /// Enumerates enabled, explicitly declared pure text transformations.
     pub fn commands(&self) -> impl Iterator<Item = CommandInfo<'_>> {
-        self.enabled_commands().map(|c| CommandInfo {
-            id: &c.id,
-            name: &c.name,
+        self.plugins.values().filter(|e| e.enabled).flat_map(|e| {
+            e.manifest.commands.iter().map(|cmd| CommandInfo {
+                id: &cmd.id,
+                name: &cmd.name,
+                plugin_id: &e.manifest.id,
+                plugin_name: &e.manifest.name,
+            })
         })
     }
 
-    fn enabled_commands(&self) -> impl Iterator<Item = &TextCommand> {
-        self.plugins
-            .values()
-            .filter(|p| p.enabled)
-            .flat_map(|p| &p.manifest.commands)
+    pub fn command_ids_for(&self, id: &str) -> Vec<String> {
+        self.plugins.get(id).map_or_else(Vec::new, |e| {
+            e.manifest
+                .commands
+                .iter()
+                .map(|cmd| cmd.id.clone())
+                .collect()
+        })
     }
-
     /// Applies a command to the caller-supplied selection only and returns one replacement.
     /// No installation, file/network access, or subprocess is performed.
     pub fn run_command(&self, id: &str, selection: &str) -> Result<String, PluginError> {

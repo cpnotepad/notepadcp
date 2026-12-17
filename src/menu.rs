@@ -552,16 +552,7 @@ impl Editor {
             10 => {
                 self.items(ui, &[Plugins, Install]);
                 ui.menu_separator();
-                let tools: Vec<_> = self
-                    .plugins
-                    .commands()
-                    .map(|c| (c.id.to_owned(), c.name.to_owned()))
-                    .collect();
-                for (id, name) in tools {
-                    if ui.menu_item(&name).disabled(self.tab().read_only).clicked() {
-                        self.plugin_command(&id);
-                    }
-                }
+                self.plugins_menu(ui);
             }
             11 => {
                 self.items(ui, &[Next, Previous, Pin, Documents]);
@@ -642,6 +633,10 @@ impl Editor {
                 self.command(ui, c);
                 return;
             }
+        }
+        if let Some(id) = self.plugin_shortcut_pressed(ui) {
+            self.plugin_command(&id);
+            return;
         }
         if ui.shortcut_pressed(Shortcut::command(Key::F4)) {
             self.begin_flow(ui, Flow::Close);

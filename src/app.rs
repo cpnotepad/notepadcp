@@ -33,6 +33,7 @@ pub enum Modal {
     ConfirmSaveAs,
     ConfirmRevert,
     ConfirmPlugin,
+    ReviewPlugin,
     SessionPlan,
     Settings,
     Plugins,
@@ -192,6 +193,7 @@ pub struct Editor {
     pub args: String,
     pub print_selection: bool,
     pub plugin_remove: String,
+    pub plugin_review: Option<crate::extensions::Review>,
     pub pending_session: Option<(crate::session::Session, Option<PathBuf>)>,
     pub focus_editor: bool,
     pub title: String,
@@ -224,6 +226,11 @@ impl Editor {
         } else {
             vec![]
         };
+        for (id, fp) in &prefs.plugin_approvals {
+            if plugins.approve_existing(id, fp) && !prefs.disabled.contains(id) {
+                plugins.set_enabled(id, true);
+            }
+        }
         for id in &prefs.disabled {
             plugins.set_enabled(id, false);
         }
@@ -302,6 +309,7 @@ impl Editor {
             args: String::new(),
             print_selection: false,
             plugin_remove: String::new(),
+            plugin_review: None,
             focus_editor: true,
             title: String::new(),
             message: String::new(),

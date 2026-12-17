@@ -9,6 +9,7 @@ mod column;
 mod completion;
 mod dialogs;
 mod editing;
+mod extensions;
 mod files;
 mod keymap;
 mod menu;

@@ -313,21 +313,10 @@ impl Editor {
                 _ => self.notify(self.tr("请选择有效目录", "Choose a valid directory")),
             },
             Picker::Plugin => {
-                let result = if self.dir.is_absolute() {
-                    self.plugins
-                        .install(&path, &self.dir.join("plugins"))
-                        .map_err(|e| e.to_string())
-                } else {
-                    Err("No absolute configuration directory is available".into())
-                };
-                match result {
-                    Ok(_) => {
-                        self.apply_settings();
-                        self.notify(self.tr("插件已安装", "Plugin installed"));
-                    }
-                    Err(e) => self.notify(e),
+                if let Err(e) = self.inspect_plugin(&path) {
+                    self.notify(e);
+                    self.prompt(Modal::Plugins);
                 }
-                self.prompt(Modal::Plugins);
             }
             Picker::Program => {
                 match fs::canonicalize(&path) {

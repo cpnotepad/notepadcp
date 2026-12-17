@@ -1,6 +1,7 @@
 //! Per-user preferences. Recovery snapshots are separate from the session's saved-file list.
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -61,6 +62,8 @@ pub struct Preferences {
     pub toolbar: bool,
     pub status: bool,
     pub disabled: Vec<String>,
+    pub plugin_approvals: BTreeMap<String, String>,
+    pub plugin_shortcuts: BTreeMap<String, String>,
     pub recent: Vec<PathBuf>,
     pub session: Vec<OpenFile>,
     pub active: Option<PathBuf>,
@@ -121,6 +124,8 @@ impl Default for Preferences {
             toolbar: true,
             status: true,
             disabled: vec![],
+            plugin_approvals: BTreeMap::new(),
+            plugin_shortcuts: BTreeMap::new(),
             recent: vec![],
             session: vec![],
             active: None,
@@ -190,6 +195,28 @@ impl Preferences {
         prefs.session.truncate(100);
         prefs.macros.truncate(100);
         prefs.shortcuts = crate::keymap::validated(prefs.shortcuts);
+        prefs.plugin_approvals = prefs
+            .plugin_approvals
+            .into_iter()
+            .filter(|(k, v)| {
+                crate::extensions::valid_identifier(k)
+                    && v.len() == 64
+                    && v.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+            .take(64)
+            .collect();
+        prefs.plugin_shortcuts = prefs
+            .plugin_shortcuts
+            .into_iter()
+            .filter(|(k, v)| {
+                crate::extensions::valid_identifier(k) && crate::keymap::safe_shortcut(v).is_some()
+            })
+            .take(128)
+            .collect();
+        prefs
+            .disabled
+            .retain(|id| crate::extensions::valid_identifier(id));
+        prefs.disabled.truncate(64);
         prefs
     }
     pub fn save(&self, dir: &Path) -> io::Result<()> {
