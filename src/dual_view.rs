@@ -101,18 +101,63 @@ impl Editor {
         if self.tabs.len() == 1 && !self.clone_visible() {
             self.new_tab();
         }
+        self.transfer_pane_member(id, source, target, None);
+    }
+
+    /// Move the presentation, not the underlying buffer. A destination
+    /// presentation of the same document wins if a clone already exists.
+    pub fn transfer_pane_member(
+        &mut self,
+        id: u64,
+        source: usize,
+        target: usize,
+        before: Option<u64>,
+    ) {
+        let Some(groups) = &self.pane_groups else {
+            return;
+        };
+        let Some(index) = self.document_index(id) else {
+            return;
+        };
+        if source == target || !groups[source].ids.contains(&id) {
+            return;
+        }
+        let pinned = self.tabs[index].pinned;
+        let pinned_slot = groups[target]
+            .ids
+            .iter()
+            .take_while(|&&id| {
+                self.document_index(id)
+                    .is_some_and(|index| self.tabs[index].pinned)
+            })
+            .count();
+        let preferred = before
+            .and_then(|id| groups[target].ids.iter().position(|&i| i == id))
+            .unwrap_or_else(|| {
+                if pinned {
+                    pinned_slot
+                } else {
+                    groups[target].ids.len()
+                }
+            });
+        let slot = if pinned {
+            preferred.min(pinned_slot)
+        } else {
+            preferred.max(pinned_slot)
+        };
         self.remove_pane_member(source, id);
         let groups = self.pane_groups.as_mut().expect("initialized groups");
         let already_in_target = groups[target].ids.contains(&id);
         if !already_in_target {
-            groups[target].ids.push(id);
+            groups[target].ids.insert(slot, id);
         }
         groups[target].active = Some(id);
-        if already_in_target && let Some(index) = self.document_index(id) {
+        groups[target].last_shown_active = None;
+        if already_in_target {
             self.tabs[index].present_on(target);
             self.tabs[index].clone_view = None;
         }
-        self.group_tab_pins();
+        self.changed_settings = true;
         self.sync_pane_projection(target);
     }
 }

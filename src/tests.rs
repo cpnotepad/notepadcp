@@ -1559,3 +1559,66 @@ fn pane_groups_render_disjoint_clickable_tab_lists_and_restore_their_focus() {
     assert_eq!(indices(&s.app, 1), vec![moved, last]);
     assert_eq!(indices(&s.app, 0), vec![first]);
 }
+
+#[test]
+fn dragging_between_real_pane_bars_moves_one_buffer_and_collapses_existing_clone() {
+    let mut s = Desktop::new(1260., 700.);
+    s.text("left keeper");
+    s.app.new_tab();
+    let moving = s.app.tab().id;
+    s.text("unsaved moving text");
+    s.app.move_to_other_view();
+    s.app.new_tab();
+    let keeper = s.app.tab().id;
+    s.text("right keeper");
+    s.settle();
+    let drag = |s: &mut Desktop, id, from, to| {
+        let pane_rect = |pane| {
+            let tab = &s.app.tabs[s.app.displayed_in_pane(pane).unwrap()];
+            match (&tab.clone_view, tab.view_owner == pane) {
+                (Some(other), false) => other.view.rect,
+                _ => tab.view.rect,
+            }
+        };
+        let source = pane_rect(from);
+        let target = pane_rect(to);
+        let group = &s.app.pane_groups.as_ref().unwrap()[from];
+        let hit = group
+            .hits
+            .iter()
+            .find(|&&(index, ..)| s.app.tabs[index].id == id)
+            .unwrap();
+        s.ctx.input.pointer = Some((source.x + hit.1 + 42., source.y - 12.));
+        s.frame();
+        s.ctx.input.down = true;
+        s.ctx.input.pressed = true;
+        s.frame();
+        s.ctx.input.pointer = Some((target.x + 31., target.y - 12.));
+        s.frame();
+        s.ctx.input.down = false;
+        s.ctx.input.released = true;
+        s.frame();
+        s.settle();
+    };
+    let moving_index = s.app.document_index(moving).unwrap();
+    s.app.toggle_tab_pin(moving_index);
+    s.settle();
+    drag(&mut s, moving, 1, 0);
+    let panes = s.app.pane_groups.as_ref().unwrap();
+    assert_eq!(panes[0].ids[0], moving);
+    assert_eq!(panes[1].ids, vec![keeper]);
+    assert_eq!(s.app.tabs.len(), 3);
+    assert!(!s.app.right);
+    assert_eq!(s.app.doc().text(), "unsaved moving text");
+    s.app.clone_to_other_view();
+    s.settle();
+    drag(&mut s, moving, 0, 1);
+    let panes = s.app.pane_groups.as_ref().unwrap();
+    assert!(!panes[0].ids.contains(&moving));
+    assert_eq!(panes[1].ids, vec![moving, keeper]);
+    assert_eq!(s.app.tabs.len(), 3);
+    assert!(s.app.right);
+    assert!(s.app.tab().clone_view.is_none());
+    assert!(s.app.doc().is_dirty());
+    assert_eq!(s.app.doc().text(), "unsaved moving text");
+}

@@ -439,6 +439,31 @@ impl Editor {
                 self.activate_tab_hit(i, pane);
                 self.context_tab = i;
             }
+            if ui.input().released
+                && let (Some(side), Some(source), Some(id)) =
+                    (pane, self.drag_tab_pane, self.drag_tab)
+                && side != source
+                && at < width - 75.
+            {
+                let before = hit.and_then(|(i, x, w)| {
+                    if at < x + w / 2. {
+                        Some(self.tabs[i].id)
+                    } else {
+                        self.pane_groups
+                            .as_ref()?
+                            .get(side)?
+                            .hits
+                            .iter()
+                            .find(|(_, left, _)| *left > x)
+                            .and_then(|(next, _, _)| self.tabs.get(*next).map(|tab| tab.id))
+                    }
+                });
+                self.transfer_pane_member(id, source, side, before);
+                self.drag_tab = None;
+                self.pin_press = None;
+                ui.request_repaint();
+                return;
+            }
             if resp.clicked() || (self.prefs.tab_middle_close && resp.middle_clicked()) {
                 if (self.drag_tab.is_some() || self.pin_press.is_some())
                     && self.drag_tab_pane != pane
