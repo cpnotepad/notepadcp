@@ -32,6 +32,8 @@ impl Editor {
             }
             Save => self.save(ui),
             SaveAs => self.pick(Picker::SaveAs),
+            SaveCopy => self.pick(Picker::SaveCopy),
+            Rename => self.pick(Picker::Rename),
             SaveAll => self.begin_flow(ui, Flow::SaveAll),
             Close => self.begin_flow(ui, Flow::Close),
             CloseAll => self.begin_flow(ui, Flow::CloseAll),

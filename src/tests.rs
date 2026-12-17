@@ -1622,3 +1622,194 @@ fn dragging_between_real_pane_bars_moves_one_buffer_and_collapses_existing_clone
     assert!(s.app.doc().is_dirty());
     assert_eq!(s.app.doc().text(), "unsaved moving text");
 }
+
+#[test]
+fn save_copy_picker_leaves_active_source_savepoint_encoding_and_history_alone() {
+    let mut s = Desktop::new(920., 600.);
+    let source = s.root.path().join("source.txt");
+    let copy = s.root.path().join("副本.txt");
+    let original = b"\xef\xbb\xbfstarts\r\n";
+    fs::write(&source, original).unwrap();
+    assert!(s.app.open_path(&source));
+    s.settle();
+    let id = s.app.tab().id;
+    s.app.doc_mut().jump(1, 0, false);
+    s.text("中文");
+    s.key(Key::Enter);
+    let text = s.app.doc().text().to_owned();
+    assert!(text.ends_with("中文\r\n"));
+    let recent = s.app.prefs.recent.clone();
+    s.app
+        .prefs
+        .shortcuts
+        .insert(Cmd::SaveCopy.key().into(), "mod-shift-k".into());
+    let (request, dialog) = s
+        .shortcut("mod-shift-k")
+        .file_dialog
+        .or_else(|| s.frame().file_dialog)
+        .unwrap();
+    assert_eq!(dialog.kind, FileDialogKind::SaveFile);
+    s.ctx.input.file_dialog = Some((request, vec![copy.clone()]));
+    s.settle();
+    let expected = [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat();
+    assert_eq!(fs::read(&copy).unwrap(), expected);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(
+        s.app.doc().path(),
+        Some(source.canonicalize().unwrap().as_path())
+    );
+    assert!(s.app.doc().is_dirty());
+    assert_eq!(s.app.prefs.recent, recent);
+    assert_eq!(s.app.tabs.len(), 1);
+    s.shortcut("mod-z");
+    assert_ne!(s.app.doc().text(), text);
+
+    let (request, _) = s
+        .shortcut("mod-shift-k")
+        .file_dialog
+        .or_else(|| s.frame().file_dialog)
+        .unwrap();
+    s.ctx.input.file_dialog = Some((request, vec![]));
+    s.settle();
+    assert_eq!(fs::read(&copy).unwrap(), expected);
+    assert!(s.app.picker.is_none());
+}
+
+#[test]
+fn save_copy_prompts_for_existing_target_and_refuses_open_files_and_aliases() {
+    let mut s = Desktop::new(980., 640.);
+    s.open("other.txt", "other");
+    s.open("source.txt", "source");
+    let destination = s.root.path().join("target.txt");
+    fs::write(&destination, "original target").unwrap();
+
+    let choose = |s: &mut Desktop, path: &std::path::Path| {
+        s.app.pick(Picker::SaveCopy);
+        let (id, _) = s.frame().file_dialog.unwrap();
+        s.ctx.input.file_dialog = Some((id, vec![path.to_owned()]));
+        s.settle();
+    };
+    let opened = s.root.path().join("other.txt");
+    choose(&mut s, &opened);
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(fs::read_to_string(&opened).unwrap(), "other");
+    let source = s.root.path().join("source.txt");
+    let alias = s.root.path().join("alias.txt");
+    fs::hard_link(&source, &alias).unwrap();
+    choose(&mut s, &alias);
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(fs::read_to_string(&alias).unwrap(), "source");
+
+    choose(&mut s, &destination);
+    assert_eq!(s.app.modal, Modal::ConfirmSaveAs);
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "original target");
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "original target");
+    assert!(s.app.copy_overwrite.is_none());
+
+    let click_replace = |s: &mut Desktop| {
+        s.snapshot("confirm-copy");
+        let shot = s.surface.snapshot();
+        let mut points = Vec::new();
+        // The destructive confirmation is a solid red button near the dialog
+        // center. Ignore the background chrome, cursor and isolated glyphs.
+        for y in shot.height / 3..shot.height * 2 / 3 {
+            for x in shot.width / 2..shot.width * 9 / 10 {
+                let rgb = shot.pixels[(y * shot.width + x) as usize];
+                let [r, g, b] = [(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255];
+                if r > 140 && r > g + 60 && r > b + 60 {
+                    points.push((x, y));
+                }
+            }
+        }
+        assert!(points.len() > 100, "confirmation button is visible");
+        let min_x = points.iter().map(|p| p.0).min().unwrap();
+        let max_x = points.iter().map(|p| p.0).max().unwrap();
+        let min_y = points.iter().map(|p| p.1).min().unwrap();
+        let max_y = points.iter().map(|p| p.1).max().unwrap();
+        s.click((min_x + max_x) as f32 / 2., (min_y + max_y) as f32 / 2.);
+    };
+    // Confirm through the real modal with the Replace button.
+    choose(&mut s, &destination);
+    click_replace(&mut s);
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "source");
+
+    choose(&mut s, &destination);
+    fs::write(&destination, "external edits").unwrap();
+    click_replace(&mut s);
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "external edits");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source");
+}
+
+#[test]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+))]
+fn rename_picker_keeps_dirty_readonly_tab_and_retargets_session_and_save_baseline() {
+    let mut s = Desktop::new(980., 640.);
+    assert!(!s.app.enabled(Cmd::Rename));
+    s.open("source.txt", "disk text");
+    let source = s.root.path().join("source.txt");
+    let target = s.root.path().join("改名.txt");
+    let occupied = s.root.path().join("owned.txt");
+    fs::write(&occupied, "do not replace").unwrap();
+    s.text("edit");
+    s.app.tab_mut().read_only = true;
+    let id = s.app.tab().id;
+    let contents = s.app.doc().text().to_owned();
+    s.app.pick(Picker::Rename);
+    let (request, _) = s.frame().file_dialog.unwrap();
+    s.ctx.input.file_dialog = Some((request, vec![]));
+    s.settle();
+    assert!(source.is_file() && !target.exists());
+    assert!(s.app.picker.is_none());
+    let choose = |s: &mut Desktop, path: &std::path::Path| {
+        s.app.pick(Picker::Rename);
+        let (id, picker) = s.frame().file_dialog.unwrap();
+        assert_eq!(picker.kind, FileDialogKind::SaveFile);
+        s.ctx.input.file_dialog = Some((id, vec![path.to_owned()]));
+        s.settle();
+    };
+    choose(&mut s, &occupied);
+    assert_eq!(fs::read_to_string(&occupied).unwrap(), "do not replace");
+    assert!(source.is_file());
+
+    fs::write(&source, "external").unwrap();
+    choose(&mut s, &target);
+    assert!(source.is_file());
+    assert!(!target.exists());
+    assert_eq!(s.app.doc().text(), contents);
+    fs::write(&source, "disk text").unwrap();
+
+    choose(&mut s, &target);
+    assert!(!source.exists());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "disk text");
+    assert_eq!(s.app.tab().id, id);
+    assert!(s.app.tab().read_only);
+    assert!(s.app.doc().is_dirty() && s.app.doc().can_undo());
+    assert_eq!(s.app.doc().text(), contents);
+    assert!(s.app.title.contains("改名.txt"));
+    let canonical = target.canonicalize().unwrap();
+    assert_eq!(
+        crate::session::Session::capture(&s.app).active,
+        Some(canonical)
+    );
+    assert!(
+        s.app
+            .prefs
+            .recent
+            .iter()
+            .all(|p| !p.ends_with("source.txt"))
+    );
+
+    s.app.tab_mut().read_only = false;
+    s.shortcut("mod-s");
+    assert_eq!(fs::read_to_string(&target).unwrap(), contents);
+    assert!(!s.app.doc().is_dirty());
+}

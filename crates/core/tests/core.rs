@@ -242,3 +242,96 @@ fn recovered_draft_has_no_live_path_and_overwrite_is_explicit() {
         Err(CoreError::FileConflict(_))
     ));
 }
+
+#[test]
+fn saved_copy_binds_approved_identity_and_leaves_document_history_untouched() {
+    use notepadcp_core::CopyOverwrite;
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.txt");
+    let target = dir.path().join("copy.txt");
+    std::fs::write(&original, b"\xef\xbb\xbfA\r\n").unwrap();
+    std::fs::write(&target, b"target").unwrap();
+    let doc = Document::open(&original).unwrap();
+    assert!(doc.save_copy(&target, None).is_err());
+    let approved = CopyOverwrite::inspect(&target).unwrap();
+    let prior = dir.path().join("different-inode.txt");
+    std::fs::rename(&target, &prior).unwrap();
+    std::fs::write(&target, b"target").unwrap();
+    assert!(doc.save_copy(&target, Some(&approved)).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"target");
+    let approved = CopyOverwrite::inspect(&target).unwrap();
+    doc.save_copy(&target, Some(&approved)).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"\xef\xbb\xbfA\r\n");
+    assert!(doc.save_copy(&original, None).is_err());
+    assert_eq!(doc.path(), original.canonicalize().ok().as_deref());
+    assert!(!doc.is_dirty());
+}
+
+#[test]
+#[cfg(unix)]
+fn save_copy_and_rename_never_write_through_symbolic_links() {
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.txt");
+    let alias = dir.path().join("alias.txt");
+    let other = dir.path().join("other.txt");
+    fs::write(&original, b"original").unwrap();
+    fs::write(&other, b"other").unwrap();
+    symlink(&original, &alias).unwrap();
+    let mut doc = Document::open(&original).unwrap();
+    assert!(doc.save_copy(&alias, None).is_err());
+    assert!(doc.rename_file(&alias).is_err());
+    assert!(fs::symlink_metadata(&alias).unwrap().is_symlink());
+    fs::remove_file(&original).unwrap();
+    symlink(&other, &original).unwrap();
+    let target = dir.path().join("new.txt");
+    assert!(doc.rename_file(&target).is_err());
+    assert!(!target.exists());
+    assert!(fs::symlink_metadata(&original).unwrap().is_symlink());
+    assert_eq!(fs::read(&other).unwrap(), b"other");
+}
+
+#[test]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+))]
+fn rename_refuses_replacement_source_even_if_the_bytes_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.txt");
+    let old = dir.path().join("original-object.txt");
+    let target = dir.path().join("target.txt");
+    std::fs::write(&source, b"unchanged bytes").unwrap();
+    let mut doc = Document::open(&source).unwrap();
+    std::fs::rename(&source, &old).unwrap();
+    std::fs::write(&source, b"unchanged bytes").unwrap();
+    assert!(doc.rename_file(&target).is_err());
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(&source).unwrap(), b"unchanged bytes");
+    assert_eq!(doc.path(), source.canonicalize().ok().as_deref());
+}
+
+#[test]
+#[cfg(windows)]
+fn rename_respects_windows_share_locks() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.txt");
+    let target = dir.path().join("target.txt");
+    std::fs::write(&source, b"locked bytes").unwrap();
+    let mut doc = Document::open(&source).unwrap();
+    // Other readers can hash this file but a rename requires delete sharing.
+    let fd = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&source)
+        .unwrap();
+    assert!(doc.rename_file(&target).is_err());
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(&source).unwrap(), b"locked bytes");
+    drop(fd);
+    doc.rename_file(&target).unwrap();
+    assert!(!source.exists() && target.is_file());
+}

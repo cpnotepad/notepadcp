@@ -4,7 +4,7 @@ use crate::{
     persistence::{self, Backup},
 };
 use cpui::{FileDialog, FileDialogOutcome, Ui};
-use notepadcp_core::{Document, Encoding};
+use notepadcp_core::{CopyOverwrite, Document, Encoding, same_file};
 use std::{
     collections::BTreeSet,
     fs, io,
@@ -31,6 +31,8 @@ pub enum Picker {
     Folder,
     SearchRoot,
     SaveAs,
+    SaveCopy,
+    Rename,
     Plugin,
     Program,
     LoadSession,
@@ -54,6 +56,12 @@ impl Editor {
                 Picker::SaveAs => FileDialog::save_file()
                     .title(self.tr("另存为", "Save As"))
                     .file_name(self.tab().name.clone()),
+                Picker::SaveCopy => FileDialog::save_file()
+                    .title(self.tr("保存副本为", "Save a Copy As"))
+                    .file_name(self.tab().name.clone()),
+                Picker::Rename => FileDialog::save_file()
+                    .title(self.tr("重命名", "Rename"))
+                    .file_name(self.tab().name.clone()),
                 Picker::LoadSession => FileDialog::open_file()
                     .title(self.tr("载入会话", "Load Session"))
                     .filter("JSON", &["json"]),
@@ -75,7 +83,11 @@ impl Editor {
                 .or(self.workspace.root.as_deref());
             let base = if matches!(
                 picker,
-                Picker::Open | Picker::SaveAs | Picker::LoadSession | Picker::SaveSession
+                Picker::Open
+                    | Picker::SaveAs
+                    | Picker::SaveCopy
+                    | Picker::LoadSession
+                    | Picker::SaveSession
             ) {
                 self.prefs.picker_directory(current)
             } else {
@@ -105,7 +117,7 @@ impl Editor {
             }
             Some(FileDialogOutcome::Cancelled) => self.cancel_flow(),
             Some(FileDialogOutcome::Unavailable) => {
-                self.path_field = if picker == Picker::SaveAs {
+                self.path_field = if matches!(picker, Picker::SaveAs | Picker::Rename) {
                     self.doc()
                         .path()
                         .map(|p| p.display().to_string())
@@ -282,7 +294,8 @@ impl Editor {
         self.modal = Modal::None;
         self.show_modal = false;
         self.picker = Some(picker);
-        self.picker_tab = (picker == Picker::SaveAs).then(|| self.tab().id);
+        self.picker_tab = matches!(picker, Picker::SaveAs | Picker::SaveCopy | Picker::Rename)
+            .then(|| self.tab().id);
         self.pending_picker = true;
     }
 
@@ -348,6 +361,8 @@ impl Editor {
                 self.prompt(Modal::Run);
             }
             Picker::SaveAs => self.save_destination(ui, path, false),
+            Picker::SaveCopy => self.copy_destination(path, None),
+            Picker::Rename => self.rename_destination(path),
         }
     }
 
@@ -459,14 +474,132 @@ impl Editor {
         }
     }
 
+    fn safe_file_destination(&self, path: &Path) -> Result<(usize, PathBuf), String> {
+        let index = self
+            .picker_tab
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .ok_or_else(|| {
+                self.tr("原标签页已关闭", "The original tab was closed")
+                    .to_owned()
+            })?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| self.tr("请选择文件路径", "Choose a file path").to_owned())?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = fs::canonicalize(parent)
+            .map_err(|e| e.to_string())?
+            .join(name);
+        // Follow known aliases only to compare identity. We never write through a symlink.
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Some(open) = tab.doc.path()
+                && same_file(open, &path).map_err(|e| e.to_string())?
+            {
+                return Err(if i == index {
+                    self.tr("目标与原文件相同", "The destination is the original file")
+                } else {
+                    self.tr(
+                        "目标文件已在另一个标签页打开",
+                        "The destination is open in another tab",
+                    )
+                }
+                .to_owned());
+            }
+        }
+        Ok((index, path))
+    }
+
+    fn copy_destination(&mut self, path: PathBuf, overwrite: Option<CopyOverwrite>) {
+        let result = (|| {
+            let (index, path) = self.safe_file_destination(&path)?;
+            if overwrite.is_none() {
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => {
+                        self.copy_overwrite =
+                            Some(CopyOverwrite::inspect(&path).map_err(|e| e.to_string())?);
+                        self.destination = path;
+                        self.prompt(Modal::ConfirmSaveAs);
+                        return Ok(false);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Ok(_) => {
+                        return Err(self
+                            .tr("目标不是常规文件", "The destination is not a regular file")
+                            .to_owned());
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            self.tabs[index]
+                .doc
+                .save_copy(&path, overwrite.as_ref())
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        })();
+        match result {
+            Ok(false) => {}
+            Ok(true) => {
+                self.cancel_flow();
+                self.notify(self.tr("已保存副本", "Copy saved"));
+            }
+            Err(e) => {
+                self.cancel_flow();
+                self.notify(e);
+            }
+        }
+    }
+
+    fn rename_destination(&mut self, path: PathBuf) {
+        let result = (|| {
+            let (index, target) = self.safe_file_destination(&path)?;
+            let previous = self.tabs[index]
+                .doc
+                .path()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| {
+                    self.tr("此文档尚未保存", "This document has not been saved")
+                        .to_owned()
+                })?;
+            self.tabs[index]
+                .doc
+                .rename_file(&target)
+                .map_err(|e| e.to_string())?;
+            let tab = &mut self.tabs[index];
+            tab.name = target
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            tab.syntax_rev = None;
+            tab.backed_up = None;
+            self.prefs.recent.retain(|p| p != &previous);
+            self.closed.retain(|p| p != &previous);
+            self.prefs.touch(&target);
+            self.remember_picker_directory(&target);
+            self.changed_settings = true;
+            Ok::<_, String>(())
+        })();
+        self.cancel_flow();
+        match result {
+            Ok(()) => self.notify(self.tr("已重命名文件", "File renamed")),
+            Err(e) => self.notify(e),
+        }
+    }
+
     pub fn confirm_overwrite(&mut self, ui: &mut Ui<'_>) {
-        if self.modal != Modal::ConfirmSaveAs && self.destination.as_os_str().is_empty() {
+        if self.modal != Modal::ConfirmSaveAs || self.destination.as_os_str().is_empty() {
             return;
         }
         let path = std::mem::take(&mut self.destination);
         self.modal = Modal::None;
         self.show_modal = false;
-        self.save_destination(ui, path, true);
+        if let Some(overwrite) = self.copy_overwrite.take() {
+            self.copy_destination(path, Some(overwrite));
+        } else {
+            self.save_destination(ui, path, true);
+        }
     }
 
     fn after_save(&mut self, ui: &mut Ui<'_>) {
@@ -654,6 +787,7 @@ impl Editor {
         self.picker_tab = None;
         self.pending_picker = false;
         self.destination.clear();
+        self.copy_overwrite = None;
         self.flow_targets.clear();
         self.flow_closing.clear();
         self.flow = Flow::Idle;

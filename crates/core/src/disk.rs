@@ -200,6 +200,138 @@ fn atomic_write(
     let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
     Ok(())
 }
+/// One explicitly reviewed destination and its pre-confirmation disk content.
+#[derive(Debug)]
+pub struct CopyOverwrite {
+    path: PathBuf,
+    hash: blake3::Hash,
+    identity: FileId,
+}
+impl CopyOverwrite {
+    pub fn inspect(path: &Path) -> Result<Self, CoreError> {
+        let path = command_destination(path)?;
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(CoreError::FileConflict(path));
+        }
+        let identity = file_id(&path)?;
+        let hash = blake3::hash(&fs::read(&path)?);
+        Ok(Self {
+            path,
+            hash,
+            identity,
+        })
+    }
+}
+
+#[cfg(unix)]
+pub(crate) type FileId = (u64, u64);
+#[cfg(windows)]
+pub(crate) type FileId = (u64, [u8; 16]);
+#[cfg(not(any(unix, windows)))]
+pub(crate) type FileId = ();
+
+fn command_destination(path: &Path) -> Result<PathBuf, CoreError> {
+    #[cfg(windows)]
+    if path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().contains(':'))
+    {
+        // Do not treat NTFS alternate streams as independent documents.
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+    }
+    normalized(path)
+}
+
+/// Exact path or filesystem identity, including hard links. If an existing
+/// path's identity cannot be determined, fail rather than risk clobbering it.
+pub fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    match (file_id(a), file_id(b)) {
+        (Ok(a), Ok(b)) => Ok(a == b),
+        (Err(e), _) | (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> std::io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path)?;
+    Ok((m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> std::io::Result<FileId> {
+    use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let file = fs::File::open(path)?;
+    let mut id = MaybeUninit::<FILE_ID_INFO>::uninit();
+    // The file handle and output storage remain valid for the duration of the call.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            id.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // A successful call initialized the entire FILE_ID_INFO.
+    let id = unsafe { id.assume_init() };
+    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(path: &Path) -> std::io::Result<FileId> {
+    fs::metadata(path)?;
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn rename_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+#[cfg(windows)]
+fn rename_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let mut result: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if result.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        result.push(0);
+        Ok(result)
+    };
+    let source = wide(source)?;
+    let target = wide(target)?;
+    // Terminated UTF-16 buffers remain alive. Zero flags disallow overwrite
+    // and cross-volume copy, so no remove-then-rename fallback is possible.
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 impl Document {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         Self::open_internal(path.as_ref(), None)
@@ -225,6 +357,7 @@ impl Document {
         doc.meta.encoding = e;
         doc.path = Some(path);
         doc.disk_hash = Some(blake3::hash(&bytes));
+        doc.disk_identity = doc.path.as_deref().and_then(|p| file_id(p).ok());
         Ok(doc)
     }
     pub fn save(&mut self) -> Result<(), CoreError> {
@@ -266,10 +399,50 @@ impl Document {
         atomic_write(&p, &bytes, expected)?;
         self.saved_revision = self.meta.revision;
         self.disk_hash = Some(blake3::hash(&bytes));
+        self.disk_identity = file_id(&p).ok();
         self.path = Some(p);
         self.recovery_source = None;
         Ok(())
     }
+    /// Writes the current text and encoding to a different path, without editing
+    /// this document, touching its savepoint, or taking ownership of the copy.
+    pub fn save_copy(
+        &self,
+        path: &Path,
+        overwrite: Option<&CopyOverwrite>,
+    ) -> Result<(), CoreError> {
+        let target = command_destination(path)?;
+        if let Some(source) = self.path.as_ref() {
+            if same_file(source, &target)? {
+                return Err(CoreError::FileConflict(target));
+            }
+        }
+        let expected = match overwrite {
+            Some(approved) if approved.path == target && file_id(&target)? == approved.identity => {
+                Some(approved.hash)
+            }
+            Some(_) => return Err(CoreError::FileConflict(target)),
+            None => None,
+        };
+        let bytes = encode(self.text(), self.encoding())?;
+        atomic_write(&target, &bytes, expected)
+    }
+
+    /// Moves the saved file without overwriting a destination or writing dirty
+    /// edits. Keep the existing savepoint, encoding, recovery state and history.
+    pub fn rename_file(&mut self, path: &Path) -> Result<(), CoreError> {
+        let source = self.path.as_ref().ok_or(CoreError::NoPath)?;
+        let target = command_destination(path)?;
+        check(&target, None)?;
+        check(source, self.disk_hash)?;
+        if Some(file_id(source)?) != self.disk_identity {
+            return Err(CoreError::FileConflict(source.clone()));
+        }
+        rename_exclusive(source, &target)?;
+        self.path = Some(target);
+        Ok(())
+    }
+
     /// Creates a UTF-8 recovery copy without clobbering any file or changing this document's state.
     pub fn save_recovery_copy(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         atomic_write(&normalized(path.as_ref())?, self.text().as_bytes(), None)

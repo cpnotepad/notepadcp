@@ -39,6 +39,8 @@ commands! {
  Reload=>("从磁盘重新加载","Reload from Disk","",""),
  Save=>("保存","Save","mod-s","save"),
  SaveAs=>("另存为…","Save As…","mod-alt-s",""),
+ SaveCopy=>("保存副本为…","Save a Copy As…","",""),
+ Rename=>("重命名…","Rename…","",""),
  SaveAll=>("全部保存","Save All","mod-shift-s","save-all"),
  Close=>("关闭","Close","mod-w","close"),
  CloseAll=>("全部关闭","Close All","mod-shift-w","close-all"),
@@ -185,6 +187,14 @@ impl Editor {
             SaveSession => self.tabs.iter().any(|t| t.doc.path().is_some()),
             SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
             Reload | CopyPath | CopyFolder => doc.path().is_some(),
+            Rename => {
+                cfg!(any(
+                    windows,
+                    target_os = "linux",
+                    target_os = "android",
+                    target_vendor = "apple"
+                )) && doc.path().is_some()
+            }
             Close | CloseAll => self.can_close_tab(self.current),
             CloseOthers => self.has_flow_targets(crate::files::Flow::CloseOthers),
             CloseButPinned => self.has_flow_targets(crate::files::Flow::CloseButPinned),
@@ -297,7 +307,7 @@ impl Editor {
             0 => {
                 self.items(ui, &[New, Open, Folder, Reload]);
                 ui.menu_separator();
-                self.items(ui, &[Save, SaveAs, SaveAll]);
+                self.items(ui, &[Save, SaveAs, SaveCopy, SaveAll, Rename]);
                 ui.menu_separator();
                 self.items(ui, &[Close, CloseAll]);
                 self.close_multiple_menu(ui);

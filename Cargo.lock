@@ -1611,8 +1611,10 @@ dependencies = [
  "blake3",
  "encoding_rs",
  "regex",
+ "rustix 1.1.6",
  "tempfile",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

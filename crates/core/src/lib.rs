@@ -3,7 +3,7 @@
 mod disk;
 mod search;
 
-pub use disk::{decode, encode, Encoding};
+pub use disk::{decode, encode, same_file, CopyOverwrite, Encoding};
 pub use search::SearchOptions;
 
 use std::{
@@ -116,6 +116,7 @@ pub struct Document {
     path: Option<PathBuf>,
     recovery_source: Option<PathBuf>,
     disk_hash: Option<blake3::Hash>,
+    disk_identity: Option<disk::FileId>,
     overwrite: bool,
     tab_width: usize,
     insert_spaces: bool,
@@ -194,6 +195,7 @@ impl Document {
             path: None,
             recovery_source: None,
             disk_hash: None,
+            disk_identity: None,
             overwrite: false,
             tab_width: 4,
             insert_spaces: false,
