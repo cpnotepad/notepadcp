@@ -49,13 +49,14 @@ class ReleaseNotes(unittest.TestCase):
         ci=self.add({".github/workflows/test.yml":"name: CI\n"},"ci: tests")
         notice=self.add({"scripts/dependency-notices/crate-LICENSE-MIT":"fixture\n"},"Retain dependency notices")
         test=self.add({"crates/core/tests/context.rs":"// fixture\n"},"test: cover cursor")
+        src_test=self.add({"src/tests.rs":"#[test]\nfn shortcut_fixture() {}\n"},"Exercise a host-specific shortcut during testing")
         fmt=self.add({"src/edit.rs":"fn main() {\n  let value = 1;\n}\n"},"format source")
         mix=self.add({"src/edit.rs":"fn main() {\n    let value = 2;\n}\n"},"format and set default editor mode")
         security=self.add({"docs/SECURITY.md":"security\n"},"Security compatibility note\n\nRelease-note-en: Review plug-in permissions after upgrades.\nRelease-note-zh-CN: 升级后请重新检查插件权限。")
         candidates,review=collect(self.repo,security,self.base,{})
         self.assertEqual({x[2] for x in candidates},{mix,security})
         self.assertTrue(any(r[0]==fmt and "mechanical" in r[1] for r in review))
-        self.assertTrue({docs,ci,test,notice}.issubset({r[0] for r in review}))
+        self.assertTrue({docs,ci,test,src_test,notice}.issubset({r[0] for r in review}))
         self.assertTrue(any(r[0]==mix and "Mixed" in r[1] for r in review))
 
     def test_exact_revert_and_repeatable_output(self):

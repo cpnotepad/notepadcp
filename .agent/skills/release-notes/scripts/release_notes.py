@@ -99,7 +99,7 @@ def audience(path):
         "/" not in path and re.match(r"^(readme|contributing|license|licence|changelog|changes)([.\-_]|$)",name)
     ):
         return "docs"
-    if name == "notices.py" or path.startswith((".github/workflows/","tests/","test/","ci/","qa/")) or any(
+    if name in {"notices.py", "tests.rs", "test.py", "tests.py", "conftest.py"} or path.startswith((".github/workflows/","tests/","test/","ci/","qa/")) or any(
         part in ("tests","test","__tests__","testdata","fixtures") for part in path.split("/")[:-1]
     ) or re.search(r"(?:^test_|_test\.|\.tests?\.|\.spec\.)",name):
         return "tests/CI"
