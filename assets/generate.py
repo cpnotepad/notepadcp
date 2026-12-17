@@ -93,16 +93,73 @@ glyph={
     'search-files': '<g transform="translate(-.4 .5) scale(.92)">'+folder(False)+'</g>'+o(16.7,14.7,4.2,'blue','paper')+p('M19.7 17.7l2.4 2.4','blue')
 }
 
+# Modern is deliberately independent of the filled classic illustrations.
+# Most primitives are open strokes on an optical 24px grid; only state dots fill.
+def line(d, accent='ink'):
+    return p(d, accent)
+
+MODERN = {
+    'new': line('M12.5 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5.5M12.5 3v5.5H18l-5.5-5.5M18 8.5v2') + plus(17.7,16.3,'blue',3.8),
+    'open': line('M3.2 18.9V6.9a1.8 1.8 0 0 1 1.8-1.8h4.3l2.1 2.1h7.3a1.6 1.6 0 0 1 1.6 1.6')
+        + line('M3.5 19.4h14.7a1.4 1.4 0 0 0 1.3-.9l2-6.1a1 1 0 0 0-1-1.3H8.7a1.5 1.5 0 0 0-1.4.9l-3.8 7.4Z'),
+    'save': line('M5.6 3.4H17l3.6 3.7v11.3a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Zm2.1 0v5.1h8.2V3.4M7.6 20.4v-7.1h8.5v7.1'),
+    'save-all': line('M2.8 15V5a2.2 2.2 0 0 1 2.2-2.2h10.3M8.3 6.5h9.3L21 10v9.3a1.8 1.8 0 0 1-1.8 1.8H8.3a1.8 1.8 0 0 1-1.8-1.8V8.3a1.8 1.8 0 0 1 1.8-1.8Zm2 0v4.6h6.2V6.5m-6.2 14.6v-6.4H17v6.4'),
+    'close': line('M18.5 9V7.8L13.9 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5.1m1.8-18v4.8h4.6') + cross(17.9,16,'red',3.5),
+    'close-all': line('M2.8 17.3V5a2 2 0 0 1 2-2h8.7M19.5 10V8.8l-3.9-3.2h-7a2 2 0 0 0-2 2v11.6a2 2 0 0 0 2 2H12') + cross(18,16.5,'red',3.5),
+    'print': line('M7 8V3.5h10V8m-.2 9.5H19a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v5.5a2 2 0 0 0 2 2h2m0-2.3h10v6H7zm10-4.4h.9'),
+    'cut': o(6.5,17.5,2.8)+o(17.5,17.5,2.8)+line('m8.4 15.6 9.9-11M15.6 15.6 5.7 4.6'),
+    'copy': r(8.2,7.5,11.9,13.2,'ink','none',1.8)+line('M15.7 4H5.6a1.8 1.8 0 0 0-1.8 1.8V17'),
+    'paste': line('M9 5H6.8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10.4a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H15')+r(9,3,6,4,'ink','none',1.2)+line('M8.8 12h6.4m-6.4 4h4.6'),
+    'undo': line('m8.7 5.7-5 4.7 5 4.7m-4.9-4.7h11.4a4.8 4.8 0 0 1 0 9.6h-2.3'),
+    'redo': line('m15.3 5.7 5 4.7-5 4.7m4.9-4.7H8.8a4.8 4.8 0 0 0 0 9.6h2.3'),
+    'find': o(10.1,10.1,6.5)+line('m15 15 5.1 5.1'),
+    'replace': line('M4.6 8.4a7.8 7.8 0 0 1 13.8-2.2l1.5 2.1m0-4v4.1h-4.1M19.4 15.6a7.8 7.8 0 0 1-13.8 2.2l-1.5-2.1m0 4v-4.1h4.1M10 12h4'),
+    'zoom-in': o(9.8,9.8,6.4)+line('m14.6 14.6 5.4 5.4M6.9 9.8h5.8m-2.9-2.9v5.8'),
+    'zoom-out': o(9.8,9.8,6.4)+line('m14.6 14.6 5.4 5.4M6.9 9.8h5.8'),
+    'wrap': line('M3.6 5.5h16.8M3.6 11h12.7a3.3 3.3 0 0 1 0 6.6H9.1m3.1-3.1-3.1 3.1 3.1 3.1M3.6 17.6h2.5'),
+    'whitespace': line('M17.9 5.1h-5.7a3.6 3.6 0 0 0 0 7.2h1.3m0-7.2V19m4.4-13.9V19')+o(5.1,16.6,.85,'ink','ink'),
+    'indent-guide': line('M4.1 4.5v2m0 3.5v2m0 3.5v2m0 3.1v.3M8.2 5.5h12m-9.1 4.7h9.1m-9.1 4.7h5.5m-8.4 4.7h12'),
+    'bookmark': line('M7 4h10a1.3 1.3 0 0 1 1.3 1.3v14.9L12 16.5l-6.3 3.7V5.3A1.3 1.3 0 0 1 7 4Z'),
+    'record': o(12,12,7.2,'red')+o(12,12,2.6,'red','red'),
+    'stop': r(6.1,6.1,11.8,11.8,'red','none',1.7),
+    'play': line('M7 4.9 19.5 12 7 19.1Z'),
+    'play-many': line('M4.7 5.4 14.6 12l-9.9 6.6ZM15.2 7.8 21.3 12l-6.1 4.2'),
+    'save-macro': line('M5.5 3.5h10.8l3.2 3.2v4.2m-4.6 9.6H5.5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Zm2.2 0v4.9h7.1V3.5M7.7 20.5v-7H12')
+        +o(17.8,16.4,3.3,'red')+o(17.8,16.4,1,'red','red'),
+    'run': line('m13.5 2.9-8.1 10h5.7l-.6 8.2 8.1-10.8h-5.5z','blue'),
+    'folder': line('M3.4 7.2a2 2 0 0 1 2-2h4l2.1 2.1h7.1a2 2 0 0 1 2 2v8.3a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2Zm0 3.5h17.2'),
+    'split': r(3.7,4.6,16.6,14.8,'ink','none',2)+line('M12 4.7v14.6M6.8 8.3h2.3m5.7 0h2.3'),
+    'settings': line('M3.8 6.2h5.5m3.6 0h7.3M3.8 12h10m3.6 0h2.8M3.8 17.8h2.3m3.6 0h10.5')
+        +o(11.1,6.2,1.65)+o(15.6,12,1.65)+o(7.9,17.8,1.65),
+    'plugin': line('M7.6 8v4.3a4.4 4.4 0 0 0 8.8 0V8M5.7 8h12.6M9.4 8V4m5.2 4V4m-2.6 12.7v3.5'),
+    'fullscreen': line('M9 4.1H4.1V9m10.9-4.9h4.9V9M4.1 15v4.9H9m10.9-4.9v4.9H15'),
+    'readonly': r(5.7,10.1,12.6,10,'ink','none',1.75)+line('M8.4 10.1V7.2a3.6 3.6 0 0 1 7.2 0v2.9M12 14.2v2.8'),
+    'next': line('m9 5.7 6.3 6.3L9 18.3'),
+    'previous': line('m15 5.7-6.3 6.3 6.3 6.3'),
+    'tab-new': plus(12,12,'ink',5.1),
+    'tab-saved': line('M7 3.6h6.9l4.4 4.4v10.7a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 7 3.6Zm6.9 0V8h4.4')
+        +line('m8.4 14.6 2.3 2.3 4.4-4.7','green'),
+    'tab-dirty': line('M7 3.6h6.9l4.4 4.4v10.7a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 7 3.6Zm6.9 0V8h4.4')
+        +o(12,14.5,1.9,'gold','gold'),
+    'tab-close': cross(12,12,'ink',4.35),
+    'window-pin': line('M9 19.4H5.5a2 2 0 0 1-2-2V6.8a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v10.6a2 2 0 0 1-2 2h-3.2M3.6 8.4h16.8')
+        +line('M12 20.1v-8.4m-2.6 2.6 2.6-2.6 2.6 2.6','blue'),
+    'pin-outline': line('m12.5 3.4 7.6 7.6-3.7 1-2.2 4.8-6.5-6.5 4.8-2.2zm-1.7 10L5 19.2'),
+    'pin': line('m12.1 3.3 8 8-3.7 1-2.2 4.8-6.8-6.8 4.8-2.2zm-1.4 10.4L5 19.4','blue')
+        +line('m12.1 9.7 2.5 2.5','blue'),
+    'search-files': line('M11.1 18.5H5.2a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h4l2 2H18a2 2 0 0 1 2 2v1')
+        +o(15.7,15.5,3.55)+line('m18.35 18.15 2.55 2.55'),
+}
+assert set(MODERN) == set(glyph), "both designs must cover every icon key"
+
 palettes={
     # Each pair is the line/filled accent color; paper grounds details.
     'classic': {'ink':'#293b4e','paper':'#fffdf5','blue':('#20599d','#6cb6ff'),'green':('#257335','#77db62'),
                 'red':('#ad2937','#fc6874'),'gold':('#966508','#ffcf58'),'purple':('#6445a1','#b6a2ed'),'slate':('#475969','#b8c9d9')},
     'classic-dark': {'ink':'#e4e6e8','paper':'#303134','blue':('#94c9ff','#315f86'),'green':('#97e18a','#386338'),
                      'red':('#ff929a','#793e48'),'gold':('#ffcd76','#805926'),'purple':('#d2b6ff','#584579'),'slate':('#bbcad8','#485460')},
-    'modern': {'ink':'#e3ebfa','paper':'#242b39','blue':('#8cc4ff','#324d6c'),'green':('#8cdea7','#28483d'),
-               'red':('#ff9fae','#5b3644'),'gold':('#fbd18b','#59472e'),'purple':('#cab0ff','#4b3a65'),'slate':('#aebbd0','#394354')},
-    'modern-light': {'ink':'#26364a','paper':'#fafcff','blue':('#2965ab','#daeaff'),'green':('#23754b','#d7f3e0'),
-                     'red':('#ab3c58','#ffe1e8'),'gold':('#895913','#ffefd0'),'purple':('#67449f','#eee4ff'),'slate':('#53647b','#e1e8f4')},
+    'modern': {'ink':'#d9d9db','blue':'#8cc3ff','green':'#8ad6a5','red':'#ff9b9f','gold':'#f3c47c'},
+    'modern-light': {'ink':'#38393b','blue':'#275d9e','green':'#216341','red':'#a12d3b','gold':'#775111'},
 }
 
 APP = """<defs>
@@ -138,10 +195,12 @@ def main(variant=None):
                 colors[key], colors[key+'Fill'] = value
             else:
                 colors[key]=value
-        for name, shape in glyph.items():
+        classic = theme.startswith("classic")
+        shapes = glyph if classic else MODERN
+        for name, shape in shapes.items():
             shape=re.sub(r'(stroke|fill)="([A-Za-z]+)"',lambda m: f'{m[1]}="{colors.get(m[2],m[2])}"',shape)
             svg=base/(name+'.svg')
-            svg.write_text(SVG.format(24,f'<g stroke-width="{1.58 if theme.startswith("classic") else 1.72}" stroke-linecap="round" stroke-linejoin="round">{shape}</g>'))
+            svg.write_text(SVG.format(24,f'<g stroke-width="{1.58 if classic else 1.65}" stroke-linecap="round" stroke-linejoin="round">{shape}</g>'))
             jobs.append((svg,base/(name+'.png'),48))
     if variant:
         with ThreadPoolExecutor(6) as pool:
@@ -166,35 +225,63 @@ def main(variant=None):
         path.unlink()
 
 def contact_sheet():
-    names=list(glyph)
-    out=Image.new('RGB',(856,494),'#f3f6fa')
-    draw=ImageDraw.Draw(out)
-    for index,(theme,bg,fg,size) in enumerate([('classic','#e8edf4','#26364a',16),('modern','#171b25','#d8e5f6',18),('modern-light','#ffffff','#26364a',20)]):
-        y=index*140
-        draw.rectangle((0,y,855,y+139),fill=bg)
-        draw.text((12,y+9),f'{theme} · {size}px',fill=fg)
+    from PIL import ImageFont
+    names = list(glyph)
+    width, height, panel_h = 1280, 1096, 248
+    out = Image.new('RGB', (width, height), '#e9ebef')
+    draw = ImageDraw.Draw(out)
+    try:
+        body, title = ImageFont.load_default(size=13), ImageFont.load_default(size=19)
+    except TypeError:
+        body = title = ImageFont.load_default()
+    draw.text((24, 18), 'NotepadCP  /  Original desktop icon system', fill='#242935', font=title)
+    draw.text((24, 46), 'All command and tab states · actual 16 px and 20 px side by side · 42 glyphs per theme', fill='#455363', font=body)
+    colors = [
+        ('classic', '#f5f5f6', '#354658', '#dce9f9', '#8fb0d6'),
+        ('classic-dark', '#2b2c2e', '#dde2e8', '#3c495b', '#7897bc'),
+        ('modern-light', '#fbfbfc', '#333437', '#e6e7e9', '#929699'),
+        ('modern', '#202122', '#dedfe1', '#353637', '#929699'),
+    ]
+    def icon(theme, key, n, x, y, opacity=1):
+        with Image.open(ROOT / theme / (key + '.png')) as src:
+            image = src.convert('RGBA').resize((n,n),Image.Resampling.LANCZOS)
+        if opacity != 1:
+            image.putalpha(image.getchannel('A').point(lambda a: round(a * opacity)))
+        out.paste(image, (x, y), image)
+    for j, (theme,bg,fg,selected,border) in enumerate(colors):
+        y = 76 + j * (panel_h + 6)
+        draw.rounded_rectangle((16,y,width-16,y+panel_h),radius=11,fill=bg)
+        draw.text((32,y+12), theme.replace('-', ' ').title(), fill=fg, font=title)
         for i,name in enumerate(names):
-            x=10+i%10*84
-            row=y+26+i//10*26
-            with Image.open(ROOT/theme/(name+'.png')) as src:
-                icon=src.convert('RGBA').resize((size,size), Image.Resampling.LANCZOS)
-            out.paste(icon,(x,row),icon)
-            draw.text((x+size+2,row+5),name,fill=fg)
-    draw.text((12,434),'Windows ICO native sizes',fill='#26364a')
-    ico=Image.open(ROOT/'NotepadCP.ico')
-    x=12
-    for n in [16,24,32,48]:
-        icon=ico.ico.getimage((n,n))
-        out.paste(icon,(x,456-n//4),icon)
-        x+=n+20
-    out.save(ROOT/'contact-sheet.png')
+            x = 34 + i % 7 * 176
+            row = y + 43 + i // 7 * 27
+            icon(theme,name,16,x,row+2)
+            icon(theme,name,20,x+23,row)
+            draw.text((x+52,row+2), name, fill=fg, font=body)
+        row = y + 211
+        draw.line((32,row-6,width-32,row-6), fill=border, width=1)
+        for k,(name,mode,text) in enumerate([
+            ('undo','enabled','Enabled'),
+            ('undo','disabled','Disabled preview (50%)'),
+            ('bookmark','selected','Selected preview'),
+            ('pin-outline','enabled','Available to pin'),
+            ('pin','enabled','Pinned'),
+        ]):
+            x = 34 + k * 240
+            if mode == 'selected':
+                draw.rounded_rectangle((x-3,row-3,x+22,row+22),radius=4,fill=selected,outline=border,width=1)
+            icon(theme,name,20,x,row,.50 if mode=='disabled' else 1)
+            draw.text((x+30,row+2),text,fill=fg,font=body)
+    out.save(ROOT / 'contact-sheet.png')
 
 if __name__=='__main__':
     import sys
-    if len(sys.argv)==2 and sys.argv[1] in palettes:
+    if len(sys.argv)==2 and sys.argv[1]=='--contact':
+        contact_sheet()
+    elif len(sys.argv)==2 and sys.argv[1] in palettes:
         main(sys.argv[1])
     elif len(sys.argv)==1:
         main()
         contact_sheet()
     else:
-        raise SystemExit("Usage: generate.py [theme-directory]")
+        raise SystemExit("Usage: generate.py [theme-directory | --contact]")
