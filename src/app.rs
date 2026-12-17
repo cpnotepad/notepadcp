@@ -212,6 +212,7 @@ pub struct Editor {
     pub status_hit: Vec<(f32, f32, Modal)>,
     pub closing: bool,
     pub panel_height: f32,
+    pub preference_page: usize,
 }
 impl Editor {
     pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
@@ -226,6 +227,16 @@ impl Editor {
             plugins.set_enabled(id, false);
         }
         let now = Instant::now();
+        let search = Search {
+            recursive: prefs.search_recursive,
+            options: SearchOptions {
+                whole_word: prefs.search_word,
+                case_sensitive: prefs.search_case,
+                wrap: prefs.search_wrap,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let mut app = Self {
             tabs: vec![],
             current: 0,
@@ -251,11 +262,9 @@ impl Editor {
                     .as_millis()
             ),
             completion: None,
+            preference_page: 0,
             pending_session: None,
-            search: Search {
-                recursive: true,
-                ..Default::default()
-            },
+            search,
             workspace: Workspace::default(),
             side: Side::None,
             side_width: 225.,
@@ -394,12 +403,25 @@ impl Editor {
     pub fn new_tab(&mut self) {
         self.untitled += 1;
         let name = format!("{} {}", self.tr("新文件", "new"), self.untitled);
-        let doc = Document::new_with_eol(if self.prefs.new_crlf {
+        let eol = if self.prefs.new_crlf {
             Eol::CrLf
         } else {
             Eol::Lf
-        });
-        self.add_tab(doc, name);
+        };
+        let eol = match self.prefs.new_eol {
+            Some(0) => Eol::Lf,
+            Some(1) => Eol::CrLf,
+            Some(2) => Eol::Cr,
+            _ => eol,
+        };
+        let encoding = Encoding::ALL[self.prefs.new_encoding.min(Encoding::ALL.len() - 1)];
+        let language = self
+            .prefs
+            .new_language
+            .clone()
+            .filter(|l| l == "text" || self.plugins.languages().any(|i| i.id == l));
+        self.add_tab(Document::new_with_format(eol, encoding), name);
+        self.tab_mut().language = language;
     }
     pub fn add_tab(&mut self, mut doc: Document, name: String) {
         doc.set_tab_width(self.prefs.tab);
@@ -573,7 +595,11 @@ impl App for Editor {
         let title = format!(
             "{}{} - NotepadCP",
             if self.tab().dirty() { "*" } else { "" },
-            self.tab().caption()
+            if self.prefs.show_full_title {
+                self.tab().caption()
+            } else {
+                self.tab().name.clone()
+            }
         );
         if title != self.title {
             ui.set_title(&title);
@@ -585,13 +611,18 @@ impl App for Editor {
                 self.toolbar(ui);
             }
         }
-        self.tabs_bar(ui);
+        if self.prefs.show_tabs && !self.prefs.tabs_bottom {
+            self.tabs_bar(ui);
+        }
         if self.search.mode != SearchMode::Hidden {
             self.search_bar(ui);
         }
         self.panes(ui);
         if self.search.results {
             self.results(ui);
+        }
+        if self.prefs.show_tabs && self.prefs.tabs_bottom {
+            self.tabs_bar(ui);
         }
         if self.prefs.status {
             self.status_bar(ui);
@@ -601,7 +632,7 @@ impl App for Editor {
             ui.request_repaint();
         }
         if now >= self.next_backup && !self.no_session && !self.closing {
-            self.next_backup = now + Duration::from_secs(5);
+            self.next_backup = now + Duration::from_secs(self.prefs.backup_secs as u64);
             self.backup_dirty();
         }
         if self.changed_settings

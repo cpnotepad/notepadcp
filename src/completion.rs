@@ -139,7 +139,8 @@ impl Editor {
         let at = d.cursor();
         let text = d.text();
         let prefix = prefix(&text[d.line_start(d.line_index(at))..at]);
-        if (!explicit && (prefix.chars().count() < 3 || text.len() > 192 * 1024))
+        if (!explicit
+            && (prefix.chars().count() < self.prefs.completion_chars || text.len() > 192 * 1024))
             || prefix.len() > 128
             || text[at..].chars().next().is_some_and(word)
         {

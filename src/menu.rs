@@ -258,7 +258,15 @@ impl Editor {
                     .disabled(self.prefs.recent.is_empty())
                     .children(|ui| {
                         for p in self.prefs.recent.clone() {
-                            if ui.menu_item(p.display()).clicked() {
+                            let label = if self.prefs.recent_full_path {
+                                p.display().to_string()
+                            } else {
+                                p.file_name()
+                                    .unwrap_or(p.as_os_str())
+                                    .to_string_lossy()
+                                    .into_owned()
+                            };
+                            if ui.menu_item(label).clicked() {
                                 self.open_path(&p);
                             }
                         }

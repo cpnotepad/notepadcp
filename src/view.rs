@@ -448,11 +448,16 @@ impl Editor {
             let offset =
                 columns(&v.preedit[..v.preedit_cursor], tab.doc.tab_width()) as f32 * v.cell;
             ui.set_ime_caret(&resp, Rect::new(x + offset, y, 1., v.height));
-            v.caret_on = (v.last_input.elapsed().as_millis() / 530).is_multiple_of(2)
+            let blink = self.prefs.caret_blink as u64;
+            let elapsed = v.last_input.elapsed().as_millis();
+            v.caret_on = blink == 0
+                || (elapsed / u128::from(blink)).is_multiple_of(2)
                 || !v.preedit.is_empty();
-            ui.request_repaint_after(Duration::from_millis(
-                530 - (v.last_input.elapsed().as_millis() % 530) as u64,
-            ));
+            if blink != 0 {
+                ui.request_repaint_after(Duration::from_millis(
+                    blink - (elapsed % u128::from(blink)) as u64,
+                ));
+            }
         }
         ui.context_menu(&resp).children(|ui| {
             self.items(

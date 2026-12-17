@@ -128,7 +128,8 @@ impl Editor {
                 self.message.clear();
             }
             if mode == Modal::Print {
-                self.print_selection = !self.doc().selection().is_empty();
+                self.print_selection =
+                    self.prefs.print_selection_default && !self.doc().selection().is_empty();
             }
             ui.open_dialog(DIALOG);
         }
@@ -566,129 +567,7 @@ impl Editor {
     }
 
     fn settings_dialog(&mut self, ui: &mut Ui<'_>, done: &str) -> Action {
-        let english = self.prefs.english;
-        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
-        let themes = self
-            .plugins
-            .themes()
-            .map(|theme| (theme.id.clone(), theme.name.clone()))
-            .collect::<Vec<_>>();
-        let languages = [(false, "简体中文"), (true, "English")];
-        let mut changed = false;
-        let h = (ui.window_size().1 - 160.).clamp(200., 460.);
-        ui.scroll().h(h).w_fill().scrollbar_gutter().children(|ui| {
-            ui.column().gap(5).w_fill().children(|ui| {
-                ui.text(tr("外观与语言", "Appearance & language"))
-                    .font_semibold();
-                ui.row().items_center().gap(8).children(|ui| {
-                    ui.text(tr("主题", "Theme")).w(62);
-                    changed |= ui.select(&mut self.prefs.theme, &themes).changed();
-                });
-                ui.row().items_center().gap(8).children(|ui| {
-                    ui.text(tr("语言", "Language")).w(62);
-                    changed |= ui.select(&mut self.prefs.english, &languages).changed();
-                });
-                ui.row().gap(8).children(|ui| {
-                    changed |= ui
-                        .checkbox(&mut self.prefs.toolbar, tr("工具栏", "Toolbar"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.prefs.status, tr("状态栏", "Status bar"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.prefs.numbers, tr("行号", "Line numbers"))
-                        .changed();
-                });
-                ui.separator();
-                ui.text(tr("编辑体验", "Editing")).font_semibold();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.autocomplete,
-                        tr("自动补全词语", "Suggest words as I type"),
-                    )
-                    .changed();
-                ui.row().items_center().gap(8).children(|ui| {
-                    ui.text(tr("字号", "Font size"));
-                    changed |= ui
-                        .number_input(&mut self.prefs.font_size, 8.0..=48.0)
-                        .small()
-                        .w(85)
-                        .changed();
-                    ui.text(tr("制表宽度", "Tab width"));
-                    changed |= ui
-                        .number_input(&mut self.prefs.tab, 1usize..=16)
-                        .small()
-                        .w(76)
-                        .changed();
-                });
-                changed |= ui
-                    .checkbox(&mut self.prefs.wrap, tr("自动换行", "Word wrap"))
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.spaces,
-                        tr("按 Tab 插入空格", "Insert spaces for Tab"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut self.prefs.autoindent, tr("自动缩进", "Auto-indent"))
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.whitespace,
-                        tr("显示空白字符", "Show whitespace"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.indent_guides,
-                        tr("显示缩进参考线", "Show indent guides"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.mark_current,
-                        tr("高亮当前行", "Highlight current line"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.highlight_word,
-                        tr("高亮所选词语", "Highlight selected word"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.new_crlf,
-                        tr("新文档使用 CRLF", "Use CRLF for new files"),
-                    )
-                    .changed();
-                ui.separator();
-                ui.text(tr("会话与恢复", "Session & recovery"))
-                    .font_semibold();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.remember,
-                        tr("重新打开上次会话", "Reopen last session"),
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.prefs.recover,
-                        tr("启用本地恢复快照", "Keep local recovery snapshots"),
-                    )
-                    .changed();
-                ui.text(tr(
-                    "首选项更改会立即应用。",
-                    "Preferences are applied immediately.",
-                ))
-                .muted()
-                .text_sm();
-            });
-        });
-        if changed {
-            self.apply_settings();
-        }
+        self.preferences_view(ui);
         dismiss_button(ui, done)
     }
 

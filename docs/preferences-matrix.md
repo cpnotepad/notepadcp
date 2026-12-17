@@ -1,0 +1,35 @@
+# Preferences alignment
+
+Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/docs/preferences/) and its [source](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/preferences.md). Controls shown in NotepadCP are implemented, not placeholders. Option names below describe behavior independently rather than duplicating the upstream documentation.
+
+| Official section | Implemented | Deferred or distinct |
+|---|---|---|
+| General | Interface language, status bar, full path in title | More translations, document list options, menu hiding and Windows-specific options |
+| Toolbar | Visibility | Size presets, custom button sets and ordering |
+| Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, close buttons | Vertical and multiline bars, inactive coloring, double/middle-click options |
+| Editing / Editing 1 | Font size, tab width/spaces, automatic indentation, editor already supports multi-editing | Per-language editing overrides; general virtual space |
+| Editing 2 | Wrapping, current-line fill, adjustable caret blink including steady mode | Caret width and shape choices, additional scrolling behavior |
+| Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
+| Margins/Border/Edge | Line numbers, whitespace and indentation guides, existing bookmark/fold margins | Long-line rulers and policy-based edge shading |
+| New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |
+| Default Directory | Current document/workspace, last successful open/save folder or existing configured absolute path | No working-directory side effects |
+| Recent Files History | Bounded size, 0 disables, filename/full path, clear history | Alternative numbering and sub-menu placement |
+| File Association | Not changed by the app or installer | OS settings integration; Windows and Linux/macOS associations differ |
+| Language | New-document syntax plus existing detection and per-document Language menu | Hiding/reordering language menu entries and configurable keywords |
+| Indentation | Global Tab size, tabs/spaces, auto-indent | Per-language overrides |
+| Highlighting | Selected-word and current-line highlighting | Additional search styles and highlight-across-both-views behavior |
+| Print | Choice of initial selected-text scope; existing confirmation can override | Print colors, headers/footers, margins and platform-specific controls |
+| Searching | Initial case, whole words, wrapping and recursion; current search flags remain independently editable | Search history lists and all upstream selection-fill switches |
+| Backup | Restore session, opt-in/out draft snapshots, configurable interval | Save-time copy/version policies and arbitrary backup paths |
+| Auto-Completion | Toggle automatic suggestions and minimum prefix; explicit completion, syntax terms and document words | Function signatures, separate source modes, paired insertion options |
+| Multi-Instance and Date | Existing standalone processes; explicit session mode; UTC timestamp command | Instance policies and date format customization |
+| Delimiter | Existing normal word selection | Custom delimiters and custom word-character rules |
+| Performance | Fixed bounds on highlights/search, CPU renderer | Exposed performance strategies and configurable large-file threshold |
+| Cloud & Link | None | No cloud configuration sync or live-URL hotlink options |
+| Search Engine | None | No automatic external browser search |
+| MISC. | Existing document/session controls elsewhere | Change history, MRU order, tray, updater and other upstream settings |
+| Style Configurator | Existing theme and lexer palette selection; JSON theme authoring | Full per-language/per-token live style editor and XML compatibility |
+| Shortcut Mapper | Existing command keyboard mapper with conflict detection | Additional key-per-command, legacy XML, macro/plugin-specific remapping unless implemented separately |
+| Other toggles and settings | Existing View commands for whitespace, guides, wrapping, zoom, panels, toolbar/status and line numbers | Context menu XML and advanced configuration-file compatibility |
+
+Preferences use the application profile. Legacy `new_crlf` is honored when the newer line-ending value is absent. Recent histories are trimmed to the configured limit. An invalid configured folder falls back to the active document/workspace without creating directories.

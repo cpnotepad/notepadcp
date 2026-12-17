@@ -64,12 +64,20 @@ impl Editor {
                     FileDialog::open_file().title(self.tr("选择可执行文件", "Choose executable"))
                 }
             };
-            if let Some(dir) = self
+            let current = self
                 .doc()
                 .path()
                 .and_then(Path::parent)
-                .or(self.workspace.root.as_deref())
-            {
+                .or(self.workspace.root.as_deref());
+            let base = if matches!(
+                picker,
+                Picker::Open | Picker::SaveAs | Picker::LoadSession | Picker::SaveSession
+            ) {
+                self.prefs.picker_directory(current)
+            } else {
+                current
+            };
+            if let Some(dir) = base {
                 dialog = dialog.directory(dir);
             }
             ui.show_file_dialog(DIALOG, dialog);
@@ -81,7 +89,9 @@ impl Editor {
                 if picker == Picker::Open {
                     self.picker = None;
                     for p in paths {
-                        self.open_path(&p);
+                        if self.open_path(&p) {
+                            self.remember_picker_directory(&p);
+                        }
                     }
                 } else if let Some(path) = paths.into_iter().next() {
                     self.picked(ui, path);
@@ -277,7 +287,9 @@ impl Editor {
         }
         match picker {
             Picker::Open => {
-                self.open_path(&path);
+                if self.open_path(&path) {
+                    self.remember_picker_directory(&path);
+                }
             }
             Picker::Folder => self.open_folder(&path),
             Picker::LoadSession => match crate::session::Session::read(&path) {
@@ -352,7 +364,9 @@ impl Editor {
             return;
         }
         match self.doc_mut().save() {
-            Ok(()) => self.after_save(ui),
+            Ok(()) => {
+                self.after_save(ui);
+            }
             Err(e) => {
                 self.cancel_flow();
                 self.notify(e.to_string());
@@ -433,7 +447,10 @@ impl Editor {
             self.doc_mut().save_as(&path)
         };
         match result {
-            Ok(()) => self.after_save(ui),
+            Ok(()) => {
+                self.remember_picker_directory(&path);
+                self.after_save(ui);
+            }
             Err(e) => {
                 self.cancel_flow();
                 self.notify(e.to_string());

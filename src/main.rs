@@ -13,6 +13,7 @@ mod keymap;
 mod menu;
 mod multi;
 mod persistence;
+mod preferences;
 mod search;
 mod session;
 mod view;

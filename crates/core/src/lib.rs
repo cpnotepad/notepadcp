@@ -159,6 +159,11 @@ impl Document {
         doc.meta.eol = eol;
         doc
     }
+    pub fn new_with_format(eol: Eol, encoding: Encoding) -> Self {
+        let mut doc = Self::new_with_eol(eol);
+        doc.meta.encoding = encoding;
+        doc
+    }
     pub fn from_text(text: impl Into<String>) -> Self {
         let text = text.into();
         let lines = starts(&text);

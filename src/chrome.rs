@@ -233,7 +233,13 @@ impl Editor {
     }
     pub fn tabs_bar(&mut self, ui: &mut Ui<'_>) {
         let skin = self.skin();
-        let height = if skin.classic { 29. } else { 35. };
+        let height = if self.prefs.compact_tabs {
+            26.
+        } else if skin.classic {
+            29.
+        } else {
+            35.
+        };
         let resp = ui
             .custom_area(2, Sizing::FILL, height)
             .opaque()

@@ -68,6 +68,26 @@ pub struct Preferences {
     pub shortcuts: std::collections::BTreeMap<String, String>,
     pub macros: Vec<(String, Vec<Edit>)>,
     pub file_filter: String,
+    pub show_tabs: bool,
+    pub tabs_bottom: bool,
+    pub compact_tabs: bool,
+    pub show_full_title: bool,
+    pub recent_limit: usize,
+    pub recent_full_path: bool,
+    pub folder_mode: u8,
+    pub custom_directory: String,
+    pub last_directory: Option<PathBuf>,
+    pub new_eol: Option<u8>,
+    pub new_encoding: usize,
+    pub new_language: Option<String>,
+    pub backup_secs: usize,
+    pub completion_chars: usize,
+    pub caret_blink: usize,
+    pub search_word: bool,
+    pub search_case: bool,
+    pub search_wrap: bool,
+    pub search_recursive: bool,
+    pub print_selection_default: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -97,6 +117,26 @@ impl Default for Preferences {
             shortcuts: Default::default(),
             macros: vec![],
             file_filter: "*.*".into(),
+            show_tabs: true,
+            tabs_bottom: false,
+            compact_tabs: false,
+            show_full_title: true,
+            recent_limit: 20,
+            recent_full_path: true,
+            folder_mode: 0,
+            custom_directory: String::new(),
+            last_directory: None,
+            new_eol: None,
+            new_encoding: 0,
+            new_language: None,
+            backup_secs: 5,
+            completion_chars: 3,
+            caret_blink: 530,
+            search_word: false,
+            search_case: false,
+            search_wrap: true,
+            search_recursive: true,
+            print_selection_default: true,
         }
     }
 }
@@ -111,7 +151,7 @@ impl Preferences {
             .unwrap_or_default();
         prefs.tab = prefs.tab.clamp(1, 16);
         prefs.font_size = prefs.font_size.clamp(8., 48.);
-        prefs.recent.truncate(20);
+        prefs.validate_extra();
         prefs.session.truncate(100);
         prefs.macros.truncate(100);
         prefs.shortcuts = crate::keymap::validated(prefs.shortcuts);
@@ -129,7 +169,7 @@ impl Preferences {
     pub fn touch(&mut self, path: &Path) {
         self.recent.retain(|v| v != path);
         self.recent.insert(0, path.to_path_buf());
-        self.recent.truncate(20);
+        self.recent.truncate(self.recent_limit.min(50));
     }
 }
 pub fn bounded_read(path: &Path, limit: u64) -> Option<Vec<u8>> {

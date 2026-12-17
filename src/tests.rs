@@ -583,3 +583,29 @@ fn a_single_blank_tab_is_not_closable_or_renumbered() {
     s.settle();
     assert_eq!(s.app.modal, Modal::ConfirmClose);
 }
+
+#[test]
+fn preferences_sections_render_at_small_size_and_tab_position_is_live() {
+    let mut s = Desktop::new(640., 390.);
+    s.app.prompt(Modal::Settings);
+    s.settle();
+    for page in 0..13 {
+        s.app.preference_page = page;
+        s.settle();
+        assert_eq!(s.app.modal, Modal::Settings);
+    }
+    s.app.preference_page = 6;
+    s.snapshot("preferences-new-document");
+    s.key(Key::Escape);
+    s.settle();
+    s.app.prefs.show_tabs = false;
+    s.settle();
+    let hidden_y = s.app.tab().view.rect.y;
+    s.app.prefs.show_tabs = true;
+    s.settle();
+    let top_y = s.app.tab().view.rect.y;
+    assert!(hidden_y < top_y);
+    s.app.prefs.tabs_bottom = true;
+    s.settle();
+    assert_eq!(s.app.tab().view.rect.y, hidden_y);
+}
