@@ -173,6 +173,11 @@ impl Editor {
             } else {
                 vec![]
             };
+            self.prefs.session_panes = if self.prefs.remember {
+                session.panes
+            } else {
+                None
+            };
             self.prefs.active = if self.prefs.remember {
                 session.active
             } else {

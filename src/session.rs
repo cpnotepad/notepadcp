@@ -12,6 +12,7 @@ use std::{
 };
 
 const FORMAT: &str = "NotepadCP/session/1";
+const PANE_FORMAT: &str = "NotepadCP/session/2";
 const MAX_SESSION: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 100;
@@ -21,8 +22,10 @@ pub struct Session {
     format: String,
     pub files: Vec<OpenFile>,
     pub active: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<crate::session_panes::PaneLayout>,
 }
-fn local_path(p: &Path) -> bool {
+pub(crate) fn local_path(p: &Path) -> bool {
     if !p.is_absolute()
         || p.as_os_str().len() > 32_768
         || p.to_string_lossy().chars().any(char::is_control)
@@ -52,8 +55,15 @@ impl Session {
         let bytes =
             persistence::bounded_read(p, MAX_SESSION).ok_or("Invalid or oversized session file")?;
         let data: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if data.format != FORMAT
+        if !data.valid_format()
             || data.files.is_empty()
+            || data
+                .files
+                .iter()
+                .map(|f| &f.path)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != data.files.len()
             || data.files.len() > MAX_FILES
             || data
                 .active
@@ -68,6 +78,13 @@ impl Session {
             return Err("Invalid NotepadCP session".into());
         }
         Ok(data)
+    }
+    fn valid_format(&self) -> bool {
+        match (self.format.as_str(), &self.panes) {
+            (FORMAT, None) => true,
+            (PANE_FORMAT, Some(panes)) => panes.valid_for(&self.files),
+            _ => false,
+        }
     }
     pub fn capture(editor: &Editor) -> Self {
         let mut seen = BTreeSet::new();
@@ -97,10 +114,12 @@ impl Session {
             .and_then(|t| t.doc.path())
             .filter(|p| files.iter().any(|f| f.path == *p))
             .map(Path::to_path_buf);
+        let panes = crate::session_panes::PaneLayout::capture(editor, &files);
         Self {
-            format: FORMAT.into(),
+            format: if panes.is_some() { PANE_FORMAT } else { FORMAT }.into(),
             files,
             active,
+            panes,
         }
     }
     pub fn save(&self, p: &Path) -> Result<(), String> {
@@ -126,7 +145,7 @@ impl Session {
             }
             let mut doc = Document::open(p).map_err(|e| e.to_string())?;
             let current = serde_json::from_str::<Self>(doc.text()).map_err(|e| e.to_string())?;
-            if current.format != FORMAT {
+            if !current.valid_format() {
                 return Err("Not a NotepadCP session".into());
             }
             doc.replace_range(0..doc.text().len(), &bytes)
@@ -140,6 +159,31 @@ impl Session {
     }
 }
 impl Editor {
+    pub fn import_session(&mut self, session: Session) -> usize {
+        self.import_with_panes(session.files, session.active, session.panes)
+    }
+    pub fn import_with_panes(
+        &mut self,
+        files: Vec<OpenFile>,
+        active: Option<PathBuf>,
+        panes: Option<crate::session_panes::PaneLayout>,
+    ) -> usize {
+        let Some(panes) = panes.filter(|layout| layout.valid_for(&files)) else {
+            return self.import_tabs(files, active);
+        };
+        let previous = self.tabs.iter().map(|tab| tab.id).collect::<BTreeSet<_>>();
+        let old_focus = self
+            .tabs
+            .get(self.current)
+            .map(|tab| (tab.id, usize::from(self.right)));
+        let old_active = self
+            .pane_groups
+            .as_ref()
+            .map(|group| [group[0].active, group[1].active]);
+        let skipped = self.import_tabs(files, None);
+        panes.restore_new(self, &previous, old_focus, old_active);
+        skipped
+    }
     pub fn import_tabs(&mut self, files: Vec<OpenFile>, active: Option<PathBuf>) -> usize {
         let mut remaining = MAX_TOTAL;
         let mut skipped = 0;
@@ -251,5 +295,92 @@ mod tests {
         )
         .unwrap();
         assert!(Session::read(&file).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pane_session_tests {
+    use super::*;
+
+    #[test]
+    fn v2_restores_named_buffers_once_and_independent_pane_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("alpha.txt");
+        let b = temp.path().join("beta.txt");
+        fs::write(&a, "hello\nworld\n".repeat(200)).unwrap();
+        fs::write(&b, "other").unwrap();
+        let config = temp.path().join("config");
+        let mut editor = Editor::open(config.clone(), false, vec![b.clone(), a.clone()]);
+        let original = editor.tab().id;
+        editor.toggle_tab_pin(editor.current);
+        assert!(editor.doc_mut().set_selection(0, 4).is_ok());
+        editor.tab_mut().view.y = 180.;
+        editor.clone_to_other_view();
+        assert!(editor.doc_mut().set_selection(8, 10).is_ok());
+        editor.tab_mut().view.y = 540.;
+        assert!(editor.right);
+        let json = temp.path().join("restore.json");
+        Session::capture(&editor).save(&json).unwrap();
+        assert!(
+            fs::read_to_string(&json)
+                .unwrap()
+                .contains("NotepadCP/session/2")
+        );
+        editor.save_settings();
+        assert_eq!(editor.tab().id, original);
+
+        for automatic in [false, true] {
+            let mut restored = Editor::open(config.clone(), !automatic, vec![]);
+            if !automatic {
+                assert_eq!(restored.import_session(Session::read(&json).unwrap()), 0);
+            }
+            assert_eq!(restored.tabs.len(), 2);
+            assert!(restored.right && restored.clone_visible());
+            assert!(restored.tab().pinned);
+            assert_eq!(restored.doc().selection(), 8..10);
+            assert_eq!(restored.tab().view.y, 540.);
+            restored.switch_editing_view();
+            assert_eq!(restored.doc().selection(), 0..4);
+            assert_eq!(restored.tab().view.y, 180.);
+            assert_eq!(restored.pane_members(0).len(), 2);
+            assert_eq!(restored.pane_members(1).len(), 1);
+        }
+    }
+
+    #[test]
+    fn v2_import_keeps_existing_dirty_document_and_skips_missing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("present.txt");
+        let b = temp.path().join("missing.txt");
+        let c = temp.path().join("newly-opened.txt");
+        for path in [&a, &b, &c] {
+            fs::write(path, "unchanged").unwrap();
+        }
+        let mut source = Editor::open(
+            temp.path().join("source"),
+            true,
+            vec![a.clone(), b.clone(), c.clone()],
+        );
+        source.move_to_other_view();
+        let path = temp.path().join("merge.json");
+        Session::capture(&source).save(&path).unwrap();
+        fs::remove_file(&b).unwrap();
+        let mut current = Editor::open(temp.path().join("current"), true, vec![a.clone()]);
+        current.doc_mut().insert("dirty");
+        current.tab_mut().view.y = 16.;
+        let id = current.tab().id;
+        assert_eq!(current.import_session(Session::read(&path).unwrap()), 1);
+        assert_eq!(current.tabs.len(), 2);
+        assert_eq!(current.tab().id, id);
+        assert_eq!(current.doc().text(), "dirtyunchanged");
+        assert_eq!(current.tab().view.y, 16.);
+        assert!(!current.right);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "unchanged");
+
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        bad["panes"]["groups"][1]["tabs"][0]["external_action"] = serde_json::json!("not accepted");
+        fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Session::read(&path).is_err());
     }
 }

@@ -30,7 +30,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OpenFile {
     pub path: PathBuf,
     pub cursor: usize,
@@ -69,6 +69,7 @@ pub struct Preferences {
     pub plugin_shortcuts: BTreeMap<String, String>,
     pub recent: Vec<PathBuf>,
     pub session: Vec<OpenFile>,
+    pub session_panes: Option<crate::session_panes::PaneLayout>,
     pub active: Option<PathBuf>,
     pub remember: bool,
     pub recover: bool,
@@ -136,6 +137,7 @@ impl Default for Preferences {
             plugin_shortcuts: BTreeMap::new(),
             recent: vec![],
             session: vec![],
+            session_panes: None,
             active: None,
             remember: true,
             recover: true,

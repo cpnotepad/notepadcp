@@ -463,7 +463,7 @@ impl Editor {
                                 Err(e) => self.notify(e),
                             }
                         } else {
-                            let skipped = self.import_tabs(session.files, session.active);
+                            let skipped = self.import_session(session);
                             self.changed_settings = true;
                             self.notify(if self.prefs.english {
                                 format!("Session loaded · {skipped} skipped")

@@ -360,7 +360,11 @@ impl Editor {
             panel_height: 185.,
         };
         if !no_session && app.prefs.remember && paths.is_empty() {
-            app.import_tabs(app.prefs.session.clone(), app.prefs.active.clone());
+            app.import_with_panes(
+                app.prefs.session.clone(),
+                app.prefs.active.clone(),
+                app.prefs.session_panes.clone(),
+            );
         }
         if !no_session && app.prefs.recover {
             for (file, snapshot, guard) in persistence::recovered(&app.dir) {
