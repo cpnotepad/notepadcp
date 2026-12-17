@@ -1,5 +1,7 @@
 //! Versioned plugins: declarative v1; import-free, bounded Wasm commands in v2.
 mod commands;
+mod theme;
+pub use theme::{Palette, Theme};
 mod portable;
 pub use commands::CommandInfo;
 use commands::TextCommand;
@@ -22,25 +24,6 @@ const THEMES: &str = include_str!("../../../plugins/notepadcp-themes.json");
 const SYNTAX: &str = include_str!("../../../plugins/notepadcp-syntax.json");
 const TEXT_TOOLS: &str = include_str!("../../../plugins/notepadcp-text-tools.json");
 const OFFICIAL: [&str; 4] = [CORE, THEMES, SYNTAX, TEXT_TOOLS];
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Theme {
-    pub id: String,
-    pub name: String,
-    pub background: u32,
-    pub foreground: u32,
-    pub selection: u32,
-    pub gutter_background: u32,
-    pub gutter_foreground: u32,
-    pub caret: u32,
-    pub keyword: u32,
-    pub comment: u32,
-    pub string: u32,
-    pub number: u32,
-    pub markup: u32,
-    pub accent: u32,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TokenKind {
@@ -161,28 +144,9 @@ impl Manifest {
         }
         let mut themes = BTreeSet::new();
         for t in &m.themes {
-            if !id(&t.id)
-                || !label(&t.name)
-                || !themes.insert(&t.id)
-                || [
-                    t.background,
-                    t.foreground,
-                    t.selection,
-                    t.gutter_background,
-                    t.gutter_foreground,
-                    t.caret,
-                    t.keyword,
-                    t.comment,
-                    t.string,
-                    t.number,
-                    t.markup,
-                    t.accent,
-                ]
-                .iter()
-                .any(|&n| n > 0xffffff)
-            {
+            if !id(&t.id) || !label(&t.name) || !themes.insert(&t.id) || !t.colors_valid() {
                 return Err(error(
-                    "invalid/duplicate theme or RGB outside 0x000000..0xffffff",
+                    "invalid or duplicate theme, reversed appearance, or color outside 0x000000..0xFFFFFF",
                 ));
             }
         }

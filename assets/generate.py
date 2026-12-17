@@ -95,6 +95,8 @@ palettes={
     # Each pair is the line/filled accent color; paper grounds details.
     'classic': {'ink':'#293b4e','paper':'#fffdf5','blue':('#20599d','#6cb6ff'),'green':('#257335','#77db62'),
                 'red':('#ad2937','#fc6874'),'gold':('#966508','#ffcf58'),'purple':('#6445a1','#b6a2ed'),'slate':('#475969','#b8c9d9')},
+    'classic-dark': {'ink':'#e4e6e8','paper':'#303134','blue':('#94c9ff','#315f86'),'green':('#97e18a','#386338'),
+                     'red':('#ff929a','#793e48'),'gold':('#ffcd76','#805926'),'purple':('#d2b6ff','#584579'),'slate':('#bbcad8','#485460')},
     'modern': {'ink':'#e3ebfa','paper':'#242b39','blue':('#8cc4ff','#324d6c'),'green':('#8cdea7','#28483d'),
                'red':('#ff9fae','#5b3644'),'gold':('#fbd18b','#59472e'),'purple':('#cab0ff','#4b3a65'),'slate':('#aebbd0','#394354')},
     'modern-light': {'ink':'#26364a','paper':'#fafcff','blue':('#2965ab','#daeaff'),'green':('#23754b','#d7f3e0'),
@@ -120,10 +122,12 @@ def render(job):
     run(['inkscape', str(src), '--export-width='+str(n), '--export-height='+str(n), '--export-filename='+str(dst)],check=True,capture_output=True)
     return dst
 
-def main():
+def main(variant=None):
     import re
     jobs=[]
     for theme, palette in palettes.items():
+        if variant and variant!=theme:
+            continue
         base=ROOT/theme
         base.mkdir(exist_ok=True)
         colors={}
@@ -135,8 +139,12 @@ def main():
         for name, shape in glyph.items():
             shape=re.sub(r'(stroke|fill)="([A-Za-z]+)"',lambda m: f'{m[1]}="{colors.get(m[2],m[2])}"',shape)
             svg=base/(name+'.svg')
-            svg.write_text(SVG.format(24,f'<g stroke-width="{1.58 if theme=="classic" else 1.72}" stroke-linecap="round" stroke-linejoin="round">{shape}</g>'))
+            svg.write_text(SVG.format(24,f'<g stroke-width="{1.58 if theme.startswith("classic") else 1.72}" stroke-linecap="round" stroke-linejoin="round">{shape}</g>'))
             jobs.append((svg,base/(name+'.png'),48))
+    if variant:
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(render,jobs))
+        return
     app=ROOT/'app.svg'
     app.write_text(SVG.format(256,APP))
     jobs.append((app,ROOT/'app.png',256))
@@ -180,5 +188,11 @@ def contact_sheet():
     out.save(ROOT/'contact-sheet.png')
 
 if __name__=='__main__':
-    main()
-    contact_sheet()
+    import sys
+    if len(sys.argv)==2 and sys.argv[1] in palettes:
+        main(sys.argv[1])
+    elif len(sys.argv)==1:
+        main()
+        contact_sheet()
+    else:
+        raise SystemExit("Usage: generate.py [theme-directory]")

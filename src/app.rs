@@ -204,7 +204,8 @@ pub struct Editor {
     pub context_tab: usize,
     pub drag_tab: Option<u64>,
     pub closed: Vec<PathBuf>,
-    pub last_theme: String,
+    pub last_theme: Option<(cpui::Appearance, cpui::Theme, cpui::Theme)>,
+    pub dark_now: bool,
     pub last_prefs: Instant,
     pub current_scroll: usize,
     pub tab_hits: Vec<(usize, f32, f32)>,
@@ -217,7 +218,7 @@ pub struct Editor {
 impl Editor {
     pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
         let mut plugins = PluginManager::new();
-        let prefs = Preferences::read(&dir);
+        let mut prefs = Preferences::read(&dir);
         let failures = if dir.is_absolute() && dir.join("plugins").exists() {
             plugins.load_dir(&dir.join("plugins"))
         } else {
@@ -226,6 +227,13 @@ impl Editor {
         for id in &prefs.disabled {
             plugins.set_enabled(id, false);
         }
+        let mut choices = prefs
+            .theme_choices
+            .take()
+            .unwrap_or_else(|| crate::theme::ThemeChoices::migrate(&prefs.theme, &plugins));
+        choices.normalize();
+        let dark_now = choices.mode == crate::theme::Mode::Dark;
+        prefs.theme_choices = Some(choices);
         let now = Instant::now();
         let search = Search {
             recursive: prefs.search_recursive,
@@ -305,7 +313,8 @@ impl Editor {
             context_tab: 0,
             drag_tab: None,
             closed: vec![],
-            last_theme: String::new(),
+            last_theme: None,
+            dark_now,
             last_prefs: now,
             current_scroll: 0,
             tab_hits: vec![],
@@ -529,10 +538,7 @@ impl App for Editor {
         if self.message_until <= now {
             self.message.clear();
         }
-        if self.last_theme != self.prefs.theme {
-            ui.set_theme(self.skin().ui);
-            self.last_theme = self.prefs.theme.clone();
-        }
+        self.update_appearance(ui);
         self.poll_files(ui);
         if self.close_request {
             self.close_request = false;

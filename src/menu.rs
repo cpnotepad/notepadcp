@@ -121,8 +121,11 @@ commands! {
  Fold=>("切换当前层级折叠","Toggle Current Level","mod-alt-f",""),
  Summary=>("文档摘要…","Summary…","",""),
  Settings=>("首选项…","Preferences…","mod-,","settings"),
- ThemeClassic=>("经典","Classic","",""),
- ThemeModern=>("现代","Modern","",""),
+ ThemeSystem=>("跟随系统","Follow System","",""),
+ ThemeClassic=>("经典 · 浅色","Classic · Light","",""),
+ ThemeClassicDark=>("经典 · 深色","Classic · Dark","",""),
+ ThemeModernLight=>("现代 · 浅色","Modern · Light","",""),
+ ThemeModern=>("现代 · 深色","Modern · Dark","",""),
  Toolbar=>("显示工具栏","Show Toolbar","",""),
  StatusBar=>("显示状态栏","Show Status Bar","",""),
  Shortcuts=>("快捷键管理…","Shortcut Mapper…","",""),
@@ -211,8 +214,23 @@ impl Editor {
             Record => self.recording,
             Toolbar => self.prefs.toolbar,
             StatusBar => self.prefs.status,
-            ThemeClassic => self.prefs.theme == "classic",
-            ThemeModern => self.prefs.theme == "modern",
+            ThemeSystem => self.theme_choices().mode == crate::theme::Mode::System,
+            ThemeClassic => {
+                self.theme_choices().mode == crate::theme::Mode::Light
+                    && self.current_family(false).id == "classic"
+            }
+            ThemeClassicDark => {
+                self.theme_choices().mode == crate::theme::Mode::Dark
+                    && self.current_family(true).id == "classic"
+            }
+            ThemeModernLight => {
+                self.theme_choices().mode == crate::theme::Mode::Light
+                    && self.current_family(false).id == "modern"
+            }
+            ThemeModern => {
+                self.theme_choices().mode == crate::theme::Mode::Dark
+                    && self.current_family(true).id == "modern"
+            }
             _ => false,
         }
     }
@@ -457,17 +475,45 @@ impl Editor {
                 self.items(ui, &[Settings, Shortcuts]);
                 ui.menu_separator();
                 ui.submenu(self.tr("界面主题", "Theme")).children(|ui| {
-                    self.items(ui, &[ThemeClassic, ThemeModern]);
+                    self.items(ui, &[ThemeSystem]);
+                    ui.menu_separator();
+                    self.items(
+                        ui,
+                        &[
+                            ThemeClassic,
+                            ThemeClassicDark,
+                            ThemeModernLight,
+                            ThemeModern,
+                        ],
+                    );
                     let themes: Vec<_> = self
                         .plugins
                         .themes()
                         .filter(|t| !matches!(t.id.as_str(), "classic" | "modern"))
-                        .map(|t| (t.id.clone(), t.name.clone()))
+                        .flat_map(|t| {
+                            [false, true].into_iter().filter_map(move |dark| {
+                                t.palette(dark)
+                                    .map(|_| (t.id.clone(), t.name.clone(), dark))
+                            })
+                        })
                         .collect();
-                    for (id, name) in themes {
-                        if ui.menu_item(name).checked(id == self.prefs.theme).clicked() {
-                            self.prefs.theme = id;
-                            self.apply_settings();
+                    if !themes.is_empty() {
+                        ui.menu_separator();
+                    }
+                    for (id, name, dark) in themes {
+                        let mode = if dark {
+                            self.tr("深色", "Dark")
+                        } else {
+                            self.tr("浅色", "Light")
+                        };
+                        let checked = self.theme_choices().mode == crate::theme::Mode::manual(dark)
+                            && self.current_family(dark).id == id;
+                        if ui
+                            .menu_item(format!("{name} · {mode}"))
+                            .checked(checked)
+                            .clicked()
+                        {
+                            self.select_family(&id, dark);
                             self.editor_focus();
                         }
                     }

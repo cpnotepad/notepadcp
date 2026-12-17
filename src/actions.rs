@@ -155,8 +155,13 @@ impl Editor {
                 self.always_top = !self.always_top;
                 ui.set_always_on_top(self.always_top);
             }
-            Wrap | Whitespace | Guides | Numbers | ZoomIn | ZoomOut | ZoomReset | ThemeClassic
-            | ThemeModern | Toolbar | StatusBar => {
+            ThemeSystem => self.select_mode(crate::theme::Mode::System),
+            ThemeClassic => self.select_family("classic", false),
+            ThemeClassicDark => self.select_family("classic", true),
+            ThemeModernLight => self.select_family("modern", false),
+            ThemeModern => self.select_family("modern", true),
+            Wrap | Whitespace | Guides | Numbers | ZoomIn | ZoomOut | ZoomReset | Toolbar
+            | StatusBar => {
                 let p = &mut self.prefs;
                 match cmd {
                     Wrap => p.wrap = !p.wrap,
@@ -166,8 +171,6 @@ impl Editor {
                     ZoomIn => p.font_size = (p.font_size + 1.).min(48.),
                     ZoomOut => p.font_size = (p.font_size - 1.).max(8.),
                     ZoomReset => p.font_size = 15.,
-                    ThemeClassic => p.theme = "classic".into(),
-                    ThemeModern => p.theme = "modern".into(),
                     Toolbar => p.toolbar = !p.toolbar,
                     StatusBar => p.status = !p.status,
                     _ => unreachable!(),

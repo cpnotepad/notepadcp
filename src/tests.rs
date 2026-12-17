@@ -198,7 +198,7 @@ fn frame_sizes_themes_dialogs_and_tabs() {
     assert!(!s.app.tab().syntax.is_empty());
     assert!(s.app.tab().view.rect.w > 700.);
     s.snapshot("classic");
-    s.app.prefs.theme = "modern".into();
+    s.app.select_family("modern", true);
     s.app.apply_settings();
     s.snapshot("modern");
     s.app.start_search(SearchMode::Replace);
@@ -608,4 +608,75 @@ fn preferences_sections_render_at_small_size_and_tab_position_is_live() {
     s.app.prefs.tabs_bottom = true;
     s.settle();
     assert_eq!(s.app.tab().view.rect.y, hidden_y);
+}
+
+#[test]
+fn native_appearance_switches_between_all_four_palettes_and_stays_persisted() {
+    use crate::theme::Mode;
+    let mut s = Desktop::new(1050., 700.);
+    assert_eq!(s.app.theme_choices().mode, Mode::System);
+    s.samples();
+    s.ctx.set_system_dark(false);
+    s.settle();
+    assert_eq!(s.app.current_family(false).id, "classic");
+    assert_eq!(s.app.skin().set, 0);
+    assert!(!s.app.dark_now);
+    s.snapshot("appearance-classic-light");
+    s.ctx.set_system_dark(true);
+    s.snapshot("appearance-modern-dark");
+    assert!(s.app.dark_now);
+    assert_eq!(s.app.skin().set, 1);
+    assert!(s.ctx.theme().is_dark());
+
+    s.app.select_family("classic", true);
+    s.snapshot("appearance-classic-dark");
+    assert_eq!(s.ctx.appearance(), cpui::Appearance::Dark);
+    assert!(s.app.dark_now);
+    assert_eq!(s.app.skin().set, 3);
+    s.ctx.set_system_dark(false);
+    s.settle();
+    assert!(s.app.dark_now);
+
+    s.app.select_family("modern", false);
+    s.snapshot("appearance-modern-light");
+    assert_eq!(s.ctx.appearance(), cpui::Appearance::Light);
+    assert!(!s.app.dark_now);
+    assert_eq!(s.app.skin().set, 2);
+    s.ctx.set_system_dark(true);
+    s.settle();
+    assert!(!s.app.dark_now);
+    assert!(!s.ctx.theme().is_dark());
+
+    // Each half remembers the explicitly chosen family in System mode.
+    s.app.select_mode(Mode::System);
+    s.snapshot("appearance-system-opposite-pair");
+    assert!(s.app.dark_now);
+    assert_eq!(s.app.skin().set, 3);
+    assert_eq!(s.app.theme_choices().light, "modern");
+    assert_eq!(s.app.theme_choices().dark, "classic");
+    s.app.save_settings();
+    let next = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert_eq!(next.theme_choices(), s.app.theme_choices());
+    assert!(next.skin_for(true).dark);
+    assert_ne!(next.skin_for(false).paper, next.skin_for(true).paper);
+}
+
+#[test]
+fn old_theme_profiles_and_flat_plugins_remain_usable() {
+    use crate::theme::Mode;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    std::fs::write(&file, r#"{"theme":"modern","font_size":23}"#).unwrap();
+    let app = Editor::open(dir.path().into(), true, vec![]);
+    assert_eq!(app.theme_choices().mode, Mode::Dark);
+    assert_eq!(app.prefs.font_size, 23.);
+    assert!(app.skin().dark);
+    std::fs::write(&file, r#"{"theme":"classic","font_size":22}"#).unwrap();
+    let app = Editor::open(dir.path().into(), true, vec![]);
+    assert_eq!(app.theme_choices().mode, Mode::Light);
+    assert_eq!(app.prefs.font_size, 22.);
+    assert!(!app.skin().dark);
+    let dusky = app.plugins.theme("solarized-dusk").unwrap();
+    assert!(dusky.palette(true).is_some());
+    assert!(dusky.palette(false).is_none());
 }

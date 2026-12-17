@@ -2,7 +2,7 @@
   "api_version": 1,
   "id": "notepadcp-core-themes",
   "name": "NotepadCP Core Themes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "permissions": [
     "themes"
   ],
@@ -10,34 +10,66 @@
     {
       "id": "classic",
       "name": "Classic",
-      "background": 16777215,
-      "foreground": 2369839,
-      "selection": 13491711,
-      "gutter_background": 15987699,
-      "gutter_foreground": 5858158,
-      "caret": 1513755,
-      "keyword": 166,
-      "comment": 2454060,
-      "string": 10367523,
-      "number": 7351958,
-      "markup": 8802841,
-      "accent": 2380466
+      "light": {
+        "background": 16777215,
+        "foreground": 2369839,
+        "selection": 13491711,
+        "gutter_background": 15987699,
+        "gutter_foreground": 5858158,
+        "caret": 1513755,
+        "keyword": 166,
+        "comment": 2454060,
+        "string": 10367523,
+        "number": 7351958,
+        "markup": 8802841,
+        "accent": 2380466
+      },
+      "dark": {
+        "background": 2105635,
+        "foreground": 15001320,
+        "selection": 3691890,
+        "gutter_background": 2895151,
+        "gutter_foreground": 11120050,
+        "caret": 16777215,
+        "keyword": 9420796,
+        "comment": 9158791,
+        "string": 15902105,
+        "number": 15256186,
+        "markup": 13149165,
+        "accent": 9284597
+      }
     },
     {
       "id": "modern",
       "name": "Modern",
-      "background": 1185570,
-      "foreground": 14805237,
-      "selection": 3426152,
-      "gutter_background": 1515052,
-      "gutter_foreground": 9149115,
-      "caret": 16777215,
-      "keyword": 13017343,
-      "comment": 9151139,
-      "string": 11066276,
-      "number": 16762506,
-      "markup": 9358836,
-      "accent": 8697599
+      "light": {
+        "background": 16448767,
+        "foreground": 2371656,
+        "selection": 14215423,
+        "gutter_background": 15791354,
+        "gutter_foreground": 5531522,
+        "caret": 1058628,
+        "keyword": 6636458,
+        "comment": 3567698,
+        "string": 10172995,
+        "number": 9591060,
+        "markup": 2975132,
+        "accent": 2974663
+      },
+      "dark": {
+        "background": 1185570,
+        "foreground": 14805237,
+        "selection": 3426152,
+        "gutter_background": 1515052,
+        "gutter_foreground": 9149115,
+        "caret": 16777215,
+        "keyword": 13017343,
+        "comment": 9151139,
+        "string": 11066276,
+        "number": 16762506,
+        "markup": 9358836,
+        "accent": 8697599
+      }
     }
   ]
 }

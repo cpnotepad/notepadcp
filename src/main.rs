@@ -16,6 +16,7 @@ mod persistence;
 mod preferences;
 mod search;
 mod session;
+mod theme;
 mod view;
 mod workspace;
 
@@ -53,7 +54,10 @@ fn main() -> Result<(), cpui::Error> {
         editor.doc_mut().jump(n.saturating_sub(1), 0, false);
         editor.tab_mut().view.reveal = true;
     }
-    options = options.theme(editor.skin().ui);
+    let (light, dark) = editor.native_themes();
+    options = options
+        .themes(light, dark)
+        .appearance(editor.native_appearance());
     cpui::run(options, editor)
 }
 

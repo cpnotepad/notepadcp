@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=assets");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let mut assets = String::from("pub const ICONS:&[(&str,[&[u8];3])]=&[\n");
+    let mut assets = String::from("pub const ICONS:&[(&str,[&[u8];4])]=&[\n");
     let mut names: Vec<_> = fs::read_dir("assets/classic")
         .unwrap()
         .flatten()
@@ -15,7 +15,7 @@ fn main() {
         let stem = p.file_stem().unwrap().to_str().unwrap();
         assert!(stem.chars().all(|c| c == '-' || c.is_ascii_alphanumeric()));
         assets += &format!("(\"{stem}\",[");
-        for dir in ["classic", "modern", "modern-light"] {
+        for dir in ["classic", "modern", "modern-light", "classic-dark"] {
             assets += &format!(
                 "include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"),\"/assets/{dir}/{stem}.png\")),"
             );

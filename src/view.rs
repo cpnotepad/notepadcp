@@ -819,11 +819,7 @@ impl Editor {
         let sk = self.skin();
         let v = &tab.view;
         let d = &tab.doc;
-        let theme = self
-            .plugins
-            .theme(&self.prefs.theme)
-            .or_else(|| self.plugins.theme("classic"))
-            .unwrap();
+        let theme = self.current_palette();
         let font = Font::mono(self.prefs.font_size);
         let line_font = Font::mono((self.prefs.font_size - 1.).max(8.));
         let left = area.x + v.gutter;
@@ -874,7 +870,7 @@ impl Editor {
                 let current = r.line == cursor_line && active;
                 let first_segment = r.start == d.line_start(r.line);
                 if self.prefs.mark_current && current {
-                    let color = if sk.classic {
+                    let color = if sk.classic && !sk.dark {
                         Color::hex(0xe8e8ff)
                     } else {
                         sk.paper.mix(sk.accent, 0.10)
@@ -897,7 +893,7 @@ impl Editor {
                         f.rounded(
                             Rect::new(left - FOLD - MARK + 2., y + (v.height - 11.) / 2., 11., 11.),
                             6.,
-                            if sk.classic {
+                            if sk.classic && !sk.dark {
                                 Color::hex(0x1974dd)
                             } else {
                                 sk.accent

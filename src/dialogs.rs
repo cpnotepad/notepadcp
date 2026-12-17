@@ -452,7 +452,6 @@ impl Editor {
                     let result = self.plugins.uninstall(&id);
                     if result.is_ok() {
                         self.prefs.disabled.retain(|value| value != &id);
-                        self.normalize_dialog_theme();
                         self.apply_settings();
                     }
                     self.dialog_result(result, self.tr("插件已卸载", "Plugin uninstalled"));
@@ -556,16 +555,6 @@ impl Editor {
             && !self.prefs.macros.iter().any(|(n, _)| n == name)
     }
 
-    fn normalize_dialog_theme(&mut self) {
-        if !self
-            .plugins
-            .themes()
-            .any(|theme| theme.id == self.prefs.theme)
-        {
-            self.prefs.theme = "classic".into();
-        }
-    }
-
     fn settings_dialog(&mut self, ui: &mut Ui<'_>, done: &str) -> Action {
         self.preferences_view(ui);
         dismiss_button(ui, done)
@@ -611,7 +600,6 @@ impl Editor {
                                 if !enabled {
                                     self.prefs.disabled.push(info.id.clone());
                                 }
-                                self.normalize_dialog_theme();
                                 self.apply_settings();
                             }
                             if !info.builtin

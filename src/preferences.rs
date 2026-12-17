@@ -317,16 +317,6 @@ impl Editor {
     }
 
     // Replace only this method with the theme branch's implementation when integrating.
-    pub(crate) fn theme_preferences(&mut self, ui: &mut Ui<'_>) {
-        let themes: Vec<_> = self
-            .plugins
-            .themes()
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
-        if ui.select(&mut self.prefs.theme, &themes).changed() {
-            self.apply_settings();
-        }
-    }
 }
 
 #[cfg(test)]

@@ -44,6 +44,7 @@ pub struct OpenFile {
 #[serde(default)]
 pub struct Preferences {
     pub theme: String,
+    pub theme_choices: Option<crate::theme::ThemeChoices>,
     pub english: bool,
     pub font_size: f32,
     pub tab: usize,
@@ -92,7 +93,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            theme: "classic".into(),
+            theme: String::new(),
+            theme_choices: None,
             english: false,
             font_size: 15.,
             tab: 4,

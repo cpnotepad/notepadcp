@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
-pub struct Icons(BTreeMap<&'static str, [Bitmap; 3]>);
+pub struct Icons(BTreeMap<&'static str, [Bitmap; 4]>);
 impl Icons {
     pub fn new() -> Self {
         Self(
@@ -43,6 +43,7 @@ pub struct Skin {
     pub ui: Theme,
     pub set: usize,
     pub classic: bool,
+    pub dark: bool,
     pub surface: Color,
     pub paper: Color,
     pub ink: Color,
@@ -57,36 +58,39 @@ pub struct Skin {
 }
 impl Editor {
     pub fn skin(&self) -> Skin {
-        let t = self
-            .plugins
-            .theme(&self.prefs.theme)
-            .or_else(|| self.plugins.theme("classic"))
-            .unwrap();
-        let classic = t.id == "classic";
+        self.skin_for(self.dark_now)
+    }
+    pub fn skin_for(&self, dark: bool) -> Skin {
+        let family = self.current_family(dark);
+        let t = family.palette(dark).unwrap();
+        let classic = family.id == "classic";
         let paper = Color::hex(t.background);
         let ink = Color::hex(t.foreground);
-        let dark = paper.r * 0.2126 + paper.g * 0.7152 + paper.b * 0.0722 < 0.5;
-        let set = if classic {
-            0
-        } else if dark {
-            1
-        } else {
-            2
+        let set = match (classic, dark) {
+            (true, false) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+            (true, true) => 3,
         };
         let accent = Color::hex(t.accent);
-        let surface = if classic {
-            Color::hex(0xf5f5f5)
+        let mut surface = if classic {
+            Color::hex(if dark { 0x2a2b2d } else { 0xf5f5f5 })
         } else {
             paper.mix(ink, 0.035)
         };
+        // A surface tint may cross the appearance boundary for a neutral plugin
+        // palette. Keep CPUI's observed mode consistent with the palette itself.
+        if (0.2126 * surface.r + 0.7152 * surface.g + 0.0722 * surface.b < 0.5) != dark {
+            surface = paper;
+        }
         let line = if classic {
-            Color::hex(0xc7c7c7)
+            Color::hex(if dark { 0x494b4d } else { 0xc7c7c7 })
         } else {
             paper.mix(ink, 0.13)
         };
         let muted = paper.mix(ink, 0.70);
         let track = if classic {
-            Color::hex(0xe3e3e3)
+            Color::hex(if dark { 0x383a3c } else { 0xe3e3e3 })
         } else {
             paper.mix(ink, 0.065)
         };
@@ -94,7 +98,7 @@ impl Editor {
         let gutter = Color::hex(t.gutter_background);
         let margin = Color::hex(t.gutter_foreground);
         let status = if classic {
-            Color::hex(0xf2f2f2)
+            Color::hex(if dark { 0x262729 } else { 0xf2f2f2 })
         } else {
             surface
         };
@@ -121,6 +125,7 @@ impl Editor {
             ui,
             set,
             classic,
+            dark,
             surface,
             paper,
             ink,
@@ -260,7 +265,7 @@ impl Editor {
             .find(|&(_, x, w)| at >= x && at < x + w);
         self.tab_hover = hit
             .filter(|_| resp.hovered())
-            .map(|(idx, x, w)| (idx, at >= x + w - 23.));
+            .map(|(idx, x, w)| (idx, self.can_close_tab(idx) && at >= x + w - 23.));
         if resp.hovered() {
             if let Some((idx, close)) = self.tab_hover {
                 if close {
