@@ -518,12 +518,26 @@ impl Document {
         Some(patch)
     }
     pub fn replace_range(&mut self, range: Range<usize>, content: &str) -> Result<(), CoreError> {
+        self.replace_range_with_caret(range, content, content.len())
+    }
+
+    /// Replaces text and records an insertion-relative caret in the same undo transaction.
+    pub fn replace_range_with_caret(
+        &mut self,
+        range: Range<usize>,
+        content: &str,
+        caret_offset: usize,
+    ) -> Result<(), CoreError> {
+        if !content.is_char_boundary(caret_offset) {
+            return Err(CoreError::InvalidRange);
+        }
         let Some(old) = self.text.get(range.clone()) else {
             return Err(CoreError::InvalidRange);
         };
         let end = range.start + content.len();
         if old == content {
-            return self.set_selection(end, end);
+            let caret = self.view_position(range.start + caret_offset);
+            return self.set_selection(caret, caret);
         }
         let before = self.meta.clone();
         let previous_marks: Vec<_> = self
@@ -552,9 +566,10 @@ impl Document {
                 Some(self.line_index(p))
             })
             .collect();
+        let caret = self.view_position(range.start + caret_offset);
         self.meta.caret = Caret {
-            anchor: end,
-            cursor: end,
+            anchor: caret,
+            cursor: caret,
         };
         self.record(before, Some(patch));
         Ok(())

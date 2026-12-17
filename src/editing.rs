@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 pub enum Edit {
     Column(crate::column::Column),
     Insert(String),
+    InsertPair { typed: char, close: String },
     Backspace,
     Delete,
     WordBack,
@@ -138,6 +139,12 @@ impl Edit {
                 config.apply(doc);
             }
             Insert(s) => doc.insert(s),
+            InsertPair { typed, close } if !close.is_empty() && close.len() <= 80 => {
+                let range = doc.selection();
+                let text = format!("{typed}{close}");
+                let _ = doc.replace_range_with_caret(range, &text, typed.len_utf8());
+            }
+            InsertPair { .. } => {}
             Backspace => doc.backspace(),
             Delete => doc.delete_forward(),
             WordBack | WordDelete => {

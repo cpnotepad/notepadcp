@@ -21,7 +21,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Print | Choice of initial selected-text scope; existing confirmation can override | Print colors, headers/footers, margins and platform-specific controls |
 | Searching | Initial case, whole words, wrapping and recursion; current search flags remain independently editable | Search history lists and all upstream selection-fill switches |
 | Backup | Restore session, opt-in/out draft snapshots, configurable interval | Save-time copy/version policies and arbitrary backup paths |
-| Auto-Completion | Toggle automatic suggestions and minimum prefix; explicit completion, syntax terms and document words | Function signatures, separate source modes, paired insertion options |
+| Auto-Completion | Toggle automatic suggestions and minimum prefix; explicit completion, syntax terms and document words; five matching pairs, three Unicode custom pairs, and optional basic HTML/XML tag closure | Function signatures, separate source modes, and auto-pairing at multiple carets |
 | Multi-Instance and Date | Existing standalone processes; explicit session mode; UTC timestamp command | Instance policies and date format customization |
 | Delimiter | Existing normal word selection | Custom delimiters and custom word-character rules |
 | Performance | Fixed bounds on highlights/search, CPU renderer | Exposed performance strategies and configurable large-file threshold |

@@ -5,6 +5,7 @@
 mod actions;
 mod app;
 mod appearance_io;
+mod auto_pairs;
 mod chrome;
 mod column;
 mod completion;

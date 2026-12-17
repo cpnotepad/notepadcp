@@ -37,6 +37,8 @@ Open **Settings → Preferences** for theme, interface language, tab bar, typing
 
 When opening an old document, NotepadCP recognizes Unicode BOMs, then tries UTF-8, then Windows-1252. If text looks wrong, first use **Encoding** to reopen with the source encoding. Changing the destination encoding instead cannot repair incorrectly decoded characters.
 
+**Auto-Completion → Auto-insert matching pairs** can insert chosen bracket or quote pairs, three custom one-character pairs, or closing HTML/XML tags as you type. These options start disabled. Pairing works at a single insertion caret, checks the surrounding text, and is undone in one step. Paste and IME composition stay literal.
+
 ## When an open file changes elsewhere
 
 In **Settings → Preferences → Miscellaneous**, choose whether to check the active file, all open files, or none. When a local file changes, keep your open copy or reload from disk. Silent reload is optional and never replaces unsaved edits. You can also move the visible caret to the end on reload. Large, remote or unsupported files still use manual **File → Reload**.

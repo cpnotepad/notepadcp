@@ -349,3 +349,19 @@ fn tab_spaces_align_on_visual_grapheme_columns_without_rewriting_text() {
     assert!(doc.undo());
     assert_eq!(doc.text(), "汉e\u{301}👩‍💻");
 }
+
+#[test]
+fn insertion_relative_caret_is_validated_and_restored_by_redo() {
+    let mut doc = Document::from_text("ab");
+    doc.set_selection(2, 2).unwrap();
+    assert!(doc.replace_range_with_caret(2..2, "「」", 1).is_err());
+    assert_eq!(doc.text(), "ab");
+    assert!(!doc.can_undo());
+    doc.replace_range_with_caret(2..2, "「」", "「".len())
+        .unwrap();
+    assert_eq!((doc.text(), doc.cursor()), ("ab「」", "ab「".len()));
+    assert!(doc.undo());
+    assert_eq!((doc.text(), doc.cursor()), ("ab", 2));
+    assert!(doc.redo());
+    assert_eq!((doc.text(), doc.cursor()), ("ab「」", "ab「".len()));
+}

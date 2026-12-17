@@ -619,6 +619,31 @@ impl Editor {
             self.items(ui, &[Cmd::Find, Cmd::Replace, Cmd::ReadOnly]);
         });
     }
+    fn typed_pair(&self, text: &str, composing: bool) -> Option<Edit> {
+        let tab = self.tab();
+        let doc = &tab.doc;
+        if composing
+            || !tab.view.preedit.is_empty()
+            || tab.read_only
+            || doc.overwrite()
+            || !doc.selection().is_empty()
+            || tab.multi.active(doc)
+        {
+            return None;
+        }
+        let mut chars = text.chars();
+        let typed = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        let (before, after) = doc.text().split_at(doc.cursor());
+        let close = self
+            .prefs
+            .auto_pairs
+            .closing(typed, before, after, tab.lang(&self.plugins))?;
+        Some(Edit::InsertPair { typed, close })
+    }
+
     fn input(&mut self, ui: &mut Ui<'_>, resp: &Response) {
         let shift = ui.input().shift;
         let command = ui.input().command;
@@ -653,7 +678,8 @@ impl Editor {
                     self.insert_paste(text);
                 } else {
                     let suggest = self.completion.is_some();
-                    self.apply_edit(Edit::Insert(text.to_string()));
+                    let paired = self.typed_pair(text, !ime.preedit().is_empty());
+                    self.apply_edit(paired.unwrap_or_else(|| Edit::Insert(text.to_string())));
                     if (suggest || self.prefs.autocomplete)
                         && text.chars().count() == 1
                         && text

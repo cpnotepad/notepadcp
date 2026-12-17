@@ -2500,3 +2500,78 @@ three";
         tail
     );
 }
+
+#[test]
+fn paired_typing_tag_closure_undo_and_ime_use_the_real_editor_input_path() {
+    let mut s = Desktop::new(840., 510.);
+    s.app.prefs.autocomplete = false;
+    s.app.prefs.auto_pairs.standard = [true; 5];
+    s.app.prefs.auto_pairs.custom[0] = ["「".into(), "」".into()];
+    s.app.prefs.auto_pairs.markup = true;
+    s.app.recording = true;
+    s.text("(");
+    assert_eq!((s.app.doc().text(), s.app.doc().cursor()), ("()", 1));
+    assert!(
+        matches!(&s.app.recorded[..], [Edit::InsertPair { typed: '(', close }] if close == ")")
+    );
+    s.app.recording = false;
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "");
+    s.shortcut("mod-y");
+    assert_eq!((s.app.doc().text(), s.app.doc().cursor()), ("()", 1));
+
+    s.shortcut("mod-n");
+    s.text("don");
+    s.text("'");
+    s.text("t");
+    assert_eq!(s.app.doc().text(), "don't");
+
+    s.shortcut("mod-n");
+    s.text("「");
+    assert_eq!(
+        (s.app.doc().text(), s.app.doc().cursor()),
+        ("「」", "「".len())
+    );
+
+    s.shortcut("mod-n");
+    s.app.tab_mut().language = Some("html".into());
+    s.text("<section class=\"demo\"");
+    s.text(">");
+    let opening = "<section class=\"demo\">";
+    assert_eq!(s.app.doc().text(), format!("{opening}</section>"));
+    assert_eq!(s.app.doc().cursor(), opening.len());
+    s.text("中");
+    assert_eq!(s.app.doc().text(), format!("{opening}中</section>"));
+
+    s.shortcut("mod-n");
+    s.ctx.input.push_shortcut(Shortcut::command('v'));
+    s.text("(");
+    assert_eq!(s.app.doc().text(), "(", "single-character paste is literal");
+    s.shortcut("mod-n");
+    s.ctx.input.preedit = "composition".into();
+    s.frame();
+    s.ctx.input.preedit.clear();
+    s.text("(");
+    assert_eq!(
+        s.app.doc().text(),
+        "(",
+        "known composing input stays unchanged"
+    );
+
+    s.shortcut("mod-n");
+    s.text("x");
+    s.app.doc_mut().set_selection(0, 1).unwrap();
+    s.text("(");
+    assert_eq!(
+        s.app.doc().text(),
+        "(",
+        "matching pairs only run at an insertion caret"
+    );
+    assert!(s.app.save_settings());
+    let saved = Editor::open(s.app.dir.clone(), true, vec![])
+        .prefs
+        .auto_pairs;
+    assert_eq!(saved.standard, [true; 5]);
+    assert_eq!(saved.custom[0], ["「", "」"]);
+    assert!(saved.markup);
+}

@@ -128,6 +128,7 @@ impl Preferences {
         self.new_encoding = self.new_encoding.min(Encoding::ALL.len() - 1);
         self.new_language = self.new_language.take().filter(|s| s.len() <= 64);
         self.completion_chars = self.completion_chars.clamp(1, 8);
+        self.auto_pairs.validate();
         self.backup_secs = self.backup_secs.clamp(2, 300);
         self.caret_blink = self.caret_blink.min(2000);
         self.line_frame_width = self.line_frame_width.clamp(1, 4);
@@ -657,6 +658,52 @@ impl Editor {
                                 ))
                                 .muted()
                                 .text_sm();
+                                ui.separator();
+                                ui.text(t("自动插入成对字符", "Auto-insert matching pairs"))
+                                    .font_semibold();
+                                ui.row().gap(12).children(|ui| {
+                                    for ((open, close), enabled) in crate::auto_pairs::STANDARD
+                                        .into_iter()
+                                        .zip(self.prefs.auto_pairs.standard.iter_mut())
+                                    {
+                                        changed |= ui
+                                            .checkbox(enabled, format!("{open}{close}"))
+                                            .changed();
+                                    }
+                                });
+                                ui.text(t(
+                                    "自定义（每格一个字符）",
+                                    "Custom pairs (one character each)",
+                                ))
+                                .muted()
+                                .text_sm();
+                                for [open, close] in &mut self.prefs.auto_pairs.custom {
+                                    ui.row().gap(6).children(|ui| {
+                                        changed |= ui
+                                            .text_input(open)
+                                            .w(90)
+                                            .small()
+                                            .max_length(1)
+                                            .placeholder(t("左侧", "Opening"))
+                                            .changed();
+                                        changed |= ui
+                                            .text_input(close)
+                                            .w(90)
+                                            .small()
+                                            .max_length(1)
+                                            .placeholder(t("右侧", "Closing"))
+                                            .changed();
+                                    });
+                                }
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.prefs.auto_pairs.markup,
+                                        t(
+                                            "自动关闭 HTML / XML 标签",
+                                            "Close HTML / XML tags automatically",
+                                        ),
+                                    )
+                                    .changed();
                             }
                             12 => {
                                 check!(
