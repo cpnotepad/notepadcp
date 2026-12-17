@@ -12,4 +12,5 @@ blake3 = "1"
 wasmi = { version = "=0.46.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+tempfile = "3"
 wat = "1"

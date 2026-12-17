@@ -16,39 +16,136 @@ function Invoke-CheckedNative([string]$File, [string[]]$ArgumentList) {
     if ($LASTEXITCODE -ne 0) { throw "$File exited with code $LASTEXITCODE." }
 }
 
-function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
-    $fixture = Join-Path $Scratch 'notepadcp-smoke.txt'
-    $config = Join-Path $Scratch 'config'
-    New-Item -ItemType Directory -Path $config | Out-Null
-    [IO.File]::WriteAllText($fixture, "NotepadCP Windows smoke fixture`r`n")
+if (-not ('NcpSmoke.NativeWindow' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace NcpSmoke {
+    public static class NativeWindow {
+        [DllImport("user32.dll", ExactSpelling = true)]
+        public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowEnabled(IntPtr window);
+
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
+
+        public static int RequestClose(IntPtr window) {
+            const uint WM_CLOSE = 0x0010;
+            if (PostMessageW(window, WM_CLOSE, UIntPtr.Zero, IntPtr.Zero)) return 0;
+            int error = Marshal.GetLastWin32Error();
+            return error != 0 ? error : 1;
+        }
+    }
+}
+'@
+}
+
+function Test-NotepadCPWindowOwner([IntPtr]$Window, [uint32]$ProcessId) {
+    [uint32]$owner = 0
+    return ($Window -ne [IntPtr]::Zero -and
+        [NcpSmoke.NativeWindow]::GetWindowThreadProcessId($Window, [ref]$owner) -ne 0 -and
+        $owner -eq $ProcessId -and [NcpSmoke.NativeWindow]::IsWindowVisible($Window))
+}
+
+function Start-NotepadCPSmokeEditor([string]$Binary, [string]$Profile, [string]$Fixture) {
+    [IO.Directory]::CreateDirectory($Profile) | Out-Null
     $launch = New-Object System.Diagnostics.ProcessStartInfo
     $launch.FileName = $Binary
     $launch.WorkingDirectory = Split-Path -Parent $Binary
-    $launch.Arguments = '"' + $fixture + '"'
+    if ($Fixture) { $launch.Arguments = '"' + $Fixture + '"' }
     $launch.UseShellExecute = $false
-    $launch.EnvironmentVariables['NOTEPADCP_CONFIG_DIR'] = $config
+    $launch.EnvironmentVariables['NOTEPADCP_CONFIG_DIR'] = $Profile
     $proc = [Diagnostics.Process]::Start($launch)
     if ($null -eq $proc) { throw 'NotepadCP process did not start.' }
+    return $proc
+}
 
+function Wait-NotepadCPWindow([Diagnostics.Process]$Process) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "NotepadCP exited before opening a window (exit code $($Process.ExitCode))."
+        }
+        $window = $Process.MainWindowHandle
+        # Wait for the editor's own document title, not CPUI's boot title.
+        if ($Process.MainWindowTitle -like '* - NotepadCP' -and (Test-NotepadCPWindowOwner $window $Process.Id)) {
+            return $window
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 30)
+    throw "NotepadCP PID $($Process.Id) had no visible, initialized editor window within 30 seconds."
+}
+
+function Send-NotepadCPClose([Diagnostics.Process]$Process, [IntPtr]$Window) {
+    $Process.Refresh()
+    if ($Process.HasExited -or -not (Test-NotepadCPWindowOwner $Window $Process.Id)) {
+        throw "NotepadCP PID $($Process.Id) no longer owns the visible smoke-test window."
+    }
+    if (-not [NcpSmoke.NativeWindow]::IsWindowEnabled($Window)) {
+        throw "NotepadCP PID $($Process.Id) window is disabled; an unexpected modal may be open."
+    }
+    $closeError = [NcpSmoke.NativeWindow]::RequestClose($Window)
+    if ($closeError -ne 0) {
+        throw "Cannot post WM_CLOSE to NotepadCP PID $($Process.Id): Win32 error $closeError."
+    }
+}
+
+function Wait-NotepadCPNormalExit([Diagnostics.Process]$Process, [string]$Profile) {
+    if (-not $Process.WaitForExit(12000)) {
+        throw "NotepadCP PID $($Process.Id) did not exit within 12 seconds after accepting WM_CLOSE."
+    }
+    if ($Process.ExitCode -ne 0) { throw "NotepadCP exited with code $($Process.ExitCode)." }
+    $preferences = Join-Path $Profile 'preferences.json'
+    if (-not (Test-Path -LiteralPath $preferences -PathType Leaf)) {
+        throw 'NotepadCP exited without saving the isolated profile.'
+    }
+    $saved = Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json -ErrorAction Stop
+    if ($null -eq $saved -or $null -eq $saved.PSObject.Properties['line_gap']) {
+        throw 'NotepadCP exited without writing a valid preferences object.'
+    }
+}
+
+function Remove-NotepadCPSmokeProcess([Diagnostics.Process]$Process, [IntPtr]$Window) {
     try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        do {
-            Start-Sleep -Milliseconds 150
-            $proc.Refresh()
-            if ($proc.HasExited) { throw "NotepadCP exited before opening a window ($($proc.ExitCode))." }
-            if ($proc.MainWindowHandle -ne [IntPtr]::Zero -and $proc.MainWindowTitle -like '*NotepadCP*') { break }
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if ($proc.MainWindowHandle -eq [IntPtr]::Zero -or $proc.MainWindowTitle -notlike '*NotepadCP*') {
-            throw 'No visible NotepadCP top-level window within 30 seconds.'
+        if (-not $Process.HasExited -and (Test-NotepadCPWindowOwner $Window $Process.Id)) {
+            Send-NotepadCPClose $Process $Window
+            if (-not $Process.WaitForExit(5000)) {
+                Write-Warning "NotepadCP smoke-test PID $($Process.Id) did not exit during cleanup."
+            }
         }
-        if (-not $proc.CloseMainWindow() -or -not $proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) {
-            throw 'NotepadCP did not close cleanly after WM_CLOSE.'
-        }
-        Write-Host 'Windows GUI smoke passed (isolated config, visible window, clean close).'
-    } finally {
-        # Only this exact Process object may be stopped on failure, never by name.
-        if (-not $proc.HasExited) { $proc.Kill(); $null = $proc.WaitForExit(5000) }
-        $proc.Dispose()
+    } catch { Write-Warning "NotepadCP smoke-test cleanup: $_" }
+    finally { $Process.Dispose() }
+}
+
+function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
+    [IO.Directory]::CreateDirectory($Scratch) | Out-Null
+    $fixture = Join-Path $Scratch 'notepadcp-smoke.txt'
+    $fixtureText = 'NotepadCP Windows smoke fixture' + [Environment]::NewLine
+    [IO.File]::WriteAllText($fixture, $fixtureText)
+    foreach ($kind in @('blank', 'document')) {
+        $profile = Join-Path $Scratch "gui-$kind"
+        $file = if ($kind -eq 'document') { $fixture } else { '' }
+        $proc = Start-NotepadCPSmokeEditor $Binary $profile $file
+        $window = [IntPtr]::Zero
+        try {
+            $window = Wait-NotepadCPWindow $proc
+            Send-NotepadCPClose $proc $window
+            Wait-NotepadCPNormalExit $proc $profile
+            Write-Host "Windows GUI smoke passed ($kind window, isolated profile, normal WM_CLOSE)."
+        } finally { Remove-NotepadCPSmokeProcess $proc $window }
+    }
+    if ([IO.File]::ReadAllText($fixture) -cne $fixtureText) {
+        throw 'Closing a clean document changed the on-disk file.'
     }
 }
 
@@ -124,37 +221,53 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
         if (@(Compare-Object $beforePaths $afterPaths).Count -ne 0) { throw 'A failed upgrade left a temporary file or removed an unrelated file.' }
         if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -cne $oldVersion) { throw 'Failed upgrade changed Windows registration.' }
     }
-    [IO.Directory]::CreateDirectory($Scratch) | Out-Null
     $waitProfile = Join-Path $Scratch 'waitpid-profile'
-    [IO.Directory]::CreateDirectory($waitProfile) | Out-Null
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = $binary
-    $start.WorkingDirectory = $root
-    $start.UseShellExecute = $false
-    $start.EnvironmentVariables['NOTEPADCP_CONFIG_DIR'] = $waitProfile
-    $editor = [Diagnostics.Process]::Start($start)
+    # Start the byte-distinct older editor with no file. This is the setup
+    # case previously failing to close, separate from the normal build smoke.
+    $editor = Start-NotepadCPSmokeEditor $binary $waitProfile ''
+    $oldWindow = [IntPtr]::Zero
     try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(20)
-        do {
-            Start-Sleep -Milliseconds 100
-            $editor.Refresh()
-            if ($editor.HasExited) { throw 'Previous editor exited unexpectedly.' }
-        } while ($editor.MainWindowHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
-        if ($editor.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Could not see the previous editor window.' }
+        $oldWindow = Wait-NotepadCPWindow $editor
         $updater = Start-Process -FilePath $Setup -ArgumentList "/S /WAITPID=$($editor.Id)" -PassThru
         try {
-            if ($updater.WaitForExit(800)) { throw "Installer did not wait for the live editor: $($updater.ExitCode)" }
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $before[$binary]) { throw 'Installer wrote before the editor exited.' }
-            if (-not $editor.CloseMainWindow() -or -not $editor.WaitForExit(10000)) { throw 'Could not close smoke-test editor.' }
-            if (-not $updater.WaitForExit(25000) -or $updater.ExitCode -ne 0) { throw 'Upgrade did not complete after the editor exited.' }
+            # .onInit creates this named mutex before verifying the running
+            # executable and waiting. Observe it without taking ownership.
+            $ready = $false
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                if ($updater.HasExited) { throw "Installer exited before waiting (code $($updater.ExitCode))." }
+                $transaction = $null
+                if ([Threading.Mutex]::TryOpenExisting('Local\NotepadCP.InstallTransaction', [ref]$transaction)) {
+                    $transaction.Dispose()
+                    $ready = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 50
+            } while ($clock.Elapsed.TotalSeconds -lt 5)
+            if (-not $ready) { throw 'Installer never started its update transaction.' }
+            $clock.Restart()
+            do {
+                if ($updater.WaitForExit(100)) { throw "Installer did not wait for the live editor (code $($updater.ExitCode))." }
+                if ($editor.HasExited) { throw 'The old editor exited without receiving WM_CLOSE.' }
+            } while ($clock.Elapsed.TotalMilliseconds -lt 1250)
+            foreach ($file in $before.Keys) {
+                if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $before[$file]) {
+                    throw "Installer wrote before the old editor exited: $file"
+                }
+            }
+            $waitingPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
+            if (@(Compare-Object $beforePaths $waitingPaths).Count -ne 0) {
+                throw 'Installer staged, added or removed files before the old editor exited.'
+            }
+            Send-NotepadCPClose $editor $oldWindow
+            Wait-NotepadCPNormalExit $editor $waitProfile
+            if (-not $updater.WaitForExit(25000)) { throw 'Upgrade timed out after the old editor exited.' }
+            if ($updater.ExitCode -ne 0) { throw "Upgrade failed after the old editor exited (code $($updater.ExitCode))." }
         } finally {
             $null = $updater.WaitForExit(18000)
             $updater.Dispose()
         }
-    } finally {
-        if (-not $editor.HasExited) { $null = $editor.CloseMainWindow(); $null = $editor.WaitForExit(5000) }
-        $editor.Dispose()
-    }
+    } finally { Remove-NotepadCPSmokeProcess $editor $oldWindow }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
         [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned -or
         [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {

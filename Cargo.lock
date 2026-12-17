@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "notepadcp"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpui",
  "ed25519-dalek",
@@ -1638,6 +1638,7 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+ "tempfile",
  "wasmi",
  "wat",
 ]

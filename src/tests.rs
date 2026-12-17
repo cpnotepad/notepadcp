@@ -147,6 +147,34 @@ impl Desktop {
     }
 }
 #[test]
+fn native_clean_window_close_persists_preferences_without_a_redraw() {
+    for named in [false, true] {
+        let mut s = Desktop::new(760., 490.);
+        if named {
+            s.open("clean.txt", "not changed");
+        }
+        s.app.prefs.english = true;
+        s.app.prefs.line_gap = 7;
+
+        assert!(s.app.close_requested(Window::MAIN));
+        assert!(s.app.closing);
+        assert_eq!(s.app.flow, crate::files::Flow::Idle);
+
+        // No more CPUI frames: preferences must be committed by the callback.
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(s.app.dir.join("preferences.json")).unwrap()).unwrap();
+        assert_eq!(settings["english"], true);
+        assert_eq!(settings["line_gap"], 7);
+        if named {
+            assert_eq!(
+                fs::read_to_string(s.root.path().join("clean.txt")).unwrap(),
+                "not changed"
+            );
+        }
+    }
+}
+
+#[test]
 fn editor_keyboard_ime_history_and_file_pickers() {
     let mut s = Desktop::new(1100., 680.);
     assert!(s.frame().ime);

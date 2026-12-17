@@ -7,29 +7,22 @@ const BUFFER: &str = r#"
     (func (export "ncp_buffer") (result i32) i32.const 8)
     (func (export "ncp_capacity") (result i32) i32.const 1024)
 "#;
-struct Sandbox(PathBuf);
+struct Sandbox(tempfile::TempDir);
 impl Sandbox {
     fn new() -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ncp-wasm-tests-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
+        Self(
+            tempfile::Builder::new()
+                .prefix("notepadcp-wasm-test-")
+                .tempdir()
+                .expect("create an isolated Wasm fixture directory"),
+        )
     }
     fn source(&self, wasm: &[u8], version: u32) -> PathBuf {
         let mut hex = String::new();
         for byte in wasm {
             write!(&mut hex, "{byte:02x}").unwrap();
         }
-        let source = self.0.join("example.json");
+        let source = self.0.path().join("example.json");
         fs::write(
             &source,
             json!({
@@ -45,11 +38,6 @@ impl Sandbox {
         source
     }
 }
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn command_is_registered_and_runs_in_isolated_fresh_memory() {
@@ -63,7 +51,7 @@ fn command_is_registered_and_runs_in_isolated_fresh_memory() {
     let wasm = wat::parse_str(format!("(module {BUFFER} {body})")).unwrap();
     let tmp = Sandbox::new();
     let source = tmp.source(&wasm, 2);
-    let installed = tmp.0.join("installed");
+    let installed = tmp.0.path().join("installed");
     let mut plugins = PluginManager::new();
     assert_eq!(plugins.install(&source, &installed).unwrap(), "test-wasm");
     assert!(plugins.commands().any(|cmd| cmd.id == "test-wasm.add"));
@@ -111,7 +99,7 @@ fn unsupported_manifests_and_modules_are_not_registered() {
         let tmp = Sandbox::new();
         let mut manager = PluginManager::new();
         assert!(manager
-            .install(&tmp.source(&wasm, version), &tmp.0.join("installed"))
+            .install(&tmp.source(&wasm, version), &tmp.0.path().join("installed"))
             .is_err());
         assert!(!manager.commands().any(|cmd| cmd.id == "test-wasm.add"));
     }
@@ -133,7 +121,7 @@ fn malformed_output_and_instruction_limits_fail_without_a_replacement() {
         let tmp = Sandbox::new();
         let mut manager = PluginManager::new();
         manager
-            .install(&tmp.source(&wasm, 2), &tmp.0.join("installed"))
+            .install(&tmp.source(&wasm, 2), &tmp.0.path().join("installed"))
             .unwrap();
         assert!(manager.run_command("test-wasm.add", "untouched").is_err());
     }
@@ -145,7 +133,9 @@ fn built_rust_sdk_example_runs_non_ascii_utf8_unchanged() {
     let mut manager = PluginManager::new();
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugin-sdk/examples/sample-wasm.json");
-    manager.install(&path, &tmp.0.join("installed")).unwrap();
+    manager
+        .install(&path, &tmp.0.path().join("installed"))
+        .unwrap();
     assert_eq!(
         manager
             .run_command("sample-wasm.upper-ascii", "hello 世界 🙂")
@@ -164,7 +154,7 @@ fn approval_matches_exact_bytes_and_install_uses_reviewed_snapshot() {
     let path = tmp.source(&wasm, 2);
     let original = fs::read(&path).unwrap();
     let mut dropped = PluginManager::new();
-    assert!(dropped.load_dir(&tmp.0).is_empty());
+    assert!(dropped.load_dir(tmp.0.path()).is_empty());
     assert!(dropped
         .plugins()
         .any(|p| p.id == "test-wasm" && p.needs_approval));
@@ -178,7 +168,7 @@ fn approval_matches_exact_bytes_and_install_uses_reviewed_snapshot() {
     let mut changed = original.clone();
     changed.push(b' ');
     fs::write(&path, &changed).unwrap();
-    let install = tmp.0.join("installed");
+    let install = tmp.0.path().join("installed");
     manager.install_prepared(prepared, &install).unwrap();
     let on_disk = install.join("plugin-test-wasm.json");
     assert_eq!(fs::read(&on_disk).unwrap(), original);

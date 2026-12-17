@@ -180,6 +180,19 @@ impl Editor {
         self.begin_flow(ui, Flow::Exit);
     }
 
+    /// Finish an already-authorized clean exit, including native window close.
+    pub(crate) fn commit_editor_exit(&mut self) -> bool {
+        let settings_saved = self.save_settings();
+        if !self.finish_update_exit(settings_saved) {
+            return false;
+        }
+        for idx in 0..self.tabs.len() {
+            self.remove_snapshot(idx);
+        }
+        self.closing = true;
+        true
+    }
+
     pub fn save_settings(&mut self) -> bool {
         if !self.no_session {
             let session = crate::session::Session::capture(self);
@@ -709,15 +722,9 @@ impl Editor {
         self.modal = Modal::None;
         self.show_modal = false;
         if flow == Flow::Exit {
-            let settings_saved = self.save_settings();
-            if !self.finish_update_exit(settings_saved) {
-                return;
+            if self.commit_editor_exit() {
+                ui.quit();
             }
-            for idx in 0..self.tabs.len() {
-                self.remove_snapshot(idx);
-            }
-            self.closing = true;
-            ui.quit();
             return;
         }
         if !to_close.is_empty() {

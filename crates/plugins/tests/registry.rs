@@ -2,26 +2,34 @@ use notepadcp_plugins::{PluginManager, TokenKind, MAX_HIGHLIGHT_BYTES, MAX_MANIF
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-struct Temp(PathBuf);
-impl Temp {
-    fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("notepadcp-plugin-{}-{stamp}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
+fn fixture_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("notepadcp-plugin-test-")
+        .tempdir()
+        .expect("create an isolated plugin fixture directory")
 }
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+
+#[test]
+fn fixture_directories_are_unique_even_when_created_together() {
+    let ready = std::sync::Barrier::new(12);
+    let dirs = std::thread::scope(|threads| {
+        (0..12)
+            .map(|_| {
+                threads.spawn(|| {
+                    ready.wait();
+                    fixture_dir()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(dirs.iter().all(|dir| dir.path().is_dir()));
+    let paths: std::collections::BTreeSet<_> = dirs.iter().map(|dir| dir.path()).collect();
+    assert_eq!(paths.len(), dirs.len());
 }
 
 #[test]
@@ -79,16 +87,16 @@ const PLUGIN: &str = r##"{"api_version":1,"id":"testing-only","name":"Testing","
 
 #[test]
 fn installation_reload_and_uninstall() {
-    let t = Temp::new();
+    let t = fixture_dir();
     let env_path = std::env::var_os("NOTEPADCP_TEMPLATE_MANIFEST").map(PathBuf::from);
     let (id, lang, sample, source) = if let Some(path) = env_path {
         ("example-notepadcp-plugin", "sample-config", "setting", path)
     } else {
-        let path = t.0.join("source.json");
+        let path = t.path().join("source.json");
         fs::write(&path, PLUGIN).unwrap();
         ("testing-only", "test-config", "yes", path)
     };
-    let installed = t.0.join("plugins");
+    let installed = t.path().join("plugins");
     let mut m = PluginManager::new();
     assert_eq!(m.install(&source, &installed).unwrap(), id);
     assert!(m.install(&source, &installed).is_err());
@@ -105,23 +113,27 @@ fn installation_reload_and_uninstall() {
 
 #[test]
 fn malformed_and_oversized_files_do_not_block_valid_plugin() {
-    let t = Temp::new();
-    let mpath = t.0.join("invalid.json");
+    let t = fixture_dir();
+    let mpath = t.path().join("invalid.json");
     fs::write(&mpath, PLUGIN.replace("\"syntax\"", "\"network\"")).unwrap();
     fs::write(
-        t.0.join("version.json"),
+        t.path().join("version.json"),
         PLUGIN.replace("\"api_version\":1", "\"api_version\":2"),
     )
     .unwrap();
-    fs::write(t.0.join("slow.json"), vec![b' '; MAX_MANIFEST_BYTES + 1]).unwrap();
-    fs::write(t.0.join("valid.json"), PLUGIN).unwrap();
     fs::write(
-        t.0.join("official.json"),
+        t.path().join("slow.json"),
+        vec![b' '; MAX_MANIFEST_BYTES + 1],
+    )
+    .unwrap();
+    fs::write(t.path().join("valid.json"), PLUGIN).unwrap();
+    fs::write(
+        t.path().join("official.json"),
         include_str!("../../../plugins/notepadcp-syntax.json"),
     )
     .unwrap();
     let mut m = PluginManager::new();
-    assert_eq!(m.load_dir(&t.0).len(), 3);
+    assert_eq!(m.load_dir(t.path()).len(), 3);
     assert_eq!(m.highlight_language("test-config", "yes").len(), 1);
 }
 
@@ -135,8 +147,8 @@ const COMMAND_PLUGIN: &str = r#"{
 
 #[test]
 fn commands_require_permission_and_respect_enable_disable() {
-    let t = Temp::new();
-    let source = t.0.join("command.json");
+    let t = fixture_dir();
+    let source = t.path().join("command.json");
     let mut m = PluginManager::new();
     for wrong in [
         COMMAND_PLUGIN.replace("\"commands\"]", "\"syntax\"]"),
@@ -145,10 +157,10 @@ fn commands_require_permission_and_respect_enable_disable() {
         COMMAND_PLUGIN.replace("test.braces", "text-tools.uppercase"),
     ] {
         fs::write(&source, wrong).unwrap();
-        assert!(m.install(&source, &t.0.join("installed")).is_err());
+        assert!(m.install(&source, &t.path().join("installed")).is_err());
     }
     fs::write(&source, COMMAND_PLUGIN).unwrap();
-    m.install(&source, &t.0.join("installed")).unwrap();
+    m.install(&source, &t.path().join("installed")).unwrap();
     assert_eq!(m.run_command("test.braces", "猫").unwrap(), "{猫}");
     assert!(m
         .commands()

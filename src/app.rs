@@ -767,6 +767,17 @@ impl App for Editor {
             return true;
         }
 
+        // A clean, idle window can accept its native close immediately.
+        // Redraws are suspended while minimized or hidden; dirty documents
+        // and open dialogs must still follow the existing confirmation flow.
+        if self.modal == Modal::None
+            && self.picker.is_none()
+            && self.flow == Flow::Idle
+            && self.tabs.iter().all(|tab| !tab.dirty())
+        {
+            return self.commit_editor_exit();
+        }
+
         self.close_request = true;
         false
     }
