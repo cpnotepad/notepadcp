@@ -2,6 +2,7 @@
 //! Platform-independent plain-text document, editing history and file I/O.
 //! Coordinates are zero-based. Text offsets are UTF-8 bytes, not characters.
 mod disk;
+pub use disk::{local_watch_volume, DiskMarker};
 mod search;
 
 pub use disk::{decode, encode, same_file, CopyOverwrite, Encoding};
@@ -126,6 +127,7 @@ pub struct Document {
     recovery_source: Option<PathBuf>,
     disk_hash: Option<blake3::Hash>,
     disk_identity: Option<disk::FileId>,
+    disk_marker: Option<disk::DiskMarker>,
     overwrite: bool,
     tab_width: usize,
     insert_spaces: bool,
@@ -205,6 +207,7 @@ impl Document {
             recovery_source: None,
             disk_hash: None,
             disk_identity: None,
+            disk_marker: None,
             overwrite: false,
             tab_width: 4,
             insert_spaces: false,

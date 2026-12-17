@@ -2345,3 +2345,149 @@ fn right_click_can_preserve_a_selection_without_modifying_the_document() {
     assert_eq!(s.app.doc().revision(), revision);
     assert_eq!(s.app.doc().text(), "select here");
 }
+
+fn wait_file_status(s: &mut Desktop, at: std::time::Instant, condition: impl Fn(&Editor) -> bool) {
+    for _ in 0..180 {
+        s.app.poll_file_status(at);
+        if condition(&s.app) {
+            s.settle();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    panic!(
+        "file observation did not reach its expected state: {:?}",
+        s.app.modal
+    );
+}
+
+fn file_status_button(s: &mut Desktop, label: &str) {
+    let (node, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, item)| {
+            item.label() == Some(label) && item.role() == cpui::accesskit::Role::Button
+        })
+        .unwrap_or_else(|| panic!("missing file-status button {label}"));
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    }));
+    s.settle();
+}
+
+#[test]
+fn file_status_prompt_keep_reload_and_stale_confirmation_preserve_drafts() {
+    let mut s = Desktop::new(1050., 680.);
+    s.app.prefs.english = true;
+    let path = s.root.path().join("watched.txt");
+    fs::write(&path, "original").unwrap();
+    assert!(s.app.open_path(&path));
+    let now = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    fs::write(&path, "disk revision one").unwrap();
+    wait_file_status(&mut s, now, |app| app.modal == Modal::ConfirmExternalReload);
+    file_status_button(&mut s, "Keep Editor Version");
+    assert_eq!(s.app.doc().text(), "original");
+    s.app.doc_mut().insert("draft ");
+    assert!(s.app.doc_mut().save().is_err());
+
+    fs::write(&path, "disk revision two, longer").unwrap();
+    let later = now + std::time::Duration::from_secs(3);
+    wait_file_status(&mut s, later, |app| {
+        app.modal == Modal::ConfirmExternalReload
+    });
+    assert!(s.app.file_watch.notice.as_ref().unwrap().dirty());
+    fs::write(&path, "disk revision three, even longer").unwrap();
+    file_status_button(&mut s, "Discard Edits and Reload");
+    wait_file_status(&mut s, later, |app| app.message.contains("changed again"));
+    assert_eq!(s.app.doc().text(), "draft original");
+    assert!(s.app.doc().is_dirty());
+
+    wait_file_status(&mut s, later + std::time::Duration::from_secs(3), |app| {
+        app.modal == Modal::ConfirmExternalReload
+    });
+    file_status_button(&mut s, "Discard Edits and Reload");
+    wait_file_status(&mut s, later, |app| {
+        app.doc().text() == "disk revision three, even longer"
+    });
+    assert!(!s.app.doc().is_dirty());
+}
+
+#[test]
+fn file_status_all_mode_reloads_clean_clone_and_off_ignores_another_change() {
+    use crate::file_watch::Mode;
+    let mut s = Desktop::new(1100., 680.);
+    let path = s.root.path().join("watched.txt");
+    let other = s.root.path().join("other.txt");
+    fs::write(&path, "old\n".repeat(120)).unwrap();
+    fs::write(&other, "other").unwrap();
+    assert!(s.app.open_path(&path));
+    let watched = s.app.tab().id;
+    s.app.doc_mut().set_selection(4, 4).unwrap();
+    s.app.clone_to_other_view();
+    s.app.doc_mut().set_selection(9, 9).unwrap();
+    assert!(s.app.open_path(&other));
+    let focused = s.app.tab().id;
+    assert_eq!(s.app.prefs.file_watch_mode, Mode::Active);
+    s.app.prefs.file_watch_silent = true;
+    let start = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    s.app.prompt(Modal::About);
+    fs::write(&other, "other disk revision").unwrap();
+    assert!(s.app.poll_file_status(start).is_none());
+    assert_eq!(s.app.doc().text(), "other");
+    assert_eq!(s.app.modal, Modal::About);
+    s.app.modal = Modal::None;
+    s.app.show_modal = false;
+    wait_file_status(&mut s, start, |app| {
+        app.doc().text() == "other disk revision"
+    });
+    s.app.prefs.file_watch_mode = Mode::All;
+    s.app.poll_file_status(start);
+    let replacement = s.root.path().join("replacement.txt");
+    let text = "new content\n".repeat(120);
+    fs::write(&replacement, &text).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    wait_file_status(&mut s, start + std::time::Duration::from_secs(4), |app| {
+        app.tabs[app.document_index(watched).unwrap()].doc.text() == text
+    });
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(s.app.tab().id, focused);
+    let tab = &s.app.tabs[s.app.document_index(watched).unwrap()];
+    let positions = (tab.doc.cursor(), tab.clone_view.as_ref().unwrap().caret.1);
+    assert!(positions == (4, 9) || positions == (9, 4));
+
+    s.app.prefs.file_watch_tail = true;
+    let tail = "one
+two
+three";
+    fs::write(&path, tail).unwrap();
+    wait_file_status(&mut s, start + std::time::Duration::from_secs(7), |app| {
+        app.tabs[app.document_index(watched).unwrap()].doc.text() == tail
+    });
+    assert_eq!(
+        s.app.tabs[s.app.document_index(watched).unwrap()]
+            .doc
+            .cursor(),
+        tail.len()
+    );
+    s.app.prefs.file_watch_mode = Mode::Off;
+    fs::write(&path, "do not monitor").unwrap();
+    for i in 0..4 {
+        assert!(
+            s.app
+                .poll_file_status(start + std::time::Duration::from_secs(10 + i))
+                .is_none()
+        );
+    }
+    assert_eq!(
+        s.app.tabs[s.app.document_index(watched).unwrap()]
+            .doc
+            .text(),
+        tail
+    );
+}

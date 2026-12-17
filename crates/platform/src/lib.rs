@@ -364,6 +364,94 @@ mod tests {
 /// Checks a named file from a legacy session only after the user approves the
 /// list. Never follow symbolic links, Windows reparse points, or mapped drives.
 pub fn safe_import_file(path: &Path) -> bool {
+    safe_local_file(path, false)
+}
+
+/// Automatic detection excludes removable, optical, remote and reparse-point paths.
+pub fn safe_watch_file(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if !watch_mount_is_local(path) {
+        return false;
+    }
+    safe_local_file(path, true)
+}
+
+#[cfg(target_os = "linux")]
+fn watch_mount_is_local(path: &Path) -> bool {
+    use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt};
+    if !path.is_absolute() {
+        return false;
+    }
+    // Consult the locally generated mount table before probing the target,
+    // including when a remote mount is embedded within an ordinary path.
+    let mut bytes = Vec::new();
+    if std::fs::File::open("/proc/self/mountinfo")
+        .and_then(|file| file.take(1024 * 1024 + 1).read_to_end(&mut bytes))
+        .is_err()
+        || bytes.len() > 1024 * 1024
+    {
+        return false;
+    }
+    let decode_path = |value: &[u8]| -> Option<Vec<u8>> {
+        let mut result = Vec::with_capacity(value.len());
+        let mut i = 0;
+        while i < value.len() {
+            if value[i] == b'\\' {
+                let [a, b, c] = value.get(i + 1..i + 4)? else {
+                    return None;
+                };
+                if !(b'0'..=b'3').contains(a)
+                    || ![b, c].into_iter().all(|d| (b'0'..=b'7').contains(d))
+                {
+                    return None;
+                }
+                result.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                i += 4;
+            } else {
+                result.push(value[i]);
+                i += 1;
+            }
+        }
+        Some(result)
+    };
+    let mut found = false;
+    for row in bytes.split(|&b| b == b'\n').filter(|row| !row.is_empty()) {
+        let cols: Vec<_> = row.split(|&b| b == b' ').collect();
+        let Some(mount) = cols.get(4).and_then(|s| decode_path(s)) else {
+            return false;
+        };
+        if !path.starts_with(OsStr::from_bytes(&mount)) {
+            continue;
+        }
+        let Some(kind) = cols
+            .iter()
+            .skip(6)
+            .position(|&col| col == b"-")
+            .and_then(|separator| cols.get(separator + 7))
+        else {
+            return false;
+        };
+        if !matches!(
+            *kind,
+            b"ext2"
+                | b"ext3"
+                | b"ext4"
+                | b"xfs"
+                | b"btrfs"
+                | b"tmpfs"
+                | b"overlay"
+                | b"f2fs"
+                | b"ntfs3"
+                | b"zfs"
+        ) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+fn safe_local_file(path: &Path, _fixed_only: bool) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return false;
@@ -391,10 +479,15 @@ pub fn safe_import_file(path: &Path) -> bool {
         }
         let drive = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
         // SAFETY: the stack buffer is a NUL-terminated drive root such as C:\.
-        if !matches!(
-            unsafe { GetDriveTypeW(drive.as_ptr()) },
-            DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
-        ) {
+        let drive_type = unsafe { GetDriveTypeW(drive.as_ptr()) };
+        if if _fixed_only {
+            drive_type != DRIVE_FIXED
+        } else {
+            !matches!(
+                drive_type,
+                DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+            )
+        } {
             return false;
         }
     }

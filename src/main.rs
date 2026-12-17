@@ -12,6 +12,7 @@ mod dialogs;
 mod dual_view;
 mod editing;
 mod extensions;
+mod file_watch;
 mod files;
 mod keymap;
 mod menu;

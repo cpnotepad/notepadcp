@@ -1,7 +1,7 @@
 use crate::{CoreError, Document};
 use std::{
     fs::{self},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -264,11 +264,16 @@ fn file_id(path: &Path) -> std::io::Result<FileId> {
 
 #[cfg(windows)]
 fn file_id(path: &Path) -> std::io::Result<FileId> {
+    let file = fs::File::open(path)?;
+    windows_file_id(&file)
+}
+
+#[cfg(windows)]
+fn windows_file_id(file: &fs::File) -> std::io::Result<FileId> {
     use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
     };
-    let file = fs::File::open(path)?;
     let mut id = MaybeUninit::<FILE_ID_INFO>::uninit();
     // The file handle and output storage remain valid for the duration of the call.
     if unsafe {
@@ -332,7 +337,256 @@ fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+/// Cheap on-disk identity, sufficient to decide whether a background read
+/// is needed. Deliberately not a replacement for the save conflict hash.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiskMarker {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    identity: (u64, u64),
+    #[cfg(windows)]
+    windows_id: Option<FileId>,
+}
+impl DiskMarker {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ino(), meta.dev())
+        };
+        #[cfg(windows)]
+        let identity = {
+            use std::os::windows::fs::MetadataExt;
+            (meta.creation_time(), meta.last_write_time())
+        };
+        #[cfg(not(any(unix, windows)))]
+        let identity = (0, 0);
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            identity,
+            #[cfg(windows)]
+            windows_id: None,
+        }
+    }
+
+    fn from_open(file: &fs::File) -> std::io::Result<Self> {
+        let m = file.metadata()?;
+        if !regular_watch_metadata(&m) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        let marker = Self::from_metadata(&m);
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                windows_id: Some(windows_file_id(file)?),
+                ..marker
+            })
+        }
+        #[cfg(not(windows))]
+        Ok(marker)
+    }
+
+    pub fn probe(path: &Path) -> Option<Self> {
+        let m = fs::symlink_metadata(path).ok()?;
+        if !regular_watch_metadata(&m) {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            };
+            let file = fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .ok()?;
+            Self::from_open(&file).ok()
+        }
+        #[cfg(not(windows))]
+        Some(Self::from_metadata(&m))
+    }
+}
+
+fn regular_watch_metadata(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_file() && !meta.file_type().is_symlink()
+}
+
+/// Reject unusual/mapped filesystems for automatic content reads. Explicit
+/// user-driven Open/Reload retains existing support for such files.
+pub fn local_watch_volume(path: &Path) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        rustix::fs::statfs(path).is_ok_and(|s| watch_linux_type(s.f_type as u32))
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        // Darwin MNT_LOCAL, including local APFS/HFS volumes.
+        rustix::fs::statfs(path).is_ok_and(|s| s.f_flags & 0x1000 != 0)
+    }
+    #[cfg(windows)]
+    {
+        // The platform guard checks the drive type and all path components.
+        let _ = path;
+        true
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple"
+    )))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn watch_linux_type(magic: u32) -> bool {
+    matches!(
+        magic,
+        0xEF53
+            | 0x5846_5342
+            | 0x9123_683E
+            | 0x0102_1994
+            | 0x794C_7630
+            | 0xF2F5_2010
+            | 0x5346_544E
+            | 0x2FC1_2FC1
+    )
+}
+
+#[cfg(windows)]
+fn watch_handle_path_matches(file: &fs::File, expected: &Path) -> bool {
+    use std::{
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+        path::{Component, Prefix},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut path = vec![0_u16; 32_768];
+    // SAFETY: the handle is live and the buffer is writable for its advertised length.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 || n >= path.len() {
+        return false;
+    }
+    let actual = PathBuf::from(std::ffi::OsString::from_wide(&path[..n]));
+    matches!(actual.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)))
+        && actual == expected
+}
+
 impl Document {
+    pub fn disk_marker(&self) -> Option<&DiskMarker> {
+        self.disk_marker.as_ref()
+    }
+    pub fn disk_fingerprint(&self) -> Option<[u8; 32]> {
+        self.disk_hash.map(|hash| *hash.as_bytes())
+    }
+    pub fn acknowledge_disk_marker(&mut self, marker: DiskMarker, expected: Option<[u8; 32]>) {
+        if self.disk_fingerprint() == expected {
+            self.disk_marker = Some(marker);
+        }
+    }
+
+    /// Bounded, no-follow read for a worker that has already verified all
+    /// path components and the filesystem as eligible for monitoring.
+    pub fn read_watch_file(
+        path: &Path,
+        encoding: Encoding,
+        mark: &DiskMarker,
+        limit: u64,
+    ) -> Result<Self, CoreError> {
+        let invalid = || CoreError::FileConflict(path.to_owned());
+        if mark.len > limit {
+            return Err(invalid());
+        }
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        let file: fs::File = {
+            use rustix::fs::{open, Mode, OFlags};
+            open(
+                path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)?
+            .into()
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?
+        };
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple"
+        )))]
+        let file = fs::File::open(path)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if !rustix::fs::fstatfs(&file).is_ok_and(|s| watch_linux_type(s.f_type as u32)) {
+            return Err(invalid());
+        }
+        #[cfg(target_vendor = "apple")]
+        if !rustix::fs::fstatfs(&file).is_ok_and(|s| s.f_flags & 0x1000 != 0) {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        if !watch_handle_path_matches(&file, path) {
+            return Err(invalid());
+        }
+        if DiskMarker::from_open(&file)? != *mark {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        (&file).take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != mark.len
+            || DiskMarker::probe(path).as_ref() != Some(mark)
+            || DiskMarker::from_open(&file)? != *mark
+        {
+            return Err(invalid());
+        }
+        let (text, encoding) = decode(&bytes, Some(encoding))?;
+        let mut doc = Self::from_text(text);
+        doc.path = Some(path.to_owned());
+        doc.meta.encoding = encoding;
+        doc.disk_hash = Some(blake3::hash(&bytes));
+        doc.disk_marker = Some(mark.clone());
+        #[cfg(windows)]
+        {
+            doc.disk_identity = windows_file_id(&file).ok();
+        }
+        #[cfg(unix)]
+        {
+            doc.disk_identity = Some(mark.identity);
+        }
+        Ok(doc)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         Self::open_internal(path.as_ref(), None)
     }
@@ -351,12 +605,14 @@ impl Document {
             )
             .into());
         }
+        let disk_marker = DiskMarker::probe(&path);
         let bytes = fs::read(&path)?;
         let (s, e) = decode(&bytes, encoding)?;
         let mut doc = Self::from_text(s);
         doc.meta.encoding = e;
         doc.path = Some(path);
         doc.disk_hash = Some(blake3::hash(&bytes));
+        doc.disk_marker = disk_marker;
         doc.disk_identity = doc.path.as_deref().and_then(|p| file_id(p).ok());
         Ok(doc)
     }
@@ -400,6 +656,7 @@ impl Document {
         self.saved_revision = self.meta.revision;
         self.disk_hash = Some(blake3::hash(&bytes));
         self.disk_identity = file_id(&p).ok();
+        self.disk_marker = DiskMarker::probe(&p);
         self.path = Some(p);
         self.recovery_source = None;
         Ok(())
@@ -439,6 +696,7 @@ impl Document {
             return Err(CoreError::FileConflict(source.clone()));
         }
         rename_exclusive(source, &target)?;
+        self.disk_marker = DiskMarker::probe(&target);
         self.path = Some(target);
         Ok(())
     }

@@ -36,6 +36,7 @@ pub enum Modal {
     ConfirmReplaceOpen,
     ConfirmSaveAs,
     ConfirmRevert,
+    ConfirmExternalReload,
     ConfirmPlugin,
     ReviewPlugin,
     SessionPlan,
@@ -196,6 +197,7 @@ pub struct Editor {
     pub picker: Option<Picker>,
     pub pending_picker: bool,
     pub flow: Flow,
+    pub file_watch: crate::file_watch::Watch,
     pub destination: PathBuf,
     pub copy_overwrite: Option<notepadcp_core::CopyOverwrite>,
     pub path_field: String,
@@ -328,6 +330,7 @@ impl Editor {
             picker: None,
             pending_picker: false,
             flow: Flow::default(),
+            file_watch: crate::file_watch::Watch::new(now),
             destination: PathBuf::new(),
             copy_overwrite: None,
             path_field: String::new(),
@@ -726,6 +729,9 @@ impl App for Editor {
         }
         if self.prefs.status {
             self.status_bar(ui);
+        }
+        if let Some(delay) = self.poll_file_status(now) {
+            ui.request_repaint_after(delay);
         }
         self.dialogs(ui);
         if self.pending_picker || self.show_modal {

@@ -94,6 +94,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
+        Modal::ConfirmExternalReload => ("磁盘文件已变化", "File changed on disk"),
         Modal::SessionPlan => ("文件会话", "File Session"),
         Modal::ConfirmPlugin => ("卸载插件？", "Uninstall plugin?"),
         Modal::ReviewPlugin => ("审核插件", "Review plugin"),
@@ -172,6 +173,17 @@ impl Editor {
                     ui.text(trim_caption(&self.destination.display().to_string())).font_semibold().truncate().w_fill();
                     ui.text(tr("目标已存在。覆盖后，原文件内容将被替换。", "The destination already exists. Replacing it overwrites its contents.")).muted();
                     footer(ui, cancel, tr("覆盖文件", "Replace file"), true, true)
+                }
+                Modal::ConfirmExternalReload => {
+                    let Some(notice) = &self.file_watch.notice else { return Action::Cancel; };
+                    ui.text(trim_caption(&crate::appearance_io::display_path(notice.path()))).font_semibold().truncate().w_fill();
+                    if notice.dirty() {
+                        ui.text(tr("重新载入会丢弃此文档未保存的修改。", "Reloading discards this document's unsaved edits.")).muted();
+                    } else {
+                        ui.text(tr("磁盘上的版本已变化。是否重新载入？", "The version on disk changed. Reload it now?")).muted();
+                    }
+                    let reload = if notice.dirty() { tr("丢弃修改并重新载入", "Discard Edits and Reload") } else { tr("重新载入", "Reload") };
+                    footer(ui, tr("保留编辑器版本", "Keep Editor Version"), reload, true, notice.dirty())
                 }
                 Modal::ConfirmRevert => {
                     ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
@@ -410,6 +422,9 @@ impl Editor {
         if mode == Modal::ConfirmReplaceOpen {
             self.pending_replace_open = None;
         }
+        if mode == Modal::ConfirmExternalReload {
+            self.keep_file_status();
+        }
         if mode == Modal::SessionPlan {
             self.pending_session = None;
         }
@@ -514,6 +529,11 @@ impl Editor {
                 Modal::ConfirmSaveAs => {
                     ui.close_dialog(DIALOG);
                     self.confirm_overwrite(ui);
+                }
+                Modal::ConfirmExternalReload => {
+                    close(self, ui);
+                    self.accept_file_status();
+                    ui.request_repaint();
                 }
                 Modal::ConfirmRevert => {
                     close(self, ui);

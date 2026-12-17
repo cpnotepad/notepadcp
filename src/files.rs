@@ -858,6 +858,47 @@ impl Editor {
         }
     }
 
+    /// Reload the existing buffer in place without changing its document ID,
+    /// either group's membership, focus, or the scroll of a sibling view.
+    pub(crate) fn reload_observed(&mut self, index: usize, mut doc: Document, tail: bool) {
+        let tab = &mut self.tabs[index];
+        let caret = if tail {
+            doc.text().len()
+        } else {
+            doc.view_position(tab.doc.cursor())
+        };
+        let anchor = if tail {
+            caret
+        } else {
+            doc.view_position(tab.doc.anchor())
+        };
+        let _ = doc.set_selection(anchor, caret);
+        for &line in tab.doc.bookmarks() {
+            if line < doc.line_count() {
+                doc.toggle_bookmark(line);
+            }
+        }
+        if let Some(clone) = &mut tab.clone_view {
+            clone.caret.0 = doc.view_position(clone.caret.0);
+            clone.caret.1 = doc.view_position(clone.caret.1);
+            clone.caret.2 = None;
+            clone.folded.clear();
+            clone.multi.clear();
+            clone.view.invalidate();
+            clone.view.reveal = false;
+        }
+        tab.doc = doc;
+        tab.folded.clear();
+        tab.multi.clear();
+        tab.syntax_rev = None;
+        tab.view.invalidate();
+        tab.view.reveal = tail;
+        self.refresh_indentation(index);
+        self.remove_snapshot(index);
+        self.changed_settings = true;
+        self.notify(self.tr("已从磁盘重新载入", "Reloaded from disk"));
+    }
+
     fn remove_snapshot(&mut self, index: usize) {
         let Some(path) = self.tabs[index].snapshot.clone() else {
             return;

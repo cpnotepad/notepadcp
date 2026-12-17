@@ -257,6 +257,7 @@ impl Editor {
             t("自动补全", "Auto-Completion"),
             t("打印", "Print"),
             t("缩进", "Indentation"),
+            t("杂项", "Miscellaneous"),
         ];
         let mut changed = false;
         let mut search_changed = false;
@@ -266,7 +267,7 @@ impl Editor {
         ui.row().w_fill().gap(14).children(|ui| {
             ui.scroll().w(125.).h(h).scrollbar_gutter().children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    for i in [0, 1, 2, 3, 4, 13, 5, 6, 7, 8, 9, 10, 11, 12] {
+                    for i in [0, 1, 2, 3, 4, 13, 5, 6, 7, 8, 9, 10, 11, 12, 14] {
                         let button = ui.button(pages[i]).w_fill().small();
                         if (if self.preference_page == i {
                             button.primary()
@@ -302,6 +303,33 @@ impl Editor {
                             };
                         }
                         match self.preference_page {
+                            14 => {
+                                use crate::file_watch::Mode;
+                                ui.text(t("文件状态自动检测", "File Status Auto-Detection"))
+                                    .muted();
+                                changed |= ui
+                                    .select(
+                                        &mut self.prefs.file_watch_mode,
+                                        &[
+                                            (Mode::Off, t("关闭", "Disabled")),
+                                            (Mode::Active, t("仅当前文档", "Active document only")),
+                                            (Mode::All, t("所有打开的文档", "All open documents")),
+                                        ],
+                                    )
+                                    .changed();
+                                if self.prefs.file_watch_mode != Mode::Off {
+                                    check!(
+                                        file_watch_silent,
+                                        "没有本地修改时静默重新载入",
+                                        "Reload silently only when there are no unsaved edits"
+                                    );
+                                    check!(
+                                        file_watch_tail,
+                                        "重新载入后转到最后一行",
+                                        "Go to last line after reloading"
+                                    );
+                                }
+                            }
                             0 => {
                                 ui.text(t("界面语言", "Interface language")).muted();
                                 changed |= ui
