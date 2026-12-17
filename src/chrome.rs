@@ -1068,11 +1068,20 @@ impl Editor {
             });
     }
     pub fn status_bar(&mut self, ui: &mut Ui<'_>) {
-        let resp = ui
-            .custom_area(3, Sizing::FILL, if self.skin().classic { 23. } else { 26. })
-            .opaque()
-            .aria_label(self.tr("状态栏", "Status bar"))
-            .response();
+        let skin = self.skin();
+        let height = if skin.classic { 23. } else { 26. };
+        // A separate hit target keeps INS/OVR and transient messages out of the grip.
+        let resp = ui.row().w_fill().h(height).gap(0).children(|ui| {
+            let status = ui
+                .custom_area(3, Sizing::FILL, height)
+                .opaque()
+                .aria_label(self.tr("状态栏", "Status bar"))
+                .response();
+            if !self.fullscreen && !ui.window_maximized() {
+                self.resize_grip(ui, skin, height);
+            }
+            status
+        });
         if resp.hovered()
             && let Some((x, _)) = ui.pointer()
         {
@@ -1095,6 +1104,65 @@ impl Editor {
                         self.prompt(popup);
                     }
                 }
+            }
+        }
+    }
+    fn resize_grip(&self, ui: &mut Ui<'_>, skin: Skin, height: f32) {
+        let enabled = self.modal == Modal::None && self.picker.is_none();
+        let grip = ui
+            .canvas(20, height)
+            .aria_label(self.tr("调整窗口大小", "Resize window"))
+            .aria_role(cpui::accesskit::Role::Splitter)
+            .paint(|p| {
+                let (w, h) = p.size();
+                p.rect(Rect::new(0., 0., w, h), skin.status);
+                p.rect(Rect::new(0., 0., w, 1.), skin.line);
+                let hot = p.response().hovered() || p.response().pressed();
+                let color = if hot && enabled {
+                    skin.modern.map_or(skin.accent, |p| p.focus)
+                } else {
+                    skin.status
+                        .mix(skin.modern.map_or(skin.ink, |p| p.status_text), 0.55)
+                };
+                for row in 0..3 {
+                    for col in 0..(3 - row) {
+                        let x = w - 6. - col as f32 * 4.;
+                        let y = h - 6. - row as f32 * 4.;
+                        p.rounded(Rect::new(x, y, 2., 2.), 0.75, color);
+                    }
+                }
+            });
+        if !enabled {
+            return;
+        }
+        ui.grab(&grip);
+        if grip.hovered() || grip.pressed() {
+            ui.set_cursor(CursorIcon::ResizeNwse);
+        }
+
+        // Preserve the press offset in logical pixels, not a delta from each
+        // resized frame. This also avoids drift when the OS clamps a resize.
+        let (w, h) = ui.window_size();
+        let pointer = ui.pointer();
+        let held = grip.pressed() && ui.input().down && ui.window_focused();
+        let start = ui.input().pressed;
+        let inset = ui.local_mut(
+            "window-grip",
+            || None,
+            |inset| {
+                if !held {
+                    *inset = None;
+                } else if start {
+                    *inset = pointer.map(|(x, y)| (w - x, h - y));
+                }
+                *inset
+            },
+        );
+        if let (Some((dx, dy)), Some((x, y))) = (inset, pointer) {
+            let width = (x + dx).max(crate::MIN_WINDOW.0);
+            let height = (y + dy).max(crate::MIN_WINDOW.1);
+            if (width - w).abs() >= 0.5 || (height - h).abs() >= 0.5 {
+                ui.set_window_size(width, height);
             }
         }
     }

@@ -163,20 +163,6 @@ palettes={
     'modern-light': {'ink':'#38393b','blue':'#275d9e','green':'#216341','red':'#a12d3b','gold':'#775111'},
 }
 
-APP = """<defs>
-  <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1c3d6c"/><stop offset="1" stop-color="#10213f"/></linearGradient>
-  <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8fdff"/><stop offset="1" stop-color="#c7e0f2"/></linearGradient>
-</defs>
-<path d="M29 8h198l21 21v198l-21 21H29L8 227V29Z" fill="url(#tile)" stroke="#5886ab" stroke-width="5"/>
-<path d="M59 37h94l42 42v113l-24 27H59Z" fill="url(#sheet)"/>
-<path d="M153 37v42h42Z" fill="#86afd0"/>
-<path d="M81 69h50M81 89h46" stroke="#708fb0" stroke-width="8" stroke-linecap="round"/>
-<path d="m103 113-23 22 23 21m45-43 23 22-23 21" fill="none" stroke="#274e72" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="m121 157 12-44" stroke="#327b88" stroke-width="10" stroke-linecap="round"/>
-<path d="m157 187 45-45 17 17-44 45-24 7Z" fill="#6ce3bd" stroke="#153a51" stroke-width="5" stroke-linejoin="round"/>
-<path d="m202 143 8-8 17 17-8 8Z" fill="#ffd485" stroke="#153a51" stroke-width="5" stroke-linejoin="round"/>
-"""
-
 def render(job):
     src,dst,n=job
     run(['inkscape', str(src), '--export-width='+str(n), '--export-height='+str(n), '--export-filename='+str(dst)],check=True,capture_output=True)
@@ -208,7 +194,7 @@ def main(variant=None):
             list(pool.map(render,jobs))
         return
     app=ROOT/'app.svg'
-    app.write_text(SVG.format(256,APP))
+    # The approved application mark lives in app.svg. Never overwrite it here.
     jobs.append((app,ROOT/'app.png',256))
     sizes=[16,24,32,48,64,128,256]
     # Render each native frame directly from the vector; ICO uses PNG payloads.

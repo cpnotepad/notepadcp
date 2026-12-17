@@ -4192,3 +4192,160 @@ fn settings_themes_show_all_swatches_at_minimum_width_and_at_desktop_size() {
         }
     }
 }
+
+#[test]
+fn status_grip_resizes_both_axes_without_stealing_the_overwrite_toggle() {
+    use cpui::CursorIcon;
+    let (w, h) = (840., 580.);
+    for (scale, dark) in [(1., false), (1.25, true), (1.5, false)] {
+        let mut s = Desktop::new_at_scale(w, h, scale);
+        s.app.prefs.english = true;
+        s.app.prefs.status = true;
+        s.app.select_mode(crate::theme::Mode::System);
+        s.ctx.set_system_dark(dark);
+        s.settle();
+        let grip = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some("Resize window"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let ins = s
+            .app
+            .status_hit
+            .iter()
+            .find(|entry| entry.2 == Modal::None)
+            .unwrap();
+        let ins_x = (ins.0 + ins.1) / 2.;
+        assert!((ins.1 - (w - 20.)).abs() < 1.);
+        assert!(grip.width() >= 19.);
+        s.snapshot(&format!("window-grip-{}", (scale * 100.) as u32));
+        s.ctx.input.pointer = Some((w - 7., h - 9.));
+        assert_eq!(s.frame().cursor, CursorIcon::ResizeNwse);
+        s.ctx.input.pressed = true;
+        s.ctx.input.down = true;
+        assert_eq!(s.frame().window_size, None);
+        s.ctx.input.pointer = Some((w + 59., h + 47.));
+        let out = s.frame();
+        assert_eq!(out.cursor, CursorIcon::ResizeNwse);
+        assert_eq!(out.window_size, Some((w + 66., h + 56.)));
+        s.ctx.input.pointer = Some((10., 10.));
+        assert_eq!(s.frame().window_size, Some(crate::MIN_WINDOW));
+        s.ctx.input.pointer = Some((w - 27., h - 49.));
+        assert_eq!(s.frame().window_size, Some((w - 20., h - 40.)));
+        s.ctx.input.pointer = Some((ins_x, h - 10.));
+        s.ctx.input.down = false;
+        s.ctx.input.released = true;
+        assert_eq!(s.frame().window_size, None);
+        assert!(!s.app.doc().overwrite());
+        s.click(ins_x, h - 10.);
+        assert!(s.app.doc().overwrite());
+        s.click(w - 7., h - 9.);
+        assert!(s.app.doc().overwrite());
+        assert_eq!(s.app.modal, Modal::None);
+    }
+}
+
+#[test]
+fn status_grip_obeys_window_mode_and_modal_boundaries() {
+    let mut s = Desktop::new(820., 560.);
+    s.app.prefs.english = true;
+    s.app.prefs.status = true;
+    let visible = |s: &mut Desktop| {
+        s.settle();
+        s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Resize window"))
+    };
+    assert!(visible(&mut s));
+    s.ctx.set_window_maximized(true);
+    assert!(!visible(&mut s));
+    assert_eq!(s.app.status_hit[0].1, 820.);
+    s.ctx.set_window_maximized(false);
+    s.app.fullscreen = true;
+    assert!(!visible(&mut s));
+    s.app.fullscreen = false;
+    s.app.prefs.status = false;
+    assert!(!visible(&mut s));
+    s.app.prefs.status = true;
+    assert!(visible(&mut s));
+    s.ctx.input.pointer = Some((812., 552.));
+    s.frame();
+    s.ctx.input.pressed = true;
+    s.ctx.input.down = true;
+    s.frame();
+    s.ctx.set_window_focused(false);
+    s.ctx.input.pointer = Some((790., 510.));
+    assert_eq!(s.frame().window_size, None);
+    s.ctx.input.down = false;
+    s.ctx.input.released = true;
+    s.frame();
+    s.ctx.set_window_focused(true);
+    s.app.prompt(Modal::About);
+    s.settle();
+    s.ctx.input.pointer = Some((812., 552.));
+    s.ctx.input.pressed = true;
+    s.ctx.input.down = true;
+    s.frame();
+    s.ctx.input.pointer = Some((740., 490.));
+    assert_eq!(s.frame().window_size, None);
+}
+
+#[test]
+fn about_shows_the_bundled_window_icon_in_both_languages() {
+    for (english, dark, width, height) in [(true, false, 820., 620.), (false, true, 640., 390.)] {
+        let mut s = Desktop::new(width, height);
+        s.app.prefs.english = english;
+        s.app.select_mode(crate::theme::Mode::System);
+        s.ctx.set_system_dark(dark);
+        s.settle();
+        s.shortcut("f1");
+        assert_eq!(s.app.modal, Modal::About);
+        s.settle();
+        let label = if english {
+            "NotepadCP icon"
+        } else {
+            "NotepadCP 图标"
+        };
+        let icon = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap()
+            .1;
+        assert_eq!(icon.role(), cpui::accesskit::Role::Image);
+        let at = icon.bounds().unwrap();
+        assert_eq!((at.width(), at.height()), (44., 44.));
+        assert!(at.x0 >= 0. && at.y0 >= 0. && at.x1 <= width as f64 && at.y1 <= height as f64);
+        let done = if english { "Done" } else { "完成" };
+        let button = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(done))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(
+            button.y1 <= (height - 16.) as f64,
+            "Done must be in view: {button:?}"
+        );
+        s.snapshot(if english {
+            "about-en-light"
+        } else {
+            "about-zh-dark-min"
+        });
+        s.key(Key::Escape);
+        assert_eq!(s.app.modal, Modal::None);
+    }
+}

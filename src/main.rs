@@ -40,16 +40,21 @@ mod workspace;
 
 use app::Editor;
 use cpui::{Bitmap, Options};
+use std::sync::LazyLock;
+
+const MIN_WINDOW: (f32, f32) = (640., 390.);
+static APP_ICON: LazyLock<Bitmap> =
+    LazyLock::new(|| Bitmap::from_png(include_bytes!("../assets/app.png")).expect("bundled icon"));
 
 fn main() -> Result<(), cpui::Error> {
     let mut args = std::env::args_os().skip(1).peekable();
     let mut options = Options::new("NotepadCP")
         .app_id("org.notepadcp.editor")
         .size(1140, 760)
-        .min_size(640, 390)
+        .min_size(MIN_WINDOW.0, MIN_WINDOW.1)
         .centered()
         .fonts(appearance_io::editor_fonts())
-        .icon(Bitmap::from_png(include_bytes!("../assets/app.png")).expect("bundled icon"));
+        .icon(APP_ICON.clone());
     let mut clean = false;
     let mut line = None;
     let mut paths = vec![];

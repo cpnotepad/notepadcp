@@ -6,6 +6,8 @@ English · [简体中文](USAGE.zh-CN.md)
 
 On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The installer uses the current user's application directory and leaves system file associations unchanged. Preview binaries are unsigned; verify their source and the accompanying SHA-256. Start with a copy of a small document.
 
+Drag the dotted grip at the bottom right of the status bar to resize the window. It hides when maximized or in full screen. Press **F1** to view the app icon and version.
+
 Open or drop files into the window; drop a directory to open a folder workspace. Opening the first file replaces the one untouched, unnamed placeholder tab without removing other or modified tabs. Click the pin beside a tab title, or right-click a tab to Pin/Unpin. Close All also closes pinned tabs; choose Close All but Pinned to keep them. The toolbar window-pin button toggles Always on Top, independently of tab pins. File → Load/Save Session keeps file paths and editor positions, not the unsaved contents. Check the listed paths before loading a session.
 
 Use **View → Move/Clone to Other View**, or drag a tab to the other bar. A clone shares edits and Undo with its source, but the two views have separate selections and scrolling. **File → Save a Copy As** leaves your current document and save point in place. Rename moves the existing file and leaves unsaved edits in the editor.

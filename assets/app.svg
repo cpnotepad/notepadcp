@@ -1,13 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs>
-  <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1c3d6c"/><stop offset="1" stop-color="#10213f"/></linearGradient>
-  <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8fdff"/><stop offset="1" stop-color="#c7e0f2"/></linearGradient>
-</defs>
-<path d="M29 8h198l21 21v198l-21 21H29L8 227V29Z" fill="url(#tile)" stroke="#5886ab" stroke-width="5"/>
-<path d="M59 37h94l42 42v113l-24 27H59Z" fill="url(#sheet)"/>
-<path d="M153 37v42h42Z" fill="#86afd0"/>
-<path d="M81 69h50M81 89h46" stroke="#708fb0" stroke-width="8" stroke-linecap="round"/>
-<path d="m103 113-23 22 23 21m45-43 23 22-23 21" fill="none" stroke="#274e72" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="m121 157 12-44" stroke="#327b88" stroke-width="10" stroke-linecap="round"/>
-<path d="m157 187 45-45 17 17-44 45-24 7Z" fill="#6ce3bd" stroke="#153a51" stroke-width="5" stroke-linejoin="round"/>
-<path d="m202 143 8-8 17 17-8 8Z" fill="#ffd485" stroke="#153a51" stroke-width="5" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-label="NotepadCP — Folded N">
+  <defs>
+    <linearGradient id="tile" x1=".12" y1="0" x2=".72" y2="1">
+      <stop stop-color="#303747"/><stop offset="1" stop-color="#0b0f1a"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="43" y1="32" x2="99" y2="99" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#00b9c1"/><stop offset=".42" stop-color="#24ebd3"/><stop offset="1" stop-color="#00c8bb"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#tile)"/>
+  <path fill="#fff" d="M105 23 86 30q-6 2.5-6 9v39l25 8z"/>
+  <path fill="url(#ribbon)" d="M46 31.5q2.5-1 5.5 1.5L105 81v5q0 4.5-4.5 7L85 101q-4.5 2-8-1.5L43 66.5z"/>
+  <path fill="#fff" d="M23 105V50q0-8 6.5-11L47 31.5v54q0 8-6 11z"/>
 </svg>

@@ -155,8 +155,13 @@ impl Editor {
         let done = self.tr("完成", "Done");
         let mut encoding = self.dialog_encoding;
         let mut eol = self.dialog_eol;
+        let gap = if mode == Modal::About && ui.window_size().1 < 450. {
+            4
+        } else {
+            9
+        };
         let result = ui.dialog(DIALOG).title(modal_title(english, mode)).children(|ui| {
-            ui.column().gap(9).w_fill().children(|ui| match mode {
+            ui.column().gap(gap).w_fill().children(|ui| match mode {
                 Modal::None => Action::Wait,
                 Modal::ConfirmReplaceOpen => {
                     let Some(plan) = &self.pending_replace_open else { return Action::Cancel; };
@@ -298,8 +303,13 @@ impl Editor {
                 Modal::Settings => Action::Wait,
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
-                    ui.heading("NotepadCP");
-                    ui.text(format!("{}  ·  {}", env!("CARGO_PKG_VERSION"), tr("原生文本编辑器", "Native text editor"))).muted();
+                    ui.row().w_fill().items_center().gap(12).children(|ui| {
+                        ui.image(&crate::APP_ICON).size(44, 44).alt(tr("NotepadCP 图标", "NotepadCP icon"));
+                        ui.column().w_fill().gap(3).children(|ui| {
+                            ui.heading("NotepadCP");
+                            ui.text(format!("{}  ·  {}", env!("CARGO_PKG_VERSION"), tr("原生文本编辑器", "Native text editor"))).muted();
+                        });
+                    });
                     ui.separator();
                     ui.text(tr("MIT 许可", "MIT License"));
                     ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
