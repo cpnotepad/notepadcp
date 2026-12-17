@@ -1,0 +1,55 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
+
+mod actions;
+mod app;
+mod chrome;
+mod dialogs;
+mod editing;
+mod files;
+mod menu;
+mod persistence;
+mod search;
+mod view;
+mod workspace;
+
+use app::Editor;
+use cpui::{Bitmap, Options};
+
+fn main() -> Result<(), cpui::Error> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut options = Options::new("NotepadCP")
+        .app_id("org.notepadcp.editor")
+        .size(1140, 760)
+        .min_size(640, 390)
+        .centered()
+        .icon(Bitmap::from_png(include_bytes!("../assets/app.png")).expect("bundled icon"));
+    let mut clean = false;
+    let mut line = None;
+    let mut paths = vec![];
+    let mut flags = true;
+    for arg in args.by_ref() {
+        match arg.to_str().unwrap_or_default() {
+            "--" if flags => flags = false,
+            "--no-session" | "-nosession" if flags => clean = true,
+            "--version" | "-V" if flags => {
+                println!("NotepadCP {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            s if flags && s.starts_with("-n") && s[2..].parse::<usize>().is_ok() => {
+                line = s[2..].parse::<usize>().ok()
+            }
+            _ => paths.push(std::path::PathBuf::from(arg)),
+        }
+    }
+    let mut editor = Editor::open(persistence::config_dir(), clean, paths);
+    if let Some(n) = line {
+        editor.doc_mut().jump(n.saturating_sub(1), 0, false);
+        editor.tab_mut().view.reveal = true;
+    }
+    options = options.theme(editor.skin().ui);
+    cpui::run(options, editor)
+}
+
+#[cfg(test)]
+mod tests;

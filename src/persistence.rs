@@ -1,0 +1,214 @@
+//! Per-user preferences. Recovery snapshots are separate from the session's saved-file list.
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use crate::editing::Edit;
+
+pub fn config_dir() -> PathBuf {
+    if let Some(v) = std::env::var_os("NOTEPADCP_CONFIG_DIR").filter(|p| Path::new(p).is_absolute())
+    {
+        return PathBuf::from(v);
+    }
+    #[cfg(target_os = "windows")]
+    let path = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let path =
+        std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let path = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+    path.filter(|p| p.is_absolute())
+        .map(|p| p.join("NotepadCP"))
+        .unwrap_or_default()
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct OpenFile {
+    pub path: PathBuf,
+    pub cursor: usize,
+    pub line: usize,
+    pub marks: Vec<usize>,
+    pub language: Option<String>,
+    pub encoding: String,
+    pub pinned: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Preferences {
+    pub theme: String,
+    pub english: bool,
+    pub font_size: f32,
+    pub tab: usize,
+    pub spaces: bool,
+    pub autoindent: bool,
+    pub wrap: bool,
+    pub whitespace: bool,
+    pub indent_guides: bool,
+    pub numbers: bool,
+    pub toolbar: bool,
+    pub status: bool,
+    pub disabled: Vec<String>,
+    pub recent: Vec<PathBuf>,
+    pub session: Vec<OpenFile>,
+    pub active: Option<PathBuf>,
+    pub remember: bool,
+    pub recover: bool,
+    pub mark_current: bool,
+    pub highlight_word: bool,
+    pub new_crlf: bool,
+    pub macros: Vec<(String, Vec<Edit>)>,
+    pub file_filter: String,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: "classic".into(),
+            english: false,
+            font_size: 15.,
+            tab: 4,
+            spaces: false,
+            autoindent: true,
+            wrap: false,
+            whitespace: false,
+            indent_guides: true,
+            numbers: true,
+            toolbar: true,
+            status: true,
+            disabled: vec![],
+            recent: vec![],
+            session: vec![],
+            active: None,
+            remember: true,
+            recover: true,
+            mark_current: true,
+            highlight_word: true,
+            new_crlf: cfg!(windows),
+            macros: vec![],
+            file_filter: "*.*".into(),
+        }
+    }
+}
+impl Preferences {
+    pub fn read(dir: &Path) -> Self {
+        if !dir.is_absolute() {
+            return Self::default();
+        }
+        let path = dir.join("preferences.json");
+        let mut prefs: Self = bounded_read(&path, 4 * 1024 * 1024)
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        prefs.tab = prefs.tab.clamp(1, 16);
+        prefs.font_size = prefs.font_size.clamp(8., 48.);
+        prefs.recent.truncate(20);
+        prefs.session.truncate(100);
+        prefs.macros.truncate(100);
+        prefs
+    }
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        if !dir.is_absolute() {
+            return Err(io::Error::other("Cannot locate configuration directory"));
+        }
+        write(
+            &dir.join("preferences.json"),
+            &serde_json::to_vec_pretty(self)?,
+        )
+    }
+    pub fn touch(&mut self, path: &Path) {
+        self.recent.retain(|v| v != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(20);
+    }
+}
+pub fn bounded_read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= limit)
+        .then(|| fs::read(path).ok())
+        .flatten()
+}
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent directory"))?;
+    if !parent.is_absolute() {
+        return Err(io::Error::other("Not an absolute configuration path"));
+    }
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+#[derive(Serialize, Deserialize)]
+pub struct Backup {
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub marks: Vec<usize>,
+    pub name: String,
+    pub text: String,
+    pub cursor: usize,
+    pub encoding: String,
+    pub eol: String,
+}
+/// Keep the lock separate from the atomically replaced JSON inode.
+/// A second editor must not claim, overwrite or delete a live editor's draft.
+pub fn lease(snapshot: &Path) -> io::Result<fs::File> {
+    let lock = snapshot.with_extension("lock");
+    if let Ok(meta) = fs::symlink_metadata(&lock)
+        && !meta.is_file()
+    {
+        return Err(io::Error::other("Invalid recovery lock"));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)?;
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(file)
+}
+
+pub fn recovered(dir: &Path) -> Vec<(PathBuf, Backup, fs::File)> {
+    if !dir.is_absolute() {
+        return vec![];
+    }
+    let paths = dir.join("recovery");
+    let mut restored = vec![];
+    for entry in fs::read_dir(paths)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(512)
+    {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("recovery-") || !name.ends_with(".json") {
+            continue;
+        }
+        if restored.len() >= 100 {
+            break;
+        }
+        let Ok(guard) = lease(&path) else {
+            continue;
+        };
+        let Some(data) = bounded_read(&path, 64 * 1024 * 1024) else {
+            continue;
+        };
+        if let Ok(snapshot) = serde_json::from_slice(&data) {
+            restored.push((path, snapshot, guard));
+        }
+    }
+    restored
+}

@@ -61,17 +61,15 @@ impl Workspace {
                 break;
             }
             let expanded = directory && depth < MAX_DEPTH && self.expanded.contains(&path);
-            if expanded {
-                if let Ok((children, _)) = read_children(&path, false) {
-                    let remaining = MAX_EXPLORER_ROWS - rows.len() - 1;
-                    pending.extend(
-                        children
-                            .into_iter()
-                            .take(remaining)
-                            .rev()
-                            .map(|(p, d)| (p, d, depth + 1)),
-                    );
-                }
+            if expanded && let Ok((children, _)) = read_children(&path, false) {
+                let remaining = MAX_EXPLORER_ROWS - rows.len() - 1;
+                pending.extend(
+                    children
+                        .into_iter()
+                        .take(remaining)
+                        .rev()
+                        .map(|(p, d)| (p, d, depth + 1)),
+                );
             }
             rows.push(Entry {
                 path,

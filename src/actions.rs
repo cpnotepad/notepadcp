@@ -1,0 +1,303 @@
+use crate::{
+    app::{Editor, Modal, SearchMode, Side},
+    editing::{self, Edit},
+    files::{Flow, Picker},
+    menu::Cmd,
+};
+use Cmd::*;
+use cpui::Ui;
+
+impl Editor {
+    pub fn command(&mut self, ui: &mut Ui<'_>, cmd: Cmd) {
+        if self.closing || self.modal != Modal::None || self.picker.is_some() || !self.enabled(cmd)
+        {
+            return;
+        }
+        self.focus_editor = true;
+        match cmd {
+            New => self.new_tab(),
+            Open => self.pick(Picker::Open),
+            Folder => self.pick(Picker::Folder),
+            Reload => {
+                if self.doc().is_dirty() {
+                    self.prompt(Modal::ConfirmRevert)
+                } else {
+                    self.revert(None)
+                }
+            }
+            Save => self.save(ui),
+            SaveAs => self.pick(Picker::SaveAs),
+            SaveAll => self.begin_flow(ui, Flow::SaveAll),
+            Close => self.begin_flow(ui, Flow::Close),
+            CloseAll => self.begin_flow(ui, Flow::CloseAll),
+            CloseOthers => self.begin_flow(ui, Flow::CloseOthers),
+            Reopen => {
+                if let Some(path) = self.reopen_path().cloned() {
+                    self.closed.retain(|p| p != &path);
+                    self.open_path(&path);
+                }
+            }
+            Print => {
+                self.print_selection = !self.doc().selection().is_empty();
+                self.prompt(Modal::Print);
+            }
+            Exit => self.exit(ui),
+            Undo | Redo => {
+                if cmd == Undo {
+                    self.doc_mut().undo();
+                } else {
+                    self.doc_mut().redo();
+                }
+                self.tab_mut().reveal();
+            }
+            Copy | Cut => {
+                let doc = self.doc();
+                if doc.selection().is_empty() {
+                    let row = doc.line_index(doc.cursor());
+                    let mut text = doc.line(row).to_string();
+                    text += doc.eol().as_str();
+                    ui.copy_text(&text);
+                    if cmd == Cut {
+                        self.apply_edit(Edit::DeleteLine);
+                    }
+                } else {
+                    ui.copy_text(doc.selected_text());
+                    if cmd == Cut {
+                        self.apply_edit(Edit::Delete);
+                    }
+                }
+            }
+            CopyPath => ui.copy_text(self.tab().caption()),
+            CopyName => ui.copy_text(&self.tab().name),
+            CopyFolder => {
+                if let Some(path) = self.doc().path().and_then(|p| p.parent()) {
+                    ui.copy_text(path.display());
+                }
+            }
+            Paste => {
+                if let Some(text) = ui.clipboard_text() {
+                    self.insert_paste(&text);
+                } else {
+                    self.notify(self.tr("剪贴板中没有可粘贴的文本", "No text on clipboard"));
+                }
+            }
+            Delete => self.apply_edit(Edit::Delete),
+            SelectAll => self.apply_edit(Edit::SelectAll),
+            SelectLine => self.apply_edit(Edit::SelectLine),
+            Indent => self.apply_edit(Edit::Tab),
+            Unindent => self.apply_edit(Edit::Unindent),
+            Duplicate => self.apply_edit(Edit::Duplicate),
+            DeleteLine => self.apply_edit(Edit::DeleteLine),
+            MoveUp => self.apply_edit(Edit::MoveUp),
+            MoveDown => self.apply_edit(Edit::MoveDown),
+            JoinLines => self.apply_edit(Edit::JoinLines),
+            SortAsc => self.apply_edit(Edit::SortAsc),
+            SortDesc => self.apply_edit(Edit::SortDesc),
+            ReverseLines => self.apply_edit(Edit::ReverseLines),
+            RemoveDuplicates => self.apply_edit(Edit::RemoveDuplicates),
+            RemoveEmpty => self.apply_edit(Edit::RemoveEmpty),
+            Upper => self.apply_edit(Edit::Upper),
+            Lower => self.apply_edit(Edit::Lower),
+            TitleCase => self.apply_edit(Edit::TitleCase),
+            SwapCase => self.apply_edit(Edit::SwapCase),
+            ToggleComment => self.apply_edit(Edit::ToggleComment),
+            BlockComment => self.apply_edit(Edit::BlockComment),
+            TrimEnd => self.apply_edit(Edit::TrimEnd),
+            TrimStart => self.apply_edit(Edit::TrimStart),
+            TrimBoth => self.apply_edit(Edit::TrimBoth),
+            TabsToSpaces => self.apply_edit(Edit::TabsToSpaces),
+            SpacesToTabs => self.apply_edit(Edit::SpacesToTabs),
+            InsertStamp => self.apply_edit(Edit::InsertStamp),
+            ReadOnly => self.tab_mut().read_only = !self.tab().read_only,
+            Find => self.start_search(SearchMode::Find),
+            Replace => self.start_search(SearchMode::Replace),
+            FindFiles => self.start_search(SearchMode::Files),
+            FindNext | FindPrev => self.find_next(cmd == FindPrev),
+            FindSelection | FindSelectionPrev => self.find_selection(cmd == FindSelectionPrev),
+            Goto => {
+                self.goto = (self.doc().line_index(self.doc().cursor()) + 1).to_string();
+                self.prompt(Modal::GoTo);
+            }
+            MatchBrace => self.apply_edit(Edit::MatchBrace),
+            Mark => self.start_search(SearchMode::Mark),
+            Bookmark => {
+                let line = self.doc().line_index(self.doc().cursor());
+                self.doc_mut().toggle_bookmark(line);
+                self.changed_settings = true;
+            }
+            NextBookmark | PrevBookmark => {
+                if let Some(line) = self.doc().next_bookmark(cmd == PrevBookmark) {
+                    self.doc_mut().jump(line, 0, false);
+                    self.tab_mut().reveal();
+                }
+            }
+            ClearBookmarks => self.doc_mut().clear_bookmarks(),
+            CopyBookmarked => ui.copy_text(editing::bookmarked_text(self.doc())),
+            DeleteBookmarked => self.apply_edit(Edit::DeleteBookmarked),
+            KeepBookmarked => self.apply_edit(Edit::KeepBookmarked),
+            InvertBookmarks => self.apply_edit(Edit::InvertBookmarks),
+            Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ui.set_fullscreen(self.fullscreen);
+            }
+            AlwaysTop => {
+                self.always_top = !self.always_top;
+                ui.set_always_on_top(self.always_top);
+            }
+            Wrap | Whitespace | Guides | Numbers | ZoomIn | ZoomOut | ZoomReset | ThemeClassic
+            | ThemeModern | Toolbar | StatusBar => {
+                let p = &mut self.prefs;
+                match cmd {
+                    Wrap => p.wrap = !p.wrap,
+                    Whitespace => p.whitespace = !p.whitespace,
+                    Guides => p.indent_guides = !p.indent_guides,
+                    Numbers => p.numbers = !p.numbers,
+                    ZoomIn => p.font_size = (p.font_size + 1.).min(48.),
+                    ZoomOut => p.font_size = (p.font_size - 1.).max(8.),
+                    ZoomReset => p.font_size = 15.,
+                    ThemeClassic => p.theme = "classic".into(),
+                    ThemeModern => p.theme = "modern".into(),
+                    Toolbar => p.toolbar = !p.toolbar,
+                    StatusBar => p.status = !p.status,
+                    _ => unreachable!(),
+                }
+                self.apply_settings();
+            }
+            Workspace | Documents | Symbols => {
+                let target = match cmd {
+                    Workspace => Side::Folder,
+                    Documents => Side::Documents,
+                    _ => Side::Symbols,
+                };
+                self.side = if self.side == target {
+                    Side::None
+                } else {
+                    target
+                };
+            }
+            Split => {
+                if self.secondary.is_some() {
+                    self.secondary = None;
+                    self.right = false;
+                } else {
+                    if self.tabs.len() == 1 {
+                        self.new_tab();
+                    }
+                    self.secondary = Some(if self.current == 0 {
+                        1
+                    } else {
+                        self.current - 1
+                    });
+                    self.right = true;
+                }
+            }
+            SwitchView => {
+                if let Some(i) = self.secondary {
+                    self.activate(i);
+                }
+            }
+            FoldAll | Fold | UnfoldAll => {
+                let tab = self.tab_mut();
+                let regions = editing::folded_regions(&tab.doc);
+                if cmd == UnfoldAll {
+                    tab.folded.clear();
+                } else if cmd == FoldAll {
+                    tab.folded = regions.keys().copied().collect();
+                } else {
+                    let current = tab.doc.line_index(tab.doc.cursor());
+                    if let Some((&line, _)) = regions
+                        .range(..=current)
+                        .rev()
+                        .find(|&(_, end)| *end >= current)
+                        && !tab.folded.remove(&line)
+                    {
+                        tab.folded.insert(line);
+                    }
+                }
+                let current = tab.doc.line_index(tab.doc.cursor());
+                if let Some(&line) = tab
+                    .folded
+                    .iter()
+                    .find(|&&l| l < current && regions.get(&l).is_some_and(|end| *end >= current))
+                {
+                    tab.doc.jump(line, 0, false);
+                }
+                tab.view.invalidate();
+                tab.reveal();
+            }
+            Summary => self.prompt(Modal::Summary),
+            Settings => self.prompt(Modal::Settings),
+            Shortcuts => self.prompt(Modal::Shortcuts),
+            Record => {
+                self.recorded.clear();
+                self.recording = true;
+            }
+            Stop => self.recording = false,
+            Play => self.run_macro(self.recorded.clone(), 1),
+            PlayMany => self.prompt(Modal::RepeatMacro),
+            SaveMacro => {
+                self.macro_name.clear();
+                self.prompt(Modal::SaveMacro);
+            }
+            Run => self.prompt(Modal::Run),
+            Plugins => self.prompt(Modal::Plugins),
+            Install => self.pick(Picker::Plugin),
+            Next => self.activate((self.current + 1) % self.tabs.len()),
+            Previous => self.activate((self.current + self.tabs.len() - 1) % self.tabs.len()),
+            Pin => {
+                let old = self.current;
+                self.tab_mut().pinned = !self.tab().pinned;
+                let pinned = self.tabs.iter().filter(|t| t.pinned).count();
+                self.move_tab(old, pinned.saturating_sub(usize::from(self.tab().pinned)));
+            }
+            About => self.prompt(Modal::About),
+        }
+        ui.request_repaint();
+    }
+    pub fn insert_paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let clean = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\n', self.doc().eol().as_str());
+        let overwrite = self.doc().overwrite();
+        self.doc_mut().set_overwrite(false);
+        self.apply_edit(Edit::Insert(clean));
+        self.doc_mut().set_overwrite(overwrite);
+    }
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let current = self.tab().id;
+        let other = self.secondary.map(|i| self.tabs[i].id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.current = self.tabs.iter().position(|t| t.id == current).unwrap();
+        self.secondary = other.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        self.changed_settings = true;
+    }
+    pub fn plugin_command(&mut self, id: &str) {
+        if self.tab().read_only {
+            return;
+        }
+        let range = self.doc().selection();
+        match self.plugins.run_command(id, self.doc().selected_text()) {
+            Err(e) => self.notify(e.to_string()),
+            Ok(text) => {
+                let end = range.start + text.len();
+                if let Err(e) = self.doc_mut().replace_range(range.clone(), &text) {
+                    self.notify(e.to_string());
+                    return;
+                }
+                let _ = self
+                    .doc_mut()
+                    .set_selection(if range.is_empty() { end } else { range.start }, end);
+                self.tab_mut().reveal();
+            }
+        }
+        self.editor_focus();
+    }
+}

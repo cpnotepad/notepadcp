@@ -1,4 +1,7 @@
 //! Data-only plugin API. Manifests never execute code or resolve resource paths.
+mod commands;
+pub use commands::CommandInfo;
+use commands::TextCommand;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +19,8 @@ const MAX_RANGES: usize = 100_000;
 const CORE: &str = include_str!("../../../plugins/notepadcp-core-themes.json");
 const THEMES: &str = include_str!("../../../plugins/notepadcp-themes.json");
 const SYNTAX: &str = include_str!("../../../plugins/notepadcp-syntax.json");
+const TEXT_TOOLS: &str = include_str!("../../../plugins/notepadcp-text-tools.json");
+const OFFICIAL: [&str; 4] = [CORE, THEMES, SYNTAX, TEXT_TOOLS];
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +106,8 @@ struct Manifest {
     themes: Vec<Theme>,
     #[serde(default)]
     languages: Vec<Language>,
+    #[serde(default)]
+    commands: Vec<TextCommand>,
 }
 
 fn id(s: &str) -> bool {
@@ -131,6 +138,7 @@ impl Manifest {
         let required: BTreeSet<String> = [
             (!m.themes.is_empty()).then_some("themes"),
             (!m.languages.is_empty()).then_some("syntax"),
+            (!m.commands.is_empty()).then_some("commands"),
         ]
         .into_iter()
         .flatten()
@@ -138,10 +146,10 @@ impl Manifest {
         .collect();
         if required.is_empty() || required != m.permissions {
             return Err(error(
-                "permissions must exactly match contributions: themes, syntax",
+                "permissions must exactly match contributions: themes, syntax, commands",
             ));
         }
-        if m.themes.len() > 32 || m.languages.len() > 64 {
+        if m.themes.len() > 32 || m.languages.len() > 64 || m.commands.len() > 32 {
             return Err(error("too many contributions"));
         }
         let mut themes = BTreeSet::new();
@@ -202,6 +210,13 @@ impl Manifest {
                 .sort_by_key(|s| std::cmp::Reverse(s[0].len()));
             l.quotes.sort_by_key(|s| std::cmp::Reverse(s.len()));
         }
+        let mut command_ids = BTreeSet::new();
+        for command in &m.commands {
+            if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
+                return Err(error("invalid or duplicate command ID or display name"));
+            }
+            command.validate()?;
+        }
         Ok(m)
     }
 }
@@ -236,7 +251,7 @@ impl Default for PluginManager {
 impl PluginManager {
     pub fn new() -> Self {
         let mut plugins = BTreeMap::new();
-        for text in [CORE, THEMES, SYNTAX] {
+        for text in OFFICIAL {
             let manifest =
                 Manifest::parse(text.as_bytes()).expect("official manifest must validate");
             plugins.insert(
@@ -265,6 +280,29 @@ impl PluginManager {
             .values()
             .filter(|p| p.enabled)
             .flat_map(|e| e.manifest.themes.iter())
+    }
+    /// Enumerates enabled, explicitly declared pure text transformations.
+    pub fn commands(&self) -> impl Iterator<Item = CommandInfo<'_>> {
+        self.enabled_commands().map(|c| CommandInfo {
+            id: &c.id,
+            name: &c.name,
+        })
+    }
+
+    fn enabled_commands(&self) -> impl Iterator<Item = &TextCommand> {
+        self.plugins
+            .values()
+            .filter(|p| p.enabled)
+            .flat_map(|p| &p.manifest.commands)
+    }
+
+    /// Applies a command to the caller-supplied selection only and returns one replacement.
+    /// No installation, file/network access, or subprocess is performed.
+    pub fn run_command(&self, id: &str, selection: &str) -> Result<String, PluginError> {
+        self.enabled_commands()
+            .find(|command| command.id == id)
+            .ok_or_else(|| error("unknown or disabled plugin command"))?
+            .run(selection)
     }
     pub fn theme(&self, id: &str) -> Option<&Theme> {
         self.themes().find(|t| t.id == id)
@@ -341,6 +379,14 @@ impl PluginManager {
         }) {
             return Err(error("language id already registered"));
         }
+        if self.plugins.values().any(|e| {
+            e.manifest
+                .commands
+                .iter()
+                .any(|c| m.commands.iter().any(|other| other.id == c.id))
+        }) {
+            return Err(error("command id already registered"));
+        }
         Ok(())
     }
     /// Load *.json in deterministic path order. Missing directory is not an error.
@@ -364,10 +410,7 @@ impl PluginManager {
         for path in paths {
             let result = (|| {
                 let bytes = read_manifest(&path)?;
-                if [CORE, THEMES, SYNTAX]
-                    .iter()
-                    .any(|&s| s.as_bytes() == bytes)
-                {
+                if OFFICIAL.iter().any(|&s| s.as_bytes() == bytes) {
                     return Ok(());
                 }
                 let manifest = Manifest::parse(&bytes)?;

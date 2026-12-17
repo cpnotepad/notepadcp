@@ -1,0 +1,286 @@
+use super::{error, PluginError};
+use serde::Deserialize;
+use std::{collections::BTreeSet, fmt::Write};
+
+pub const MAX_COMMAND_INPUT: usize = 256 * 1024;
+pub const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
+const MAX_AFFIX: usize = 16 * 1024;
+const MAX_LINES: usize = 32_768;
+const MAX_JSON_DEPTH: usize = 128;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandInfo<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TextCommand {
+    pub id: String,
+    pub name: String,
+    action: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Wrap {
+        before: String,
+        after: String,
+    },
+    InsertSnippet {
+        text: String,
+    },
+    Uppercase,
+    Lowercase,
+    TitleCase,
+    NumberLines {
+        #[serde(default = "one")]
+        start: u32,
+    },
+    SortLines {
+        #[serde(default)]
+        descending: bool,
+    },
+    DedupeLines,
+    JsonPretty,
+    JsonCompact,
+}
+const fn one() -> u32 {
+    1
+}
+
+impl TextCommand {
+    pub(super) fn validate(&self) -> Result<(), PluginError> {
+        match &self.action {
+            Action::Wrap { before, after } if before.len() + after.len() > MAX_AFFIX => {
+                Err(error("command prefix and suffix exceed 16 KiB together"))
+            }
+            Action::InsertSnippet { text } if text.len() > MAX_AFFIX => {
+                Err(error("command snippet exceeds 16 KiB"))
+            }
+            Action::NumberLines { start } if *start > 999_999 => {
+                Err(error("first line number must be between 0 and 999999"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn run(&self, input: &str) -> Result<String, PluginError> {
+        if input.len() > MAX_COMMAND_INPUT {
+            return Err(error("command selection exceeds 256 KiB"));
+        }
+        let result = match &self.action {
+            Action::Wrap { before, after } => format!("{before}{input}{after}"),
+            Action::InsertSnippet { text } => text.clone(),
+            Action::Uppercase => input.to_uppercase(),
+            Action::Lowercase => input.to_lowercase(),
+            Action::TitleCase => title_case(input),
+            Action::NumberLines { start } => line_action(input, LineAction::Number(*start))?,
+            Action::SortLines { descending } => line_action(input, LineAction::Sort(*descending))?,
+            Action::DedupeLines => line_action(input, LineAction::Dedupe)?,
+            Action::JsonPretty => json(input, true)?,
+            Action::JsonCompact => json(input, false)?,
+        };
+        if result.len() > MAX_COMMAND_OUTPUT {
+            return Err(error("command result exceeds 1 MiB"));
+        }
+        Ok(result)
+    }
+}
+
+fn title_case(s: &str) -> String {
+    let mut initial = true;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if initial {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            initial = false;
+        } else {
+            out.push(c);
+            // A combining mark should not start a new word after a composed base.
+            if c.is_whitespace() || (c.is_ascii_punctuation() && !matches!(c, '\'' | '_')) {
+                initial = true;
+            }
+        }
+    }
+    out
+}
+
+enum LineAction {
+    Number(u32),
+    Sort(bool),
+    Dedupe,
+}
+fn line_action(s: &str, action: LineAction) -> Result<String, PluginError> {
+    let mut rows = Vec::new();
+    let mut endings = Vec::new();
+    let mut pending = s;
+    while !pending.is_empty() {
+        if rows.len() >= MAX_LINES {
+            return Err(error("command selection exceeds 32768 lines"));
+        }
+        if let Some(i) = pending.find(['\r', '\n']) {
+            let width = if pending[i..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
+            rows.push(&pending[..i]);
+            endings.push(&pending[i..i + width]);
+            pending = &pending[i + width..];
+        } else {
+            rows.push(pending);
+            endings.push("");
+            break;
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    match action {
+        LineAction::Number(start) => {
+            for (i, (row, end)) in rows.into_iter().zip(endings).enumerate() {
+                write!(&mut out, "{}. {row}{end}", start as usize + i)
+                    .expect("writing to String cannot fail");
+                check_growth(&out)?;
+            }
+        }
+        LineAction::Sort(desc) => {
+            if desc {
+                rows.sort_by(|a, b| b.cmp(a));
+            } else {
+                rows.sort();
+            }
+            for (row, end) in rows.into_iter().zip(endings) {
+                append_line(&mut out, row, end);
+            }
+        }
+        LineAction::Dedupe => {
+            let mut seen = BTreeSet::new();
+            let last_ending = endings.last().copied().unwrap_or("");
+            let mut unique = rows
+                .into_iter()
+                .zip(endings)
+                .filter(|(r, _)| seen.insert(*r))
+                .peekable();
+            while let Some((r, end)) = unique.next() {
+                append_line(
+                    &mut out,
+                    r,
+                    if unique.peek().is_none() {
+                        last_ending
+                    } else {
+                        end
+                    },
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+fn append_line(out: &mut String, row: &str, end: &str) {
+    if row.is_empty() && out.ends_with('\r') && end == "\n" {
+        out.push('\r');
+    }
+    out.push_str(row);
+    out.push_str(end);
+}
+fn check_growth(s: &str) -> Result<(), PluginError> {
+    if s.len() > MAX_COMMAND_OUTPUT {
+        Err(error("command result exceeds 1 MiB"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Validate with serde, then reflow only whitespace outside quoted strings. This preserves
+/// numeric spellings, escaped codepoints, object key order, and duplicate keys.
+fn json(s: &str, pretty: bool) -> Result<String, PluginError> {
+    let _: serde::de::IgnoredAny =
+        serde_json::from_str(s).map_err(|e| error(format!("invalid JSON: {e}")))?;
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    let mut previous = None;
+    let mut quoted = false;
+    let mut escaped = false;
+    let newline = |out: &mut String, depth: usize| -> Result<(), PluginError> {
+        if out.len() + 1 + depth * 2 > MAX_COMMAND_OUTPUT {
+            return Err(error("formatted JSON exceeds 1 MiB"));
+        }
+        out.push('\n');
+        out.extend(std::iter::repeat_n(' ', depth * 2));
+        Ok(())
+    };
+    for c in s.chars() {
+        if quoted {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+                previous = Some('"');
+            }
+        } else if !matches!(c, ' ' | '\t' | '\n' | '\r') {
+            if matches!(c, '}' | ']') {
+                depth = depth.saturating_sub(1);
+            }
+            if pretty {
+                match (previous, c) {
+                    (Some('{'), '}') | (Some('['), ']') => {}
+                    (Some('{' | '[' | ','), _) | (_, '}' | ']') => newline(&mut out, depth)?,
+                    (Some(':'), _) => out.push(' '),
+                    _ => {}
+                }
+            }
+            out.push(c);
+            if matches!(c, '{' | '[') {
+                depth += 1;
+                if depth > MAX_JSON_DEPTH {
+                    return Err(error("JSON nesting exceeds 128 levels"));
+                }
+            }
+            if c == '"' {
+                quoted = true;
+            }
+            previous = Some(c);
+        }
+        check_growth(&out)?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mixed_eol_and_unicode_commands() {
+        assert_eq!(
+            line_action("乙\r\na\n\r", LineAction::Sort(false)).unwrap(),
+            "\r\na\n乙\r"
+        );
+        assert_eq!(
+            line_action("a\r\na\nb\ra\n", LineAction::Dedupe).unwrap(),
+            "a\r\nb\n"
+        );
+        assert_eq!(
+            line_action("a\r\nb\nc\r", LineAction::Number(8)).unwrap(),
+            "8. a\r\n9. b\n10. c\r"
+        );
+        assert_eq!(title_case("élAN ZEBRA"), "Élan Zebra");
+    }
+
+    #[test]
+    fn json_format_preserves_duplicate_keys_and_number_spellings() {
+        let text = r#" { "z" : 1e-001, "z": [ null, -0, "x  y", " \u0041 " ] } "#;
+        let compact = r#"{"z":1e-001,"z":[null,-0,"x  y"," \u0041 "]}"#;
+        assert_eq!(json(text, false).unwrap(), compact);
+        assert_eq!(json(&json(text, true).unwrap(), false).unwrap(), compact);
+        assert!(json(r#"{"a":,}"#, true).is_err());
+    }
+}

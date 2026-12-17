@@ -1,0 +1,1082 @@
+//! The editing surface uses CPUI's native custom area and IME, not a browser or a hidden text box.
+//! Every text range is a UTF-8 range. The projection below is shared by painting and hit testing.
+use crate::{
+    app::{Editor, Modal},
+    editing::{self, Edit},
+    menu::Cmd,
+    persistence::Preferences,
+};
+use cpui::{Color, CursorIcon, Font, Frame, Key, Rect, Response, Sizing, Ui};
+use notepadcp_core::Document;
+use notepadcp_plugins::TokenKind;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const BAR: f32 = 13.;
+const PAD: f32 = 5.;
+const FOLD: f32 = 16.;
+const MARK: f32 = 16.;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Row {
+    line: usize,
+    start: usize,
+    end: usize,
+}
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    Select(usize),
+    Lines(usize),
+    Vertical(f32),
+    Horizontal(f32),
+}
+pub struct View {
+    pub focused: bool,
+    pub reveal: bool,
+    pub last_input: Instant,
+    pub rect: Rect,
+    pub x: f32,
+    pub y: f32,
+    key: Option<(u64, usize, usize, bool)>,
+    regions: BTreeMap<usize, usize>,
+    rows: Vec<Row>,
+    virtual_rows: bool,
+    longest: usize,
+    brace: Option<(usize, usize)>,
+    brace_at: Option<(usize, u64)>,
+    cell: f32,
+    height: f32,
+    gutter: f32,
+    baseline: f32,
+    drag: Option<Drag>,
+    preedit: String,
+    preedit_cursor: usize,
+    caret_on: bool,
+}
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            reveal: true,
+            last_input: Instant::now(),
+            rect: Rect::new(0., 0., 0., 0.),
+            x: 0.,
+            y: 0.,
+            key: None,
+            rows: vec![],
+            regions: BTreeMap::new(),
+            virtual_rows: false,
+            longest: 0,
+            brace: None,
+            brace_at: None,
+            cell: 9.,
+            height: 21.,
+            gutter: 64.,
+            baseline: 16.,
+            drag: None,
+            preedit: String::new(),
+            preedit_cursor: 0,
+            caret_on: true,
+        }
+    }
+}
+fn width(s: &str, col: usize, tab: usize) -> usize {
+    if s == "\t" {
+        tab - col % tab
+    } else {
+        UnicodeWidthStr::width(s).max(1)
+    }
+}
+pub fn columns(text: &str, tab: usize) -> usize {
+    if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
+        return text.len();
+    }
+    text.graphemes(true)
+        .fold(0, |col, s| col + width(s, col, tab))
+}
+fn hit(text: &str, column: f32, tab: usize) -> usize {
+    if column <= 0. {
+        return 0;
+    }
+    if text.is_ascii() && !text.contains('\t') {
+        return (column.round() as usize).min(text.len());
+    }
+    let mut col = 0;
+    for (offset, s) in text.grapheme_indices(true) {
+        let w = width(s, col, tab);
+        if column < col as f32 + w as f32 / 2. {
+            return offset;
+        }
+        col += w;
+    }
+    text.len()
+}
+fn project(
+    text: &str,
+    tab: usize,
+    line: usize,
+    base: usize,
+    limit: usize,
+    rows: &mut Vec<Row>,
+) -> usize {
+    let mut start = base;
+    let mut col = 0;
+    let mut longest = 0;
+    if limit == 0 || text.len() <= limit / 4 && !text.contains('\t') {
+        rows.push(Row {
+            line,
+            start,
+            end: base + text.len(),
+        });
+        return columns(text, tab);
+    }
+    for (i, unit) in text.grapheme_indices(true) {
+        let w = width(unit, col, tab);
+        if col > 0 && col + w > limit {
+            rows.push(Row {
+                line,
+                start,
+                end: base + i,
+            });
+            start = base + i;
+            longest = longest.max(col);
+            col = 0;
+        }
+        col += width(unit, col, tab);
+    }
+    rows.push(Row {
+        line,
+        start,
+        end: base + text.len(),
+    });
+    longest.max(col)
+}
+impl View {
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.reveal = true;
+    }
+    fn count(&self, doc: &Document) -> usize {
+        if self.virtual_rows {
+            doc.line_count()
+        } else {
+            self.rows.len()
+        }
+    }
+    fn row(&self, doc: &Document, index: usize) -> Row {
+        if self.virtual_rows {
+            Row {
+                line: index,
+                start: doc.line_start(index),
+                end: doc.line_end(index),
+            }
+        } else {
+            self.rows.get(index).copied().unwrap_or_default()
+        }
+    }
+    fn row_at(&self, doc: &Document, p: usize) -> usize {
+        if self.virtual_rows {
+            doc.line_index(p)
+        } else {
+            self.rows
+                .partition_point(|r| r.start <= p)
+                .saturating_sub(1)
+        }
+    }
+    fn visible(&self) -> usize {
+        ((self.rect.h - BAR).max(self.height) / self.height)
+            .floor()
+            .max(1.) as usize
+    }
+    fn max_y(&self, doc: &Document) -> f32 {
+        (self.count(doc) as f32 * self.height - (self.rect.h - BAR)).max(0.)
+    }
+    fn max_x(&self) -> f32 {
+        ((self.longest as f32 + 2.) * self.cell - (self.rect.w - self.gutter - BAR - 2. * PAD))
+            .max(0.)
+    }
+    fn measure(
+        &mut self,
+        doc: &Document,
+        prefs: &Preferences,
+        folded: &mut BTreeSet<usize>,
+        rect: Rect,
+        ui: &Ui<'_>,
+    ) {
+        let metrics = ui
+            .font_system()
+            .metrics(Font::mono(prefs.font_size))
+            .on_pixel_grid(ui.scale_factor());
+        self.cell = metrics.cell.max(2.);
+        self.height = (metrics.ascent + metrics.descent + 3.)
+            .ceil()
+            .max(prefs.font_size + 4.);
+        self.baseline = ((self.height + metrics.ascent - metrics.descent) / 2.).round();
+        self.gutter = if prefs.numbers {
+            (doc.line_count().to_string().len().max(3) as f32 * self.cell + 9.).ceil()
+        } else {
+            0.
+        } + MARK
+            + FOLD;
+        self.rect = rect;
+        let cols = if prefs.wrap {
+            ((rect.w - self.gutter - PAD * 2. - BAR) / self.cell)
+                .floor()
+                .max(1.) as usize
+        } else {
+            0
+        };
+        let key = (doc.revision(), cols, doc.tab_width(), prefs.wrap);
+        let current = doc.line_index(doc.cursor());
+        if self.key.map(|k| k.0) != Some(doc.revision()) {
+            self.regions = if doc.text().len() <= 2 * 1024 * 1024 {
+                editing::folded_regions(doc)
+            } else {
+                BTreeMap::new()
+            };
+            folded.retain(|l| self.regions.contains_key(l));
+        }
+        if self.reveal && !folded.is_empty() {
+            let count = folded.len();
+            folded.retain(|&line| {
+                current <= line || self.regions.get(&line).is_none_or(|end| current > *end)
+            });
+            if folded.len() != count {
+                self.key = None;
+            }
+        }
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.rows.clear();
+            self.longest = 0;
+            self.virtual_rows = cols == 0 && folded.is_empty();
+            if self.virtual_rows {
+                self.longest = (0..doc.line_count())
+                    .map(|i| {
+                        let s = doc.line(i);
+                        if doc.text().len() > 2 * 1024 * 1024 {
+                            s.len()
+                        } else {
+                            columns(s, doc.tab_width())
+                        }
+                    })
+                    .max()
+                    .unwrap_or_default();
+            } else {
+                let mut line = 0;
+                while line < doc.line_count() {
+                    self.longest = self.longest.max(project(
+                        doc.line(line),
+                        doc.tab_width(),
+                        line,
+                        doc.line_start(line),
+                        cols,
+                        &mut self.rows,
+                    ));
+                    line = if folded.contains(&line) {
+                        self.regions.get(&line).copied().unwrap_or(line) + 1
+                    } else {
+                        line + 1
+                    };
+                }
+            }
+        }
+        let pos = doc.cursor();
+        let at = (pos, doc.revision());
+        if self.brace_at != Some(at) {
+            self.brace_at = Some(at);
+            self.brace = if doc.text().len() <= 2 * 1024 * 1024
+                && [pos, pos.saturating_sub(1)].iter().any(|&p| {
+                    doc.text()
+                        .as_bytes()
+                        .get(p)
+                        .is_some_and(|c| b"{}[]()".contains(c))
+                }) {
+                editing::brace_pair(doc)
+            } else {
+                None
+            };
+        }
+        if self.reveal {
+            let (x, y) = self.caret_xy(doc);
+            let right = rect.w - BAR - PAD - self.cell;
+            if x < self.gutter + PAD {
+                self.x -= (self.gutter + PAD - x) + self.cell * 2.;
+            } else if x > right {
+                self.x += x - right + self.cell * 2.;
+            }
+            if y < 0. {
+                self.y += y;
+            } else if y + self.height > rect.h - BAR {
+                self.y += y + self.height - rect.h + BAR;
+            }
+            if rect.w > self.gutter + 20. && rect.h > self.height {
+                self.reveal = false;
+            }
+        }
+        if prefs.wrap {
+            self.x = 0.;
+        }
+        self.clamp(doc);
+    }
+    fn clamp(&mut self, doc: &Document) {
+        self.x = self.x.clamp(0., self.max_x());
+        self.y = self.y.clamp(0., self.max_y(doc));
+    }
+    fn caret_xy(&self, doc: &Document) -> (f32, f32) {
+        let n = self.row_at(doc, doc.cursor());
+        let row = self.row(doc, n);
+        let pos = doc.cursor().clamp(row.start, row.end);
+        (
+            self.gutter
+                + PAD
+                + columns(&doc.text()[row.start..pos], doc.tab_width()) as f32 * self.cell
+                - self.x,
+            n as f32 * self.height - self.y,
+        )
+    }
+    fn row_for_y(&self, doc: &Document, y: f32) -> Row {
+        let n = ((y + self.y).max(0.) / self.height).floor() as usize;
+        self.row(doc, n.min(self.count(doc).saturating_sub(1)))
+    }
+    fn at(&self, doc: &Document, row: Row, x: f32) -> usize {
+        row.start
+            + hit(
+                &doc.text()[row.start..row.end],
+                (x + self.x - self.gutter - PAD) / self.cell,
+                doc.tab_width(),
+            )
+    }
+    fn thumb(&self, doc: &Document, vert: bool) -> (f32, f32, f32) {
+        let (span, offset, max) = if vert {
+            (self.rect.h - BAR, self.y, self.max_y(doc))
+        } else {
+            (self.rect.w - BAR - self.gutter, self.x, self.max_x())
+        };
+        let span = span.max(1.);
+        let length = (span * span / (span + max)).max(24.).min(span);
+        let distance = span - length;
+        (
+            if max > 0. {
+                offset * distance / max
+            } else {
+                0.
+            },
+            length,
+            distance,
+        )
+    }
+}
+
+impl Editor {
+    fn pane_index(&self, pane: usize) -> usize {
+        if let Some(other) = self.secondary
+            && (pane == 1) != self.right
+        {
+            other
+        } else {
+            self.current
+        }
+    }
+    pub fn document_area(&mut self, ui: &mut Ui<'_>, pane: usize, w: Sizing) {
+        let index = self.pane_index(pane);
+        let name = &self.tabs[index].name;
+        let resp = ui
+            .custom_area(pane as u32, w, Sizing::FILL)
+            .opaque()
+            .ime()
+            .keys(&[Key::Tab, Key::Insert, Key::PageUp, Key::PageDown])
+            .aria_role(cpui::accesskit::Role::MultilineTextInput)
+            .aria_label(name)
+            .response();
+        let current = index == self.current;
+        let available = self.modal == Modal::None && self.picker.is_none() && !self.closing;
+        if available && current && self.focus_editor {
+            ui.focus(&resp);
+            self.focus_editor = false;
+        }
+        let rect = resp.rect();
+        {
+            let tab = &mut self.tabs[index];
+            tab.view
+                .measure(&tab.doc, &self.prefs, &mut tab.folded, rect, ui);
+            tab.view.focused = resp.focused() && available;
+        }
+        if available {
+            if (ui.input().pressed && resp.hovered()) || resp.secondary_clicked() {
+                self.activate(index);
+            }
+            if let Some(pinch) = ui.pinch_on(&resp) {
+                self.prefs.font_size = (self.prefs.font_size * pinch.factor).clamp(8., 48.);
+                self.apply_settings();
+            }
+            if resp.hovered() || self.tabs[index].view.drag.is_some() {
+                self.pointer(ui, index, &resp);
+            }
+            if index == self.current && resp.focused() {
+                self.input(ui, &resp);
+            }
+        }
+        if self.tabs.get(index).is_none() {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        tab.update(&self.plugins);
+        tab.view
+            .measure(&tab.doc, &self.prefs, &mut tab.folded, rect, ui);
+        let v = &mut tab.view;
+        v.preedit.clear();
+        if v.focused
+            && let Some(ime) = ui.ime_on(&resp)
+        {
+            v.preedit.push_str(ime.preedit());
+            v.preedit_cursor = ime
+                .preedit_cursor()
+                .map(|r| r.start)
+                .unwrap_or(v.preedit.len());
+            let (x, y) = v.caret_xy(&tab.doc);
+            let offset =
+                columns(&v.preedit[..v.preedit_cursor], tab.doc.tab_width()) as f32 * v.cell;
+            ui.set_ime_caret(&resp, Rect::new(x + offset, y, 1., v.height));
+            v.caret_on = (v.last_input.elapsed().as_millis() / 530).is_multiple_of(2)
+                || !v.preedit.is_empty();
+            ui.request_repaint_after(Duration::from_millis(
+                530 - (v.last_input.elapsed().as_millis() % 530) as u64,
+            ));
+        }
+        ui.context_menu(&resp).children(|ui| {
+            self.items(
+                ui,
+                &[Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::Delete, Cmd::SelectAll],
+            );
+            ui.menu_separator();
+            self.items(
+                ui,
+                &[
+                    Cmd::Duplicate,
+                    Cmd::DeleteLine,
+                    Cmd::ToggleComment,
+                    Cmd::Bookmark,
+                ],
+            );
+            ui.menu_separator();
+            self.items(ui, &[Cmd::Find, Cmd::Replace, Cmd::ReadOnly]);
+        });
+    }
+    fn input(&mut self, ui: &mut Ui<'_>, resp: &Response) {
+        let shift = ui.input().shift;
+        let command = ui.input().command;
+        if let Some(ime) = ui.ime_on(resp) {
+            let text = ime.text();
+            if !text.is_empty() {
+                if ime.pasted() {
+                    self.insert_paste(text);
+                } else {
+                    self.apply_edit(Edit::Insert(text.to_string()));
+                }
+            }
+            if !ime.preedit().is_empty() {
+                return;
+            }
+        }
+        if let Some(text) = ui.dropped_text() {
+            self.insert_paste(text);
+        }
+        let keys = ui.input().keys.clone();
+        for key in keys {
+            if !ui.key_pressed_on(resp, key) {
+                continue;
+            }
+            if command && matches!(key, Key::Tab | Key::Up | Key::Down) {
+                if key == Key::Tab {
+                    self.command(ui, if shift { Cmd::Previous } else { Cmd::Next });
+                } else if shift {
+                    self.command(
+                        ui,
+                        if key == Key::Up {
+                            Cmd::MoveUp
+                        } else {
+                            Cmd::MoveDown
+                        },
+                    );
+                } else {
+                    let v = &mut self.tab_mut().view;
+                    v.y += if key == Key::Up { -v.height } else { v.height };
+                }
+                continue;
+            }
+            let choose = |a, b| if shift { b } else { a };
+            let op = match key {
+                Key::Cut | Key::Copy | Key::Undo | Key::Redo => {
+                    let c = match key {
+                        Key::Cut => Cmd::Cut,
+                        Key::Copy => Cmd::Copy,
+                        Key::Undo => Cmd::Undo,
+                        _ => Cmd::Redo,
+                    };
+                    self.command(ui, c);
+                    continue;
+                }
+                Key::SelectAll => Edit::SelectAll,
+                Key::Backspace => {
+                    if command {
+                        Edit::WordBack
+                    } else {
+                        Edit::Backspace
+                    }
+                }
+                Key::Delete => {
+                    if command {
+                        Edit::WordDelete
+                    } else {
+                        Edit::Delete
+                    }
+                }
+                Key::Enter => Edit::Newline,
+                Key::Tab => choose(Edit::Tab, Edit::Unindent),
+                Key::Insert => {
+                    if !shift && !command {
+                        let overwrite = self.doc().overwrite();
+                        self.doc_mut().set_overwrite(!overwrite);
+                    }
+                    continue;
+                }
+                Key::Left => choose(Edit::GoLeft, Edit::SelectLeft),
+                Key::Right => choose(Edit::GoRight, Edit::SelectRight),
+                Key::WordLeft => choose(Edit::GoWordLeft, Edit::SelectWordLeft),
+                Key::WordRight => choose(Edit::GoWordRight, Edit::SelectWordRight),
+                Key::Up | Key::Down if self.prefs.wrap || !self.tab().folded.is_empty() => {
+                    self.vertical(key == Key::Up, 1, shift);
+                    continue;
+                }
+                Key::Up => choose(Edit::GoUp, Edit::SelectUp),
+                Key::Down => choose(Edit::GoDown, Edit::SelectDown),
+                Key::Home if command => choose(Edit::GoStart, Edit::SelectStart),
+                Key::End if command => choose(Edit::GoEndDoc, Edit::SelectEndDoc),
+                Key::Home => choose(Edit::GoHome, Edit::SelectHome),
+                Key::End => choose(Edit::GoEnd, Edit::SelectEnd),
+                Key::PageUp | Key::PageDown => {
+                    self.vertical(
+                        key == Key::PageUp,
+                        self.tab().view.visible().saturating_sub(1).max(1),
+                        shift,
+                    );
+                    continue;
+                }
+                _ => continue,
+            };
+            self.apply_edit(op);
+        }
+    }
+    fn vertical(&mut self, up: bool, count: usize, shift: bool) {
+        let tab = self.tab_mut();
+        let d = &mut tab.doc;
+        let v = &tab.view;
+        let row = v.row_at(d, d.cursor());
+        let (x, _) = v.caret_xy(d);
+        let index = if up {
+            row.saturating_sub(count)
+        } else {
+            (row + count).min(v.count(d).saturating_sub(1))
+        };
+        let target = v.at(d, v.row(d, index), x);
+        let _ = d.set_selection(if shift { d.anchor() } else { target }, target);
+        tab.reveal();
+    }
+    fn pointer(&mut self, ui: &mut Ui<'_>, index: usize, resp: &Response) {
+        let Some((px, py)) = ui.pointer() else {
+            if !ui.input().down {
+                self.tabs[index].view.drag = None;
+            }
+            return;
+        };
+        let area = resp.rect();
+        let (x, y) = (px - area.x, py - area.y);
+        let tab = &mut self.tabs[index];
+        let d = &mut tab.doc;
+        let v = &mut tab.view;
+        if resp.hovered() {
+            ui.set_cursor(if x >= area.w - BAR || y >= area.h - BAR {
+                CursorIcon::Default
+            } else if x < v.gutter {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Text
+            });
+            if !ui.input().command {
+                if ui.input().shift {
+                    v.x += ui.input().scroll;
+                } else {
+                    v.y += ui.input().scroll;
+                }
+                v.x += ui.input().scroll_x;
+            }
+        }
+        v.clamp(d);
+        let row = v.row_for_y(d, y);
+        if (ui.input().pressed && resp.hovered()) || resp.secondary_clicked() {
+            if x >= area.w - BAR || y >= area.h - BAR {
+                let vert = x >= area.w - BAR;
+                let (start, len, distance) = v.thumb(d, vert);
+                let at = if vert { y } else { x - v.gutter };
+                let grab = if (start..start + len).contains(&at) {
+                    at - start
+                } else {
+                    len / 2.
+                };
+                if distance > 0. {
+                    v.drag = Some(if vert {
+                        Drag::Vertical(grab)
+                    } else {
+                        Drag::Horizontal(grab)
+                    });
+                }
+            } else if x < v.gutter - FOLD - MARK {
+                let _ = d.set_selection(d.line_start(row.line), d.line_start(row.line + 1));
+                v.drag = Some(Drag::Lines(row.line));
+            } else if x < v.gutter - FOLD {
+                d.toggle_bookmark(row.line);
+            } else if x < v.gutter {
+                if v.regions.contains_key(&row.line) {
+                    if !tab.folded.remove(&row.line) {
+                        tab.folded.insert(row.line);
+                    }
+                    let cursor = d.line_index(d.cursor());
+                    if tab.folded.contains(&row.line)
+                        && cursor > row.line
+                        && cursor <= v.regions[&row.line]
+                    {
+                        d.jump(row.line, 0, false);
+                    }
+                    v.key = None;
+                }
+            } else {
+                let pos = v.at(d, row, x);
+                if !resp.secondary_clicked() || !d.selection().contains(&pos) {
+                    let anchor = if ui.input().shift { d.anchor() } else { pos };
+                    let _ = d.set_selection(anchor, pos);
+                    if !resp.secondary_clicked() {
+                        v.drag = Some(Drag::Select(anchor));
+                    }
+                }
+            }
+            v.last_input = Instant::now();
+            ui.grab(resp);
+        }
+        if ui.input().down
+            && let Some(drag) = v.drag
+        {
+            match drag {
+                Drag::Select(anchor) => {
+                    if y < 0. {
+                        v.y -= v.height;
+                    } else if y > area.h - BAR {
+                        v.y += v.height;
+                    }
+                    if x < v.gutter {
+                        v.x -= v.cell;
+                    } else if x > area.w - BAR {
+                        v.x += v.cell;
+                    }
+                    v.clamp(d);
+                    let _ = d.set_selection(anchor, v.at(d, v.row_for_y(d, y), x));
+                    if y < 0. || y > area.h - BAR || x < v.gutter || x > area.w - BAR {
+                        ui.request_repaint_after(Duration::from_millis(30));
+                    }
+                }
+                Drag::Lines(origin) => {
+                    let start = origin.min(row.line);
+                    let end = origin.max(row.line);
+                    let _ = d.set_selection(d.line_start(start), d.line_start(end + 1));
+                }
+                Drag::Vertical(grab) => {
+                    let (_, _, distance) = v.thumb(d, true);
+                    v.y = (y - grab) / distance.max(1.) * v.max_y(d);
+                }
+                Drag::Horizontal(grab) => {
+                    let (_, _, distance) = v.thumb(d, false);
+                    v.x = (x - v.gutter - grab) / distance.max(1.) * v.max_x();
+                }
+            }
+        }
+        if !ui.input().down || ui.input().released {
+            v.drag = None;
+        }
+        if x >= v.gutter && x < area.w - BAR && y < area.h - BAR {
+            match resp.clicks() {
+                2 => {
+                    let r = d.word_range(v.at(d, row, x));
+                    let _ = d.set_selection(r.start, r.end);
+                }
+                3.. => {
+                    let _ = d.set_selection(d.line_start(row.line), d.line_start(row.line + 1));
+                }
+                _ => {}
+            }
+        }
+        v.clamp(d);
+    }
+}
+impl Editor {
+    pub fn paint_document(&self, pane: usize, f: &mut Frame<'_>, area: Rect) {
+        let Some(tab) = self.tabs.get(self.pane_index(pane)) else {
+            return;
+        };
+        let active = tab.id == self.tab().id;
+        let sk = self.skin();
+        let v = &tab.view;
+        let d = &tab.doc;
+        let theme = self
+            .plugins
+            .theme(&self.prefs.theme)
+            .or_else(|| self.plugins.theme("classic"))
+            .unwrap();
+        let font = Font::mono(self.prefs.font_size);
+        let line_font = Font::mono((self.prefs.font_size - 1.).max(8.));
+        let left = area.x + v.gutter;
+        let text_start = left + PAD - v.x;
+        let body = Rect::new(
+            left,
+            area.y,
+            (area.w - v.gutter - BAR).max(0.),
+            (area.h - BAR).max(0.),
+        );
+        let gutter = Rect::new(area.x, area.y, v.gutter, body.h);
+        let cursor = d.cursor();
+        let cursor_line = d.line_index(cursor);
+        let selected = d.selection();
+        let marked = if self.search.marked_tab == Some((tab.id, d.revision())) {
+            self.search.marked.as_slice()
+        } else {
+            &[]
+        };
+        let word = if self.prefs.highlight_word
+            && !selected.is_empty()
+            && selected.len() <= 96
+            && !d.selected_text().contains(char::is_whitespace)
+        {
+            d.selected_text()
+        } else {
+            ""
+        };
+        let (cx, cy) = v.caret_xy(d);
+        let edge = sk.line;
+        let first = (v.y / v.height).floor().max(0.) as usize;
+        let last = (first + v.visible() + 2).min(v.count(d));
+        f.rect(area, sk.paper);
+        f.rect(gutter, sk.gutter);
+        f.rect(Rect::new(left - 1., area.y, 1., body.h), sk.line);
+        f.within(Rect::new(area.x, area.y, area.w, body.h), |f| {
+            for n in first..last {
+                let r = v.row(d, n);
+                if r.end > d.text().len()
+                    || !d.text().is_char_boundary(r.start)
+                    || !d.text().is_char_boundary(r.end)
+                {
+                    continue;
+                }
+                let y = area.y + n as f32 * v.height - v.y;
+                let baseline = y + v.baseline;
+                let current = r.line == cursor_line && active;
+                let first_segment = r.start == d.line_start(r.line);
+                if self.prefs.mark_current && current {
+                    let color = if sk.classic {
+                        Color::hex(0xe8e8ff)
+                    } else {
+                        sk.paper.mix(sk.accent, 0.10)
+                    };
+                    f.rect(Rect::new(left, y, body.w, v.height), color);
+                }
+                if first_segment {
+                    if self.prefs.numbers {
+                        let num = (r.line + 1).to_string();
+                        let num_x = left - FOLD - MARK - 5. - f.measure(line_font, &num);
+                        f.text(
+                            line_font,
+                            (num_x, baseline),
+                            &num,
+                            if current { sk.ink } else { sk.margin },
+                            gutter,
+                        );
+                    }
+                    if d.bookmarks().contains(&r.line) {
+                        f.rounded(
+                            Rect::new(left - FOLD - MARK + 2., y + (v.height - 11.) / 2., 11., 11.),
+                            6.,
+                            if sk.classic {
+                                Color::hex(0x1974dd)
+                            } else {
+                                sk.accent
+                            },
+                        );
+                    }
+                    if v.regions.contains_key(&r.line) {
+                        let x = left - FOLD + 2.;
+                        let top = (y + (v.height - 11.) / 2.).round();
+                        f.rounded(Rect::new(x, top, 11., 11.), 1., sk.margin);
+                        f.rounded(Rect::new(x + 1., top + 1., 9., 9.), 1., sk.gutter);
+                        f.rect(Rect::new(x + 2., top + 5., 7., 1.), sk.margin);
+                        if tab.folded.contains(&r.line) {
+                            f.rect(Rect::new(x + 5., top + 2., 1., 7.), sk.margin);
+                        }
+                    }
+                } else {
+                    f.text(
+                        Font::ui(10.),
+                        (left - 13., baseline),
+                        "↳",
+                        sk.margin,
+                        gutter,
+                    );
+                }
+                f.within(body, |f| {
+                    let raw = &d.text()[r.start..r.end];
+                    let mut col = 0;
+                    // Skip long ASCII prefixes without shaping thousands of off-screen glyphs.
+                    let ascii_start = if raw.len() > 1024 && raw.is_ascii() && !raw.contains('\t') {
+                        ((v.x / v.cell).floor() as usize)
+                            .saturating_sub(1)
+                            .min(raw.len())
+                    } else {
+                        0
+                    };
+                    col += ascii_start;
+                    let mut leading = first_segment && ascii_start == 0;
+                    let mut token = tab
+                        .syntax
+                        .partition_point(|t| t.range.end <= r.start + ascii_start);
+                    let mut mark = marked.partition_point(|m| m.end <= r.start + ascii_start);
+                    let mut occurrence_end = 0;
+                    for (offset, unit) in raw[ascii_start..].grapheme_indices(true) {
+                        let byte = r.start + ascii_start + offset;
+                        let cells = width(unit, col, d.tab_width());
+                        let x = text_start + v.cell * col as f32;
+                        if x >= body.x + body.w {
+                            break;
+                        }
+                        if !unit.chars().all(char::is_whitespace) {
+                            leading = false;
+                        }
+                        if x + cells as f32 * v.cell <= left {
+                            col += cells;
+                            continue;
+                        }
+                        if leading
+                            && self.prefs.indent_guides
+                            && col > 0
+                            && col % d.tab_width() == 0
+                        {
+                            let mut yy = 0.;
+                            while yy < v.height {
+                                f.rect(Rect::new(x, y + yy, 1., 1.), sk.margin.alpha(0.45));
+                                yy += 3.;
+                            }
+                        }
+                        while token < tab.syntax.len() && tab.syntax[token].range.end <= byte {
+                            token += 1;
+                        }
+                        while mark < marked.len() && marked[mark].end <= byte {
+                            mark += 1;
+                        }
+                        let kind = tab
+                            .syntax
+                            .get(token)
+                            .filter(|h| h.range.contains(&byte))
+                            .map(|h| h.kind);
+                        let cell = Rect::new(x, y, v.cell * cells as f32, v.height);
+                        if !word.is_empty()
+                            && occurrence_end <= byte
+                            && d.text()[byte..].starts_with(word)
+                        {
+                            occurrence_end = byte + word.len();
+                        }
+                        let bracket = v.brace.is_some_and(|(a, b)| a == byte || b == byte);
+                        if selected.contains(&byte) {
+                            f.rect(cell, sk.selected);
+                        } else if marked.get(mark).is_some_and(|m| m.contains(&byte)) {
+                            f.rect(cell, sk.paper.mix(Color::hex(0xffad18), 0.42));
+                        } else if occurrence_end > byte {
+                            f.rect(cell, sk.paper.mix(Color::hex(0x39cf7b), 0.35));
+                        } else if bracket {
+                            f.rect(cell, sk.paper.mix(sk.accent, 0.25));
+                            f.rect(Rect::new(x, y + v.height - 2., cell.w, 1.), sk.accent);
+                        }
+                        let ink = match kind {
+                            Some(TokenKind::Keyword) => Color::hex(theme.keyword),
+                            Some(TokenKind::String) => Color::hex(theme.string),
+                            Some(TokenKind::Comment) => Color::hex(theme.comment),
+                            Some(TokenKind::Number) => Color::hex(theme.number),
+                            Some(TokenKind::Markup) => Color::hex(theme.markup),
+                            None => sk.ink,
+                        };
+                        match unit {
+                            "\t" => {
+                                if self.prefs.whitespace {
+                                    f.text(font, (x, baseline), "→", sk.margin, body);
+                                }
+                            }
+                            " " => {
+                                if self.prefs.whitespace {
+                                    f.cell_char(
+                                        font,
+                                        (x, baseline),
+                                        v.cell,
+                                        1,
+                                        '·',
+                                        sk.margin,
+                                        body,
+                                    );
+                                }
+                            }
+                            _ => {
+                                let glyph = if kind == Some(TokenKind::Keyword) && sk.classic {
+                                    font.bold()
+                                } else {
+                                    font
+                                };
+                                let c = unit.chars().next().unwrap();
+                                if c.len_utf8() == unit.len() {
+                                    f.cell_char(
+                                        glyph,
+                                        (x, baseline),
+                                        v.cell,
+                                        cells,
+                                        if c.is_control() { '□' } else { c },
+                                        ink,
+                                        body,
+                                    );
+                                } else {
+                                    f.cell_text(
+                                        glyph,
+                                        (x, baseline),
+                                        v.cell,
+                                        cells,
+                                        unit,
+                                        ink,
+                                        body,
+                                    );
+                                }
+                            }
+                        }
+                        col += cells;
+                    }
+                    let end = text_start + v.cell * col as f32;
+                    if r.end == d.line_end(r.line) && r.line + 1 < d.line_count() {
+                        if selected.start <= r.end && selected.end > r.end {
+                            f.rect(Rect::new(end, y, v.cell, v.height), sk.selected);
+                        }
+                        if self.prefs.whitespace {
+                            let br = &d.text()[r.end..d.line_start(r.line + 1)];
+                            let viz = match br {
+                                "\r\n" => "CR LF",
+                                "\r" => "CR",
+                                _ => "LF",
+                            };
+                            let small = Font::ui(9.);
+                            let w = f.measure(small, viz) + 5.;
+                            f.rounded(
+                                Rect::new(end + 2., y + (v.height - 13.) / 2., w, 13.),
+                                2.,
+                                sk.margin,
+                            );
+                            f.text(
+                                small,
+                                (end + 4., y + v.height / 2. + 3.),
+                                viz,
+                                sk.paper,
+                                body,
+                            );
+                        }
+                    }
+                    if tab.folded.contains(&r.line) && r.end == d.line_end(r.line) {
+                        let tag = format!(
+                            "  ···  {}",
+                            v.regions.get(&r.line).copied().unwrap_or(r.line) - r.line
+                        );
+                        let muted = Font::ui(11.);
+                        f.text(muted, (end + 4., baseline), &tag, sk.accent, body);
+                        f.rect(Rect::new(body.x, y + v.height - 1., body.w, 1.), sk.line);
+                    }
+                });
+            }
+            if active && v.focused {
+                let x = area.x + cx;
+                let y = area.y + cy;
+                f.within(body, |f| {
+                    let mut caret = x;
+                    if !v.preedit.is_empty() {
+                        let needed = f.measure(font, &v.preedit);
+                        f.rect(Rect::new(x, y, needed + 3., v.height), sk.paper);
+                        f.text(font, (x, y + v.baseline), &v.preedit, sk.ink, body);
+                        f.rect(Rect::new(x, y + v.height - 1., needed, 1.), sk.accent);
+                        caret += f.measure(font, &v.preedit[..v.preedit_cursor]);
+                    }
+                    if v.caret_on {
+                        let r = if d.overwrite() {
+                            Rect::new(caret, y + v.height - 3., v.cell, 2.)
+                        } else {
+                            Rect::new(caret, y + 1., 1.5, v.height - 2.)
+                        };
+                        f.rect(r, Color::hex(theme.caret));
+                    }
+                });
+            }
+        });
+        f.rect(Rect::new(body.x + body.w, area.y, BAR, area.h), sk.surface);
+        f.rect(Rect::new(area.x, area.y + body.h, area.w, BAR), sk.surface);
+        let thumb = sk.paper.mix(sk.ink, 0.29);
+        if v.max_y(d) > 0. {
+            let (top, len, _) = v.thumb(d, true);
+            f.rounded(
+                Rect::new(area.x + area.w - BAR + 2., area.y + top, BAR - 4., len),
+                if sk.classic { 1. } else { 5. },
+                thumb,
+            );
+            for &line in d.bookmarks().iter().take(500) {
+                let y = area.y + body.h * line as f32 / d.line_count() as f32;
+                f.rect(Rect::new(area.x + area.w - 4., y, 4., 2.), sk.accent);
+            }
+        }
+        if !self.prefs.wrap && v.max_x() > 0. {
+            let (start, len, _) = v.thumb(d, false);
+            f.rounded(
+                Rect::new(left + start, area.y + area.h - BAR + 2., len, BAR - 4.),
+                if sk.classic { 1. } else { 5. },
+                thumb,
+            );
+        }
+        f.rect(
+            Rect::new(area.x, area.y + body.h, area.w, 1.),
+            edge.alpha(0.5),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grapheme_projection() {
+        let s = "A\t中e\u{301}🥽";
+        assert_eq!(columns(s, 4), 9);
+        assert_eq!(hit(s, 3.9, 4), 2);
+        assert_eq!(hit(s, 5.8, 4), 5);
+        let mut rows = vec![];
+        project(s, 4, 1, 0, 4, &mut rows);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(&s[rows[1].start..rows[1].end], "中e\u{301}");
+        for r in rows {
+            assert!(s.is_char_boundary(r.start) && s.is_char_boundary(r.end));
+        }
+    }
+    #[test]
+    fn wrapped_empty_line_is_addressable() {
+        let mut rows = vec![];
+        project("", 4, 1, 12, 3, &mut rows);
+        assert_eq!((rows[0].line, rows[0].start, rows[0].end), (1, 12, 12));
+    }
+}

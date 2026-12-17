@@ -1,0 +1,19 @@
+{
+  "api_version": 1,
+  "id": "notepadcp-text-tools",
+  "name": "NotepadCP Text Tools",
+  "version": "1.0.0",
+  "permissions": ["commands"],
+  "commands": [
+    { "id": "text-tools.uppercase", "name": "Uppercase selection", "action": { "op": "uppercase" } },
+    { "id": "text-tools.lowercase", "name": "Lowercase selection", "action": { "op": "lowercase" } },
+    { "id": "text-tools.title-case", "name": "Title case selection", "action": { "op": "title_case" } },
+    { "id": "text-tools.number", "name": "Number selected lines", "action": { "op": "number_lines" } },
+    { "id": "text-tools.sort", "name": "Sort selected lines", "action": { "op": "sort_lines" } },
+    { "id": "text-tools.dedupe", "name": "Remove duplicate selected lines", "action": { "op": "dedupe_lines" } },
+    { "id": "text-tools.json-pretty", "name": "Format selected JSON", "action": { "op": "json_pretty" } },
+    { "id": "text-tools.json-compact", "name": "Compact selected JSON", "action": { "op": "json_compact" } },
+    { "id": "text-tools.wrap-parens", "name": "Wrap selection in parentheses", "action": { "op": "wrap", "before": "(", "after": ")" } },
+    { "id": "text-tools.snippet-divider", "name": "Insert Markdown divider", "action": { "op": "insert_snippet", "text": "---" } }
+  ]
+}

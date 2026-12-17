@@ -1,0 +1,758 @@
+//! File pickers, conflict-safe saving, close transactions and session recovery.
+use crate::{
+    app::{Editor, Modal, Side},
+    persistence::{self, Backup, OpenFile},
+};
+use cpui::{FileDialog, FileDialogOutcome, Ui};
+use notepadcp_core::{Document, Encoding};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    #[default]
+    Idle,
+    Close,
+    CloseAll,
+    CloseOthers,
+    Exit,
+    SaveAll,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Open,
+    Folder,
+    SearchRoot,
+    SaveAs,
+    Plugin,
+    Program,
+}
+const DIALOG: &str = "notepadcp-file-dialog";
+const MAX_BACKUP: usize = 64 * 1024 * 1024;
+
+impl Editor {
+    pub fn poll_files(&mut self, ui: &mut Ui<'_>) {
+        let Some(picker) = self.picker else { return };
+        if self.pending_picker {
+            self.pending_picker = false;
+            let mut dialog = match picker {
+                Picker::Open => FileDialog::open_files().title(self.tr("打开文件", "Open files")),
+                Picker::Folder => {
+                    FileDialog::open_folder().title(self.tr("打开文件夹", "Open folder"))
+                }
+                Picker::SearchRoot => FileDialog::open_folder()
+                    .title(self.tr("选择查找目录", "Choose search directory")),
+                Picker::SaveAs => FileDialog::save_file()
+                    .title(self.tr("另存为", "Save As"))
+                    .file_name(self.tab().name.clone()),
+                Picker::Plugin => FileDialog::open_file()
+                    .title(self.tr("选择插件描述文件", "Choose plugin manifest"))
+                    .filter("JSON", &["json"]),
+                Picker::Program => {
+                    FileDialog::open_file().title(self.tr("选择可执行文件", "Choose executable"))
+                }
+            };
+            if let Some(dir) = self
+                .doc()
+                .path()
+                .and_then(Path::parent)
+                .or(self.workspace.root.as_deref())
+            {
+                dialog = dialog.directory(dir);
+            }
+            ui.show_file_dialog(DIALOG, dialog);
+            return;
+        }
+        match ui.file_dialog_outcome(DIALOG) {
+            Some(FileDialogOutcome::Chosen(paths)) => {
+                let paths = paths.to_vec();
+                if picker == Picker::Open {
+                    self.picker = None;
+                    for p in paths {
+                        self.open_path(&p);
+                    }
+                } else if let Some(path) = paths.into_iter().next() {
+                    self.picked(ui, path);
+                } else {
+                    self.cancel_flow();
+                }
+            }
+            Some(FileDialogOutcome::Cancelled) => self.cancel_flow(),
+            Some(FileDialogOutcome::Unavailable) => {
+                self.path_field = if picker == Picker::SaveAs {
+                    self.doc()
+                        .path()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                self.prompt(Modal::Path);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn open_path(&mut self, path: &Path) -> bool {
+        let canonical = match fs::canonicalize(path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.notify(format!("{}: {e}", path.display()));
+                return false;
+            }
+        };
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.doc.path() == Some(canonical.as_path()))
+        {
+            self.activate(idx);
+            self.prefs.touch(&canonical);
+            self.changed_settings = true;
+            return true;
+        }
+        match Document::open(&canonical) {
+            Ok(doc) => {
+                self.add_doc(doc, &canonical);
+                self.prefs.touch(&canonical);
+                self.changed_settings = true;
+                true
+            }
+            Err(e) => {
+                self.notify(format!("{}: {e}", path.display()));
+                false
+            }
+        }
+    }
+
+    pub fn open_folder(&mut self, path: &Path) {
+        match self.workspace.open(path) {
+            Ok(()) => {
+                self.side = Side::Folder;
+                self.focus_editor = true;
+            }
+            Err(e) => self.notify(e),
+        }
+    }
+
+    pub fn exit(&mut self, ui: &mut Ui<'_>) {
+        self.begin_flow(ui, Flow::Exit);
+    }
+
+    pub fn save_settings(&mut self) {
+        if !self.no_session {
+            let mut seen = BTreeSet::new();
+            self.prefs.session = if self.prefs.remember {
+                self.tabs
+                    .iter()
+                    .filter_map(|t| {
+                        let path = t.doc.path()?.to_path_buf();
+                        if !seen.insert(path.clone()) {
+                            return None;
+                        }
+                        Some(OpenFile {
+                            path,
+                            cursor: t.doc.cursor(),
+                            line: t.doc.line_index(t.doc.cursor()),
+                            marks: t.doc.bookmarks().iter().copied().collect(),
+                            language: t.language.clone(),
+                            encoding: t.doc.encoding().label().into(),
+                            pinned: t.pinned,
+                        })
+                    })
+                    .take(100)
+                    .collect()
+            } else {
+                vec![]
+            };
+            self.prefs.active = if self.prefs.remember {
+                self.tabs
+                    .get(self.current)
+                    .and_then(|t| t.doc.path())
+                    .map(Path::to_path_buf)
+            } else {
+                None
+            };
+        }
+        if let Err(e) = self.prefs.save(&self.dir) {
+            self.notify(format!(
+                "{}: {e}",
+                self.tr("无法保存设置", "Could not save settings")
+            ));
+        }
+    }
+
+    pub fn backup_dirty(&mut self) {
+        if self.no_session || !self.prefs.recover || !self.dir.is_absolute() {
+            return;
+        }
+        for idx in 0..self.tabs.len() {
+            if !self.tabs[idx].dirty() && self.tabs[idx].snapshot.is_some() {
+                self.remove_snapshot(idx);
+            }
+        }
+        if !self
+            .tabs
+            .iter()
+            .any(|t| t.dirty() && t.backed_up != Some(t.doc.revision()))
+        {
+            return;
+        }
+        let recovery = self.dir.join("recovery");
+        if let Err(e) = private_recovery_dir(&recovery) {
+            self.notify(format!(
+                "{}: {e}",
+                self.tr("无法创建恢复目录", "Could not create recovery folder")
+            ));
+            return;
+        }
+        let mut error = None;
+        for tab in &mut self.tabs {
+            let revision = tab.doc.revision();
+            if !tab.dirty() || tab.backed_up == Some(revision) {
+                continue;
+            }
+            let dest = tab
+                .snapshot
+                .as_ref()
+                .filter(|p| p.parent() == Some(recovery.as_path()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    recovery.join(format!("recovery-{}-{}.json", self.session_key, tab.id))
+                });
+            let result = (|| -> io::Result<()> {
+                if tab.doc.text().len() > MAX_BACKUP {
+                    return Err(io::Error::other("Draft is too large for recovery"));
+                }
+                let backup = Backup {
+                    name: tab.name.clone(),
+                    text: tab.doc.text().to_owned(),
+                    cursor: tab.doc.cursor(),
+                    encoding: tab.doc.encoding().label().into(),
+                    eol: tab.doc.eol().as_str().into(),
+                    path: tab
+                        .doc
+                        .path()
+                        .or(tab.doc.recovery_source())
+                        .map(Path::to_path_buf),
+                    marks: tab.doc.bookmarks().iter().copied().collect(),
+                };
+                let data = serde_json::to_vec(&backup)?;
+                if data.len() > MAX_BACKUP {
+                    return Err(io::Error::other("Serialized draft exceeds 64 MiB"));
+                }
+                if tab.lease.is_none() {
+                    tab.lease = Some(persistence::lease(&dest)?);
+                }
+                persistence::write(&dest, &data)
+            })();
+            match result {
+                Ok(()) => {
+                    tab.snapshot = Some(dest);
+                    tab.backed_up = Some(revision);
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        if let Some(e) = error {
+            self.notify(format!(
+                "{}: {e}",
+                self.tr("无法备份草稿", "Could not back up draft")
+            ));
+        }
+    }
+
+    pub fn pick(&mut self, picker: Picker) {
+        if self.picker.is_some() {
+            return;
+        }
+        self.modal = Modal::None;
+        self.show_modal = false;
+        self.picker = Some(picker);
+        self.picker_tab = (picker == Picker::SaveAs).then(|| self.tab().id);
+        self.pending_picker = true;
+    }
+
+    pub fn picked(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        self.pending_picker = false;
+        self.modal = Modal::None;
+        self.show_modal = false;
+        if path.as_os_str().is_empty() {
+            self.cancel_flow();
+            return;
+        }
+        match picker {
+            Picker::Open => {
+                self.open_path(&path);
+            }
+            Picker::Folder => self.open_folder(&path),
+            Picker::SearchRoot => match fs::canonicalize(&path) {
+                Ok(p) if p.is_dir() => self.search.files = p.display().to_string(),
+                _ => self.notify(self.tr("请选择有效目录", "Choose a valid directory")),
+            },
+            Picker::Plugin => {
+                let result = if self.dir.is_absolute() {
+                    self.plugins
+                        .install(&path, &self.dir.join("plugins"))
+                        .map_err(|e| e.to_string())
+                } else {
+                    Err("No absolute configuration directory is available".into())
+                };
+                match result {
+                    Ok(_) => {
+                        self.apply_settings();
+                        self.notify(self.tr("插件已安装", "Plugin installed"));
+                    }
+                    Err(e) => self.notify(e),
+                }
+                self.prompt(Modal::Plugins);
+            }
+            Picker::Program => {
+                match fs::canonicalize(&path) {
+                    Ok(p) if p.is_file() => {
+                        if let Some(s) = p.to_str() {
+                            self.program = s.to_owned();
+                        } else {
+                            self.notify(
+                                self.tr("路径不是有效的 Unicode 文本", "Path is not valid Unicode"),
+                            );
+                        }
+                    }
+                    _ => self.notify(
+                        self.tr("请选择有效的可执行文件", "Choose a valid executable file"),
+                    ),
+                }
+                self.prompt(Modal::Run);
+            }
+            Picker::SaveAs => self.save_destination(ui, path, false),
+        }
+    }
+
+    pub fn save(&mut self, ui: &mut Ui<'_>) {
+        if self.picker.is_some() {
+            return;
+        }
+        if self.tab().read_only {
+            self.notify(self.tr("此文档为只读", "Document is read-only"));
+            self.cancel_flow();
+            return;
+        }
+        if self.doc().path().is_none() {
+            self.pick(Picker::SaveAs);
+            return;
+        }
+        match self.doc_mut().save() {
+            Ok(()) => self.after_save(ui),
+            Err(e) => {
+                self.cancel_flow();
+                self.notify(e.to_string());
+            }
+        }
+    }
+
+    fn save_destination(&mut self, ui: &mut Ui<'_>, path: PathBuf, overwrite: bool) {
+        let Some(index) = self
+            .picker_tab
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+        else {
+            self.cancel_flow();
+            return;
+        };
+        self.activate(index);
+        let Some(name) = path.file_name().map(|n| n.to_owned()) else {
+            self.cancel_flow();
+            self.notify(self.tr("请选择文件路径", "Choose a file path"));
+            return;
+        };
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = match fs::canonicalize(parent) {
+            Ok(p) => p.join(name),
+            Err(e) => {
+                self.cancel_flow();
+                self.notify(e.to_string());
+                return;
+            }
+        };
+        if self
+            .tabs
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != index && t.doc.path() == Some(path.as_path()))
+        {
+            self.cancel_flow();
+            self.notify(self.tr(
+                "目标文件已在另一个标签页打开",
+                "The destination is open in another tab",
+            ));
+            return;
+        }
+        let is_current = self.doc().path() == Some(path.as_path());
+        if !is_current && !overwrite {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    self.destination = path;
+                    self.prompt(Modal::ConfirmSaveAs);
+                    return;
+                }
+                Ok(_) => {
+                    self.cancel_flow();
+                    self.notify(
+                        self.tr("目标不是常规文件", "The destination is not a regular file"),
+                    );
+                    return;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    self.cancel_flow();
+                    self.notify(e.to_string());
+                    return;
+                }
+            }
+        }
+        if is_current && self.tab().read_only {
+            self.cancel_flow();
+            self.notify(self.tr("此文档为只读", "Document is read-only"));
+            return;
+        }
+        let result = if overwrite {
+            self.doc_mut().save_as_overwrite(&path)
+        } else {
+            self.doc_mut().save_as(&path)
+        };
+        match result {
+            Ok(()) => self.after_save(ui),
+            Err(e) => {
+                self.cancel_flow();
+                self.notify(e.to_string());
+            }
+        }
+    }
+
+    pub fn confirm_overwrite(&mut self, ui: &mut Ui<'_>) {
+        if self.modal != Modal::ConfirmSaveAs && self.destination.as_os_str().is_empty() {
+            return;
+        }
+        let path = std::mem::take(&mut self.destination);
+        self.modal = Modal::None;
+        self.show_modal = false;
+        self.save_destination(ui, path, true);
+    }
+
+    fn after_save(&mut self, ui: &mut Ui<'_>) {
+        self.picker_tab = None;
+        self.modal = Modal::None;
+        self.show_modal = false;
+        let path = self.doc().path().map(Path::to_path_buf);
+        if let Some(path) = path {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.tab_mut().name = name;
+            self.tab_mut().syntax_rev = None;
+            self.prefs.touch(&path);
+            self.changed_settings = true;
+        }
+        self.remove_snapshot(self.current);
+        if self.flow != Flow::Idle {
+            self.flow_targets.pop_front();
+            self.continue_flow(ui);
+        } else {
+            self.focus_editor = true;
+            self.notify(self.tr("已保存", "Saved"));
+        }
+    }
+
+    pub fn begin_flow(&mut self, ui: &mut Ui<'_>, flow: Flow) {
+        if flow == Flow::Idle || self.flow != Flow::Idle || self.picker.is_some() {
+            return;
+        }
+        let id = self.tab().id;
+        self.flow_origin = Some(id);
+        self.flow_split = Some((
+            self.secondary.and_then(|s| self.tabs.get(s)).map(|t| t.id),
+            self.right,
+        ));
+        self.flow_targets = self
+            .tabs
+            .iter()
+            .filter(|t| match flow {
+                Flow::Close => t.id == id,
+                Flow::CloseOthers => t.id != id,
+                Flow::SaveAll => t.dirty(),
+                Flow::CloseAll | Flow::Exit => true,
+                Flow::Idle => false,
+            })
+            .map(|t| t.id)
+            .collect();
+        self.flow_closing = if flow == Flow::SaveAll {
+            vec![]
+        } else {
+            self.flow_targets.iter().copied().collect()
+        };
+        self.flow = flow;
+        self.continue_flow(ui);
+    }
+
+    fn continue_flow(&mut self, ui: &mut Ui<'_>) {
+        while let Some(&id) = self.flow_targets.front() {
+            let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+                self.flow_targets.pop_front();
+                continue;
+            };
+            if !self.tabs[idx].dirty() {
+                self.flow_targets.pop_front();
+                continue;
+            }
+            self.activate(idx);
+            if self.flow == Flow::SaveAll {
+                if self.tab().read_only {
+                    self.cancel_flow();
+                    self.notify(self.tr("此文档为只读", "Document is read-only"));
+                    return;
+                }
+                if self.doc().path().is_none() {
+                    self.pick(Picker::SaveAs);
+                    return;
+                }
+                // Iterate named saves rather than recursively nesting a frame per tab.
+                if let Err(e) = self.doc_mut().save() {
+                    self.cancel_flow();
+                    self.notify(e.to_string());
+                    return;
+                }
+                let path = self.doc().path().unwrap().to_path_buf();
+                self.prefs.touch(&path);
+                self.remove_snapshot(idx);
+                self.changed_settings = true;
+                self.flow_targets.pop_front();
+                continue;
+            }
+            self.prompt(Modal::ConfirmClose);
+            return;
+        }
+        let flow = self.flow;
+        let to_close = std::mem::take(&mut self.flow_closing);
+        self.restore_flow_focus();
+        self.flow = Flow::Idle;
+        self.modal = Modal::None;
+        self.show_modal = false;
+        if flow == Flow::Exit {
+            self.save_settings();
+            for idx in 0..self.tabs.len() {
+                self.remove_snapshot(idx);
+            }
+            self.closing = true;
+            ui.quit();
+            return;
+        }
+        if !to_close.is_empty() {
+            let old = self.current;
+            let active = self.tab().id;
+            let secondary = self.secondary.and_then(|i| self.tabs.get(i)).map(|t| t.id);
+            let close: BTreeSet<_> = to_close.into_iter().collect();
+            for idx in 0..self.tabs.len() {
+                if close.contains(&self.tabs[idx].id) {
+                    if let Some(path) = self.tabs[idx].doc.path() {
+                        self.closed.retain(|p| p != path);
+                        self.closed.push(path.to_path_buf());
+                        if self.closed.len() > 20 {
+                            self.closed.remove(0);
+                        }
+                    }
+                    self.remove_snapshot(idx);
+                }
+            }
+            self.tabs.retain(|t| !close.contains(&t.id));
+            if self.tabs.is_empty() {
+                self.secondary = None;
+                self.right = false;
+                self.new_tab();
+            } else {
+                self.current = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.id == active)
+                    .unwrap_or_else(|| old.min(self.tabs.len() - 1));
+                self.secondary = secondary
+                    .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                    .filter(|&i| i != self.current);
+                if self.secondary.is_none() {
+                    self.right = false;
+                }
+            }
+            self.first_tab = self.first_tab.min(self.tabs.len() - 1);
+            self.context_tab = self.context_tab.min(self.tabs.len() - 1);
+            self.changed_settings = true;
+        }
+        self.focus_editor = true;
+    }
+
+    pub fn answer_close(&mut self, ui: &mut Ui<'_>, save: bool) {
+        if self.flow == Flow::Idle
+            || self.flow == Flow::SaveAll
+            || self.flow_targets.front() != Some(&self.tab().id)
+        {
+            return;
+        }
+        self.modal = Modal::None;
+        self.show_modal = false;
+        if save {
+            self.save(ui);
+        } else {
+            self.flow_targets.pop_front();
+            self.continue_flow(ui);
+        }
+    }
+
+    pub fn cancel_flow(&mut self) {
+        let reopen = match self.picker {
+            Some(Picker::Program) => Modal::Run,
+            Some(Picker::Plugin) => Modal::Plugins,
+            _ => Modal::None,
+        };
+        self.picker = None;
+        self.picker_tab = None;
+        self.pending_picker = false;
+        self.destination.clear();
+        self.flow_targets.clear();
+        self.flow_closing.clear();
+        self.flow = Flow::Idle;
+        self.modal = Modal::None;
+        self.show_modal = false;
+        self.restore_flow_focus();
+        if reopen != Modal::None {
+            self.prompt(reopen);
+        } else {
+            self.focus_editor = true;
+        }
+    }
+
+    fn restore_flow_focus(&mut self) {
+        if let Some(id) = self.flow_origin.take()
+            && let Some(idx) = self.tabs.iter().position(|t| t.id == id)
+        {
+            self.current = idx;
+        }
+        if let Some((secondary, right)) = self.flow_split.take() {
+            self.secondary = secondary.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+            self.right = self.secondary.is_some() && right;
+        }
+    }
+
+    pub fn revert(&mut self, encoding: Option<Encoding>) {
+        let Some(path) = self.doc().path().map(Path::to_path_buf) else {
+            self.notify(self.tr("此文档尚未保存", "This document has not been saved"));
+            return;
+        };
+        let encoding = encoding.unwrap_or_else(|| self.doc().encoding());
+        match Document::open_with_encoding(&path, encoding) {
+            Ok(mut doc) => {
+                let line = self.doc().line_index(self.doc().cursor());
+                let cursor = self.doc().cursor();
+                if doc.set_selection(cursor, cursor).is_err() {
+                    doc.jump(line, 0, false);
+                }
+                for &line in self.doc().bookmarks() {
+                    doc.toggle_bookmark(line);
+                }
+                doc.set_tab_width(self.prefs.tab);
+                doc.set_insert_spaces(self.prefs.spaces);
+                doc.set_auto_indent(self.prefs.autoindent);
+                let tab = self.tab_mut();
+                tab.doc = doc;
+                tab.syntax_rev = None;
+                tab.folded.clear();
+                tab.view.invalidate();
+                tab.reveal();
+                self.remove_snapshot(self.current);
+                self.changed_settings = true;
+                self.notify(self.tr("已从磁盘重新载入", "Reloaded from disk"));
+            }
+            Err(e) => self.notify(e.to_string()),
+        }
+    }
+
+    fn remove_snapshot(&mut self, index: usize) {
+        let Some(path) = self.tabs[index].snapshot.clone() else {
+            return;
+        };
+        if path.parent() != Some(self.dir.join("recovery").as_path()) {
+            return;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                self.tabs[index].snapshot = None;
+                self.tabs[index].lease = None;
+                let _ = fs::remove_file(path.with_extension("lock"));
+                self.tabs[index].backed_up = None;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.tabs[index].snapshot = None;
+                self.tabs[index].lease = None;
+                let _ = fs::remove_file(path.with_extension("lock"));
+                self.tabs[index].backed_up = None;
+            }
+            Err(e) => self.notify(format!(
+                "{}: {e}",
+                self.tr("无法删除草稿备份", "Could not remove draft backup")
+            )),
+        }
+    }
+}
+
+fn private_recovery_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("Not a private recovery directory"));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn recovery_directory_and_snapshot_are_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup_dir = dir.path().join("data/recovery");
+        private_recovery_dir(&backup_dir).unwrap();
+        assert_eq!(
+            fs::metadata(&backup_dir).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        let backup = backup_dir.join("test.json");
+        persistence::write(&backup, b"private").unwrap();
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_symlinked_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let recovery = dir.path().join("recovery");
+        symlink(dir.path(), &recovery).unwrap();
+        assert!(private_recovery_dir(&recovery).is_err());
+    }
+}

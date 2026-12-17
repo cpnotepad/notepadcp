@@ -153,6 +153,12 @@ impl Document {
     pub fn new() -> Self {
         Self::from_text("")
     }
+    /// A new file inherits its line ending preference without recording an edit.
+    pub fn new_with_eol(eol: Eol) -> Self {
+        let mut doc = Self::new();
+        doc.meta.eol = eol;
+        doc
+    }
     pub fn from_text(text: impl Into<String>) -> Self {
         let text = text.into();
         let lines = starts(&text);

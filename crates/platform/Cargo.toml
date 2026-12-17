@@ -1,0 +1,13 @@
+[package]
+name = "notepadcp-platform"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps",
+    "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse",
+] }
+unicode-segmentation = "1"

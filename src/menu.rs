@@ -1,0 +1,596 @@
+//! Shared command catalogue for the menu bar, toolbar, context menu and keyboard.
+use crate::{
+    app::{Editor, Modal, Side},
+    files::Flow,
+};
+use cpui::{Key, Shortcut, Ui};
+use notepadcp_core::{Encoding, Eol};
+
+macro_rules! commands {
+ ($($id:ident => ($zh:literal, $en:literal, $key:literal, $icon:literal)),* $(,)?) => {
+  #[derive(Clone,Copy,PartialEq,Eq,Debug)]
+  pub enum Cmd{$($id),*}
+  impl Cmd{
+   pub const ALL:&'static [Cmd]=&[$(Cmd::$id),*];
+   pub fn info(self)->(&'static str,&'static str,&'static str,&'static str){match self{$(Self::$id=>($zh,$en,$key,$icon)),*}}
+   pub fn label(self,english:bool)->&'static str{let (zh,en,_,_)=self.info();if english{en}else{zh}}
+   pub fn icon(self)->&'static str{self.info().3}
+   pub fn binding(self)->Option<Shortcut>{Shortcut::parse(self.info().2)}
+  }
+ };
+}
+commands! {
+ New=>("新建","New","mod-n","new"),
+ Open=>("打开…","Open…","mod-o","open"),
+ Folder=>("打开文件夹为工作区…","Open Folder as Workspace…","","folder"),
+ Reload=>("从磁盘重新加载","Reload from Disk","",""),
+ Save=>("保存","Save","mod-s","save"),
+ SaveAs=>("另存为…","Save As…","mod-alt-s",""),
+ SaveAll=>("全部保存","Save All","mod-shift-s","save-all"),
+ Close=>("关闭","Close","mod-w","close"),
+ CloseAll=>("全部关闭","Close All","mod-shift-w","close-all"),
+ CloseOthers=>("关闭其他标签","Close All but This","",""),
+ Reopen=>("重新打开最近关闭的文件","Restore Recent File","mod-shift-t",""),
+ Print=>("打印…","Print…","mod-p","print"),
+ Exit=>("退出","Exit","alt-f4",""),
+ Undo=>("撤销","Undo","mod-z","undo"),
+ Redo=>("重做","Redo","mod-y","redo"),
+ Cut=>("剪切","Cut","mod-x","cut"),
+ Copy=>("复制","Copy","mod-c","copy"),
+ Paste=>("粘贴","Paste","mod-v","paste"),
+ Delete=>("删除","Delete","delete",""),
+ SelectAll=>("全选","Select All","mod-a",""),
+ SelectLine=>("选择当前行","Select Current Line","",""),
+ CopyPath=>("复制完整路径","Copy Full File Path","",""),
+ CopyName=>("复制文件名","Copy File Name","",""),
+ CopyFolder=>("复制目录路径","Copy Directory Path","",""),
+ Indent=>("增加缩进","Indent","",""),
+ Unindent=>("减少缩进","Unindent","shift-tab",""),
+ Duplicate=>("复制当前行或选区","Duplicate Current Line / Selection","mod-d",""),
+ DeleteLine=>("删除当前行","Delete Current Line","mod-shift-l",""),
+ MoveUp=>("上移当前行","Move Up Current Line","mod-shift-up",""),
+ MoveDown=>("下移当前行","Move Down Current Line","mod-shift-down",""),
+ JoinLines=>("合并行","Join Lines","mod-j",""),
+ SortAsc=>("升序排列","Sort Lines Ascending","",""),
+ SortDesc=>("降序排列","Sort Lines Descending","",""),
+ ReverseLines=>("反转行序","Reverse Line Order","",""),
+ RemoveDuplicates=>("删除重复行","Remove Duplicate Lines","",""),
+ RemoveEmpty=>("删除空行","Remove Empty Lines","",""),
+ Upper=>("转为大写","UPPERCASE","mod-shift-u",""),
+ Lower=>("转为小写","lowercase","mod-u",""),
+ TitleCase=>("首字母大写","Proper Case","",""),
+ SwapCase=>("反转大小写","Invert Case","",""),
+ ToggleComment=>("切换行注释","Toggle Line Comment","mod-q",""),
+ BlockComment=>("区块注释","Block Comment","mod-shift-q",""),
+ TrimEnd=>("清除行尾空白","Trim Trailing Space","",""),
+ TrimStart=>("清除行首空白","Trim Leading Space","",""),
+ TrimBoth=>("清除首尾空白","Trim Leading and Trailing Space","",""),
+ TabsToSpaces=>("制表符转空格","TAB to Space","",""),
+ SpacesToTabs=>("空格转制表符","Space to TAB","",""),
+ InsertStamp=>("插入日期和时间 (UTC)","Date and Time (UTC)","",""),
+ ReadOnly=>("只读模式","Read Only","","readonly"),
+ Find=>("查找…","Find…","mod-f","find"),
+ Replace=>("替换…","Replace…","mod-h","replace"),
+ FindFiles=>("在文件中查找…","Find in Files…","mod-shift-f","search-files"),
+ FindNext=>("查找下一个","Find Next","f3","next"),
+ FindPrev=>("查找上一个","Find Previous","shift-f3","previous"),
+ FindSelection=>("查找选区下一个","Find Next Selected","mod-f3",""),
+ FindSelectionPrev=>("查找选区上一个","Find Previous Selected","mod-shift-f3",""),
+ Goto=>("转到…","Go To…","mod-g",""),
+ MatchBrace=>("转到匹配的括号","Go to Matching Brace","mod-b",""),
+ Mark=>("标记…","Mark…","mod-m",""),
+ Bookmark=>("设置或取消书签","Toggle Bookmark","mod-f2","bookmark"),
+ NextBookmark=>("下一个书签","Next Bookmark","f2",""),
+ PrevBookmark=>("上一个书签","Previous Bookmark","shift-f2",""),
+ ClearBookmarks=>("清除所有书签","Clear All Bookmarks","",""),
+ CopyBookmarked=>("复制书签行","Copy Bookmarked Lines","",""),
+ DeleteBookmarked=>("删除书签行","Remove Bookmarked Lines","",""),
+ KeepBookmarked=>("仅保留书签行","Remove Unmarked Lines","",""),
+ InvertBookmarks=>("反转书签","Inverse Bookmark","",""),
+ Fullscreen=>("全屏模式","Toggle Full Screen","f11","fullscreen"),
+ AlwaysTop=>("置顶","Always on Top","",""),
+ Wrap=>("自动换行","Word Wrap","","wrap"),
+ Whitespace=>("显示所有字符","Show All Characters","","whitespace"),
+ Guides=>("显示缩进参考线","Show Indent Guide","","indent-guide"),
+ Numbers=>("显示行号","Show Line Numbers","",""),
+ ZoomIn=>("放大","Zoom In","mod-=","zoom-in"),
+ ZoomOut=>("缩小","Zoom Out","mod--","zoom-out"),
+ ZoomReset=>("恢复默认缩放","Restore Default Zoom","mod-0",""),
+ Workspace=>("文件夹工作区","Folder as Workspace","","folder"),
+ Documents=>("文档列表","Document List","",""),
+ Symbols=>("函数列表","Function List","",""),
+ Split=>("移动到另一视图","Move to Other View","","split"),
+ SwitchView=>("切换视图","Switch to Other View","f8",""),
+ FoldAll=>("折叠所有层级","Fold All","alt-0",""),
+ UnfoldAll=>("展开所有层级","Unfold All","alt-shift-0",""),
+ Fold=>("切换当前层级折叠","Toggle Current Level","mod-alt-f",""),
+ Summary=>("文档摘要…","Summary…","",""),
+ Settings=>("首选项…","Preferences…","mod-,","settings"),
+ ThemeClassic=>("经典","Classic","",""),
+ ThemeModern=>("现代","Modern","",""),
+ Toolbar=>("显示工具栏","Show Toolbar","",""),
+ StatusBar=>("显示状态栏","Show Status Bar","",""),
+ Shortcuts=>("快捷键列表","Keyboard Shortcuts","",""),
+ Record=>("开始录制","Start Recording","","record"),
+ Stop=>("停止录制","Stop Recording","","stop"),
+ Play=>("播放宏","Playback","mod-shift-p","play"),
+ PlayMany=>("运行宏多次…","Run a Macro Multiple Times…","","play-many"),
+ SaveMacro=>("保存已录制的宏…","Save Current Recorded Macro…","","save-macro"),
+ Run=>("运行…","Run…","f5","run"),
+ Plugins=>("插件管理…","Plugins Admin…","","plugin"),
+ Install=>("安装本地插件…","Install Local Plugin…","",""),
+ Next=>("下一个文档","Next Document","mod-tab",""),
+ Previous=>("上一个文档","Previous Document","mod-shift-tab",""),
+ Pin=>("固定标签页","Pin Tab","","pin"),
+ About=>("关于 NotepadCP","About NotepadCP","f1",""),
+}
+use Cmd::*;
+pub const TOOLBAR: &[&[Cmd]] = &[
+    &[New, Open, Save, SaveAll, Close, CloseAll, Print],
+    &[Cut, Copy, Paste],
+    &[Undo, Redo],
+    &[Find, Replace, FindFiles],
+    &[ZoomIn, ZoomOut],
+    &[Wrap, Whitespace, Guides, Bookmark],
+    &[Record, Stop, Play, PlayMany, SaveMacro],
+    &[Run, Workspace, Split],
+    &[Plugins, Settings],
+];
+impl Editor {
+    pub fn reopen_path(&self) -> Option<&std::path::PathBuf> {
+        self.closed
+            .iter()
+            .rev()
+            .chain(self.prefs.recent.iter())
+            .find(|path| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|t| t.doc.path() == Some(path.as_path()))
+            })
+    }
+    pub fn enabled(&self, c: Cmd) -> bool {
+        let t = self.tab();
+        let doc = &t.doc;
+        match c {
+            Undo => doc.can_undo() && !t.read_only,
+            Redo => doc.can_redo() && !t.read_only,
+            Save => !t.read_only && (t.dirty() || doc.path().is_none()),
+            SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
+            Reload | CopyPath | CopyFolder => doc.path().is_some(),
+            CloseOthers => self.tabs.len() > 1,
+            Next | Previous => self.tabs.len() > 1,
+            SwitchView => self.secondary.is_some(),
+            Reopen => self.reopen_path().is_some(),
+            Record => !self.recording,
+            Stop => self.recording,
+            Play | PlayMany | SaveMacro => !self.recording && !self.recorded.is_empty(),
+            CopyBookmarked | ClearBookmarks | PrevBookmark | NextBookmark => {
+                !doc.bookmarks().is_empty()
+            }
+            KeepBookmarked | DeleteBookmarked => !t.read_only && !doc.bookmarks().is_empty(),
+            Cut | Paste | Delete | Indent | Unindent | Duplicate | DeleteLine | MoveUp
+            | MoveDown | JoinLines | SortAsc | SortDesc | ReverseLines | RemoveDuplicates
+            | RemoveEmpty | Upper | Lower | TitleCase | SwapCase | ToggleComment | BlockComment
+            | TrimEnd | TrimStart | TrimBoth | TabsToSpaces | SpacesToTabs | InsertStamp => {
+                !t.read_only
+            }
+            _ => true,
+        }
+    }
+    pub fn checked(&self, c: Cmd) -> bool {
+        match c {
+            ReadOnly => self.tab().read_only,
+            Pin => self.tab().pinned,
+            Fullscreen => self.fullscreen,
+            AlwaysTop => self.always_top,
+            Wrap => self.prefs.wrap,
+            Whitespace => self.prefs.whitespace,
+            Guides => self.prefs.indent_guides,
+            Numbers => self.prefs.numbers,
+            Workspace => self.side == Side::Folder,
+            Documents => self.side == Side::Documents,
+            Symbols => self.side == Side::Symbols,
+            Split => self.secondary.is_some(),
+            Record => self.recording,
+            Toolbar => self.prefs.toolbar,
+            StatusBar => self.prefs.status,
+            ThemeClassic => self.prefs.theme == "classic",
+            ThemeModern => self.prefs.theme == "modern",
+            _ => false,
+        }
+    }
+    pub fn items(&mut self, ui: &mut Ui<'_>, items: &[Cmd]) {
+        for &c in items {
+            let item = ui
+                .menu_item(c.label(self.prefs.english))
+                .disabled(!self.enabled(c));
+            let item = if self.checked(c) {
+                item.checked(true)
+            } else if let Some(icon) = self.icons.get(c.icon(), self.skin().set) {
+                item.icon(icon)
+            } else {
+                item
+            };
+            let item = if let Some(s) = c.binding() {
+                item.shortcut(s)
+            } else {
+                item
+            };
+            if item.clicked() {
+                self.command(ui, c);
+            }
+        }
+    }
+    fn group(&mut self, ui: &mut Ui<'_>, zh: &str, en: &str, items: &[Cmd]) {
+        ui.submenu(self.tr(zh, en))
+            .children(|ui| self.items(ui, items));
+    }
+    fn menu_at(&mut self, ui: &mut Ui<'_>, group: usize) {
+        match group {
+            0 => {
+                self.items(ui, &[New, Open, Folder, Reload]);
+                ui.menu_separator();
+                self.items(ui, &[Save, SaveAs, SaveAll]);
+                ui.menu_separator();
+                self.items(ui, &[Close, CloseAll, CloseOthers, Reopen]);
+                ui.menu_separator();
+                self.items(ui, &[Print]);
+                ui.submenu(self.tr("最近打开", "Recent Files"))
+                    .disabled(self.prefs.recent.is_empty())
+                    .children(|ui| {
+                        for p in self.prefs.recent.clone() {
+                            if ui.menu_item(p.display()).clicked() {
+                                self.open_path(&p);
+                            }
+                        }
+                        ui.menu_separator();
+                        if ui.menu_item(self.tr("清空列表", "Clear List")).clicked() {
+                            self.prefs.recent.clear();
+                            self.changed_settings = true;
+                        }
+                    });
+                ui.menu_separator();
+                self.items(ui, &[Exit]);
+            }
+            1 => {
+                self.items(ui, &[Undo, Redo]);
+                ui.menu_separator();
+                self.items(ui, &[Cut, Copy, Paste, Delete, SelectAll, SelectLine]);
+                ui.menu_separator();
+                self.group(
+                    ui,
+                    "复制到剪贴板",
+                    "Copy to Clipboard",
+                    &[CopyPath, CopyName, CopyFolder],
+                );
+                self.group(ui, "缩进", "Indent", &[Indent, Unindent]);
+                self.group(
+                    ui,
+                    "转换大小写",
+                    "Convert Case to",
+                    &[Upper, Lower, TitleCase, SwapCase],
+                );
+                self.group(
+                    ui,
+                    "行操作",
+                    "Line Operations",
+                    &[
+                        Duplicate,
+                        DeleteLine,
+                        MoveUp,
+                        MoveDown,
+                        JoinLines,
+                        SortAsc,
+                        SortDesc,
+                        ReverseLines,
+                        RemoveDuplicates,
+                        RemoveEmpty,
+                    ],
+                );
+                self.group(
+                    ui,
+                    "注释",
+                    "Comment / Uncomment",
+                    &[ToggleComment, BlockComment],
+                );
+                self.group(
+                    ui,
+                    "空白操作",
+                    "Blank Operations",
+                    &[TrimEnd, TrimStart, TrimBoth, TabsToSpaces, SpacesToTabs],
+                );
+                ui.submenu(self.tr("文档格式转换", "EOL Conversion"))
+                    .disabled(self.tab().read_only)
+                    .children(|ui| {
+                        for (format, label) in [
+                            (Eol::CrLf, "Windows (CR LF)"),
+                            (Eol::Lf, "Unix (LF)"),
+                            (Eol::Cr, "Macintosh (CR)"),
+                        ] {
+                            if ui
+                                .menu_item(label)
+                                .checked(self.doc().eol() == format)
+                                .clicked()
+                            {
+                                self.doc_mut().set_eol(format);
+                                self.tab_mut().reveal();
+                                self.editor_focus();
+                            }
+                        }
+                    });
+                self.items(ui, &[InsertStamp, ReadOnly]);
+            }
+            2 => {
+                self.items(
+                    ui,
+                    &[
+                        Find,
+                        FindNext,
+                        FindPrev,
+                        FindSelection,
+                        FindSelectionPrev,
+                        Replace,
+                        FindFiles,
+                    ],
+                );
+                ui.menu_separator();
+                self.items(ui, &[Goto, MatchBrace, Mark]);
+                self.group(
+                    ui,
+                    "书签",
+                    "Bookmark",
+                    &[
+                        Bookmark,
+                        NextBookmark,
+                        PrevBookmark,
+                        ClearBookmarks,
+                        CopyBookmarked,
+                        DeleteBookmarked,
+                        KeepBookmarked,
+                        InvertBookmarks,
+                    ],
+                );
+            }
+            3 => {
+                self.items(ui, &[AlwaysTop, Fullscreen]);
+                ui.menu_separator();
+                self.group(
+                    ui,
+                    "显示符号",
+                    "Show Symbol",
+                    &[Whitespace, Guides, Numbers],
+                );
+                self.group(ui, "缩放", "Zoom", &[ZoomIn, ZoomOut, ZoomReset]);
+                self.items(ui, &[Wrap, Split, SwitchView]);
+                ui.menu_separator();
+                self.items(ui, &[Workspace, Documents, Symbols, Summary]);
+                ui.menu_separator();
+                self.items(ui, &[Fold, FoldAll, UnfoldAll]);
+            }
+            4 => {
+                ui.menu_label(self.tr("转换为", "Convert to"));
+                for enc in Encoding::ALL {
+                    if ui
+                        .menu_item(enc.label())
+                        .checked(self.doc().encoding() == enc)
+                        .disabled(self.tab().read_only)
+                        .clicked()
+                    {
+                        self.doc_mut().set_encoding(enc);
+                        self.editor_focus();
+                    }
+                }
+                ui.menu_separator();
+                ui.submenu(self.tr("按指定编码重新打开", "Reopen with Encoding"))
+                    .disabled(self.doc().path().is_none() || self.doc().is_dirty())
+                    .children(|ui| {
+                        for enc in Encoding::ALL {
+                            if ui.menu_item(enc.label()).clicked() {
+                                self.revert(Some(enc));
+                                self.editor_focus();
+                            }
+                        }
+                    });
+            }
+            5 => {
+                if ui
+                    .menu_item(self.tr("自动检测", "Autodetect"))
+                    .checked(self.tab().language.is_none())
+                    .clicked()
+                {
+                    self.tab_mut().language = None;
+                    self.editor_focus();
+                }
+                if ui
+                    .menu_item(self.tr("普通文本", "Normal Text"))
+                    .checked(self.tab().language.as_deref() == Some("text"))
+                    .clicked()
+                {
+                    self.tab_mut().language = Some("text".into());
+                    self.editor_focus();
+                }
+                ui.menu_separator();
+                let languages: Vec<_> = self.plugins.languages().map(|l| l.id.to_owned()).collect();
+                for lang in languages {
+                    if ui
+                        .menu_item(language_label(&lang))
+                        .checked(self.tab().lang(&self.plugins) == lang)
+                        .clicked()
+                    {
+                        self.tab_mut().language = Some(lang);
+                        self.editor_focus();
+                    }
+                }
+            }
+            6 => {
+                self.items(ui, &[Settings, Shortcuts]);
+                ui.menu_separator();
+                ui.submenu(self.tr("界面主题", "Theme")).children(|ui| {
+                    self.items(ui, &[ThemeClassic, ThemeModern]);
+                    let themes: Vec<_> = self
+                        .plugins
+                        .themes()
+                        .filter(|t| !matches!(t.id.as_str(), "classic" | "modern"))
+                        .map(|t| (t.id.clone(), t.name.clone()))
+                        .collect();
+                    for (id, name) in themes {
+                        if ui.menu_item(name).checked(id == self.prefs.theme).clicked() {
+                            self.prefs.theme = id;
+                            self.apply_settings();
+                            self.editor_focus();
+                        }
+                    }
+                });
+                self.items(ui, &[Toolbar, StatusBar]);
+            }
+            7 => {
+                self.items(ui, &[Summary, CopyPath, CopyFolder, InsertStamp]);
+            }
+            8 => {
+                self.items(ui, &[Record, Stop, Play, PlayMany, SaveMacro]);
+                if !self.prefs.macros.is_empty() {
+                    ui.menu_separator();
+                    for i in 0..self.prefs.macros.len() {
+                        if ui
+                            .menu_item(&self.prefs.macros[i].0)
+                            .disabled(self.recording)
+                            .clicked()
+                        {
+                            self.run_macro(self.prefs.macros[i].1.clone(), 1);
+                        }
+                    }
+                    ui.submenu(self.tr("删除宏", "Remove Macro"))
+                        .children(|ui| {
+                            for i in 0..self.prefs.macros.len() {
+                                if ui.menu_item(&self.prefs.macros[i].0).clicked() {
+                                    self.prefs.macros.remove(i);
+                                    self.changed_settings = true;
+                                    break;
+                                }
+                            }
+                        });
+                }
+            }
+            9 => self.items(ui, &[Run]),
+            10 => {
+                self.items(ui, &[Plugins, Install]);
+                ui.menu_separator();
+                let tools: Vec<_> = self
+                    .plugins
+                    .commands()
+                    .map(|c| (c.id.to_owned(), c.name.to_owned()))
+                    .collect();
+                for (id, name) in tools {
+                    if ui.menu_item(&name).disabled(self.tab().read_only).clicked() {
+                        self.plugin_command(&id);
+                    }
+                }
+            }
+            11 => {
+                self.items(ui, &[Next, Previous, Pin, Documents]);
+                ui.menu_separator();
+                for i in 0..self.tabs.len() {
+                    if ui
+                        .menu_item(format!("{}  {}", i + 1, self.tabs[i].name))
+                        .checked(i == self.current)
+                        .clicked()
+                    {
+                        self.activate(i);
+                    }
+                }
+            }
+            _ => self.items(ui, &[Shortcuts, About]),
+        }
+    }
+    pub fn menus(&mut self, ui: &mut Ui<'_>) {
+        let names = if self.prefs.english {
+            [
+                "File", "Edit", "Search", "View", "Encoding", "Language", "Settings", "Tools",
+                "Macro", "Run", "Plugins", "Window", "?",
+            ]
+        } else {
+            [
+                "文件", "编辑", "搜索", "视图", "编码", "语言", "设置", "工具", "宏", "运行",
+                "插件", "窗口", "?",
+            ]
+        };
+        let max = ui.window_size().0 - 55.;
+        let font = cpui::Font::ui(ui.theme().font_size);
+        let mut width = 0.;
+        let mut split = names.len();
+        for (i, name) in names.iter().enumerate() {
+            width += ui.font_system().measure(font, name) + 21.;
+            if width > max {
+                split = i;
+                break;
+            }
+        }
+        ui.menu_bar().children(|ui| {
+            for (i, name) in names.iter().take(split).enumerate() {
+                ui.menu(name).children(|ui| self.menu_at(ui, i));
+            }
+            if split < names.len() {
+                ui.menu("»").children(|ui| {
+                    for (i, name) in names.iter().enumerate().skip(split) {
+                        ui.submenu(name).children(|ui| self.menu_at(ui, i));
+                    }
+                });
+            }
+        });
+    }
+    pub fn shortcuts(&mut self, ui: &mut Ui<'_>) {
+        if self.fullscreen && ui.key_pressed(Key::Escape) {
+            self.command(ui, Fullscreen);
+            return;
+        }
+        if self.search.mode != crate::app::SearchMode::Hidden {
+            for c in [Find, Replace, FindFiles, Mark, FindNext, FindPrev, Goto] {
+                if c.binding().is_some_and(|s| ui.shortcut_pressed(s)) {
+                    self.command(ui, c);
+                    return;
+                }
+            }
+            if !self.tab().view.focused {
+                return;
+            }
+        }
+        for &c in Cmd::ALL {
+            if matches!(
+                c,
+                Cut | Copy | Paste | Delete | Undo | Redo | SelectAll | Unindent | Exit
+            ) {
+                continue;
+            }
+            if c.binding().is_some_and(|s| ui.shortcut_pressed(s)) && self.enabled(c) {
+                self.command(ui, c);
+                return;
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::command(Key::F4)) {
+            self.begin_flow(ui, Flow::Close);
+        }
+        if ui.shortcut_pressed(Shortcut::command('s').shift().alt()) {
+            self.prompt(Modal::Settings);
+        }
+    }
+}
+pub fn language_label(id: &str) -> String {
+    match id {
+        "text" => "Normal Text".into(),
+        "cpp" => "C++".into(),
+        "csharp" => "C#".into(),
+        "javascript" => "JavaScript".into(),
+        "typescript" => "TypeScript".into(),
+        "html" | "css" | "json" | "xml" | "php" | "sql" | "yaml" | "toml" | "c" => {
+            id.to_uppercase()
+        }
+        _ => {
+            let mut chars = id.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        }
+    }
+}

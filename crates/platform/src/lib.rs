@@ -1,0 +1,361 @@
+//! Host actions that are invoked solely from explicit, user-confirmed UI commands.
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+/// Launches a directly selected executable, never through a shell or PATH lookup.
+/// Call only after the user confirms the executable and argument string in the Run UI.
+pub fn run(program: &str, args: &str, file: Option<&Path>) -> Result<(), String> {
+    let program = Path::new(program);
+    if !program.is_absolute() {
+        return Err("Choose an executable using its absolute path.".into());
+    }
+    let executable = program
+        .canonicalize()
+        .map_err(|e| format!("Cannot locate executable: {e}"))?;
+    if !executable.is_file() {
+        return Err("The selected executable is not a file.".into());
+    }
+    // Rust/Windows may invoke cmd.exe implicitly for .cmd and .bat paths.
+    #[cfg(windows)]
+    if !executable
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("Select a native .exe. Batch and command scripts are not supported.".into());
+    }
+    let arguments = parse_arguments(args)?
+        .iter()
+        .map(|arg| expand(arg, file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut child = Command::new(executable)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not launch the selected executable: {e}"))?;
+    // The Run dialog is non-blocking; reap terminated children without keeping it open.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn parse_arguments(input: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut token = false;
+    let mut it = input.chars().peekable();
+    while let Some(c) = it.next() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                token = true;
+            }
+            (Some('"'), '\\') if it.peek() == Some(&'"') => {
+                current.push(it.next().unwrap());
+            }
+            (None, c) if c.is_whitespace() => {
+                if token {
+                    args.push(std::mem::take(&mut current));
+                    token = false;
+                }
+            }
+            (_, c) => {
+                current.push(c);
+                token = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("Unclosed quote in arguments.".into());
+    }
+    if token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+fn expand(input: &str, file: Option<&Path>) -> Result<OsString, String> {
+    const FULL: &str = "$(FULL_CURRENT_PATH)";
+    const DIR: &str = "$(CURRENT_DIRECTORY)";
+    let mut output = OsString::new();
+    let mut rest = input;
+    loop {
+        let found = [FULL, DIR]
+            .into_iter()
+            .filter_map(|k| rest.find(k).map(|at| (at, k)))
+            .min_by_key(|x| x.0);
+        let Some((at, key)) = found else {
+            output.push(rest);
+            return Ok(output);
+        };
+        let path = file
+            .filter(|path| path.is_absolute())
+            .ok_or("Save the current file before using path placeholders.")?;
+        let value: &OsStr = if key == FULL {
+            path.as_os_str()
+        } else {
+            path.parent()
+                .ok_or("The current file does not have a parent directory.")?
+                .as_os_str()
+        };
+        output.push(&rest[..at]);
+        output.push(value);
+        rest = &rest[at + key.len()..];
+    }
+}
+
+/// Sends the supplied document or selected text to the system's print workflow.
+/// On macOS/Linux, the caller must confirm printing before invoking this function.
+pub fn print(title: &str, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::print(title, text)
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unix_print(title, text)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (title, text);
+        Err("Printing is not available on this platform.".into())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_print(title: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let lp = ["/usr/bin/lp", "/bin/lp"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .ok_or("Printing requires lp and a configured CUPS printer.")?;
+    let title = title.replace('\0', "");
+    let mut child = Command::new(lp)
+        .args(["-t", &title, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not start the print spooler: {e}"))?;
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(text.as_bytes());
+    let result = child
+        .wait_with_output()
+        .map_err(|e| format!("Could not check print submission: {e}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "Print submission failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    written.map_err(|e| format!("Could not send the complete document: {e}"))
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{
+        mem::{size_of, zeroed},
+        ptr::null,
+    };
+    use unicode_segmentation::UnicodeSegmentation;
+    use windows_sys::Win32::{
+        Foundation::{GlobalFree, SIZE},
+        Graphics::Gdi::{
+            DeleteDC, GetDeviceCaps, GetTextExtentPoint32W, TextOutW, HDC, HORZRES, LOGPIXELSX,
+            LOGPIXELSY, VERTRES,
+        },
+        Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW},
+        UI::{
+            Controls::Dialogs::{
+                CommDlgExtendedError, PrintDlgW, PD_DISABLEPRINTTOFILE, PD_NOPAGENUMS,
+                PD_NOSELECTION, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW,
+            },
+            Input::KeyboardAndMouse::GetActiveWindow,
+        },
+    };
+
+    pub fn print(title: &str, text: &str) -> Result<(), String> {
+        // SAFETY: All Win32 structs match the ABI and null fields represent disabled options.
+        // The dialog runs synchronously; referenced UTF-16 buffers outlive each call.
+        unsafe {
+            let mut dlg: PRINTDLGW = zeroed();
+            dlg.lStructSize = size_of::<PRINTDLGW>() as u32;
+            dlg.hwndOwner = GetActiveWindow();
+            dlg.Flags = PD_RETURNDC
+                | PD_NOSELECTION
+                | PD_NOPAGENUMS
+                | PD_DISABLEPRINTTOFILE
+                | PD_USEDEVMODECOPIESANDCOLLATE;
+            let confirmed = PrintDlgW(&mut dlg) != 0;
+            let error = if confirmed { 0 } else { CommDlgExtendedError() };
+            if !dlg.hDevMode.is_null() {
+                GlobalFree(dlg.hDevMode);
+            }
+            if !dlg.hDevNames.is_null() {
+                GlobalFree(dlg.hDevNames);
+            }
+            if !confirmed {
+                if !dlg.hDC.is_null() {
+                    DeleteDC(dlg.hDC);
+                }
+                return if error == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("Print dialog error: {error:#x}"))
+                };
+            }
+            let hdc = dlg.hDC;
+            if hdc.is_null() {
+                return Err("No printer device context was returned.".into());
+            }
+            let ret = send(hdc, title, text);
+            DeleteDC(hdc);
+            ret
+        }
+    }
+    unsafe fn send(hdc: HDC, title: &str, text: &str) -> Result<(), String> {
+        let margin_x = GetDeviceCaps(hdc, LOGPIXELSX as i32) / 3;
+        let margin_y = GetDeviceCaps(hdc, LOGPIXELSY as i32) / 3;
+        let width = GetDeviceCaps(hdc, HORZRES as i32) - 2 * margin_x;
+        let bottom = GetDeviceCaps(hdc, VERTRES as i32) - margin_y;
+        let mut metrics = SIZE { cx: 0, cy: 0 };
+        if width <= 0
+            || bottom <= margin_y
+            || GetTextExtentPoint32W(hdc, [b'M' as u16].as_ptr(), 1, &mut metrics) == 0
+        {
+            return Err("Could not measure the printer's page or font.".into());
+        }
+        let line_height = (metrics.cy * 5 / 4).max(1);
+        let title: Vec<u16> = title
+            .encode_utf16()
+            .map(|c| if c == 0 { b' ' as u16 } else { c })
+            .chain(std::iter::once(0))
+            .collect();
+        let info = DOCINFOW {
+            cbSize: size_of::<DOCINFOW>() as i32,
+            lpszDocName: title.as_ptr(),
+            lpszOutput: null(),
+            lpszDatatype: null(),
+            fwType: 0,
+        };
+        if StartDocW(hdc, &info) <= 0 {
+            return Err("Could not start the print job.".into());
+        }
+        let result = pages(hdc, text, margin_x, margin_y, bottom, width, line_height);
+        if result.is_err() {
+            AbortDoc(hdc);
+            return result;
+        }
+        if EndDoc(hdc) <= 0 {
+            return Err("Could not complete the print job.".into());
+        }
+        Ok(())
+    }
+
+    unsafe fn pages(
+        hdc: HDC,
+        text: &str,
+        x: i32,
+        top: i32,
+        bottom: i32,
+        width: i32,
+        lh: i32,
+    ) -> Result<(), String> {
+        let normalized = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ");
+        for logical_page in normalized.split('\u{000c}') {
+            if StartPage(hdc) <= 0 {
+                return Err("Could not start a print page.".into());
+            }
+            let mut y = top;
+            let mut render = |buf: &[u16]| -> Result<(), String> {
+                if y + lh > bottom && y > top {
+                    if EndPage(hdc) <= 0 || StartPage(hdc) <= 0 {
+                        return Err("Could not advance to the next print page.".into());
+                    }
+                    y = top;
+                }
+                if !buf.is_empty() && TextOutW(hdc, x, y, buf.as_ptr(), buf.len() as i32) == 0 {
+                    return Err("Could not render document text.".into());
+                }
+                y += lh;
+                Ok(())
+            };
+            for line in logical_page.split('\n') {
+                let mut buf = Vec::new();
+                for g in line.graphemes(true) {
+                    let previous = buf.len();
+                    buf.extend(g.encode_utf16());
+                    let mut measured = SIZE { cx: 0, cy: 0 };
+                    if GetTextExtentPoint32W(hdc, buf.as_ptr(), buf.len() as i32, &mut measured)
+                        == 0
+                    {
+                        return Err("Could not measure document text.".into());
+                    }
+                    if measured.cx > width && previous > 0 {
+                        render(&buf[..previous])?;
+                        buf.drain(..previous);
+                    }
+                }
+                render(&buf)?;
+            }
+            if EndPage(hdc) <= 0 {
+                return Err("Could not finish a print page.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_arguments_without_shell_interpretation() {
+        assert_eq!(
+            parse_arguments(r#""a b" 'c d' "" a;echo $(not-expanded) C:\work\file"#).unwrap(),
+            [
+                "a b",
+                "c d",
+                "",
+                "a;echo",
+                "$(not-expanded)",
+                r"C:\work\file"
+            ]
+        );
+        assert!(parse_arguments("\"not closed").is_err());
+    }
+    #[test]
+    fn substitutes_after_parsing_even_with_spaces_in_path() {
+        let input =
+            parse_arguments(r#"--file="$(FULL_CURRENT_PATH)" "$(CURRENT_DIRECTORY)" literal"#)
+                .unwrap();
+        assert_eq!(input.len(), 3);
+        let file = if cfg!(windows) {
+            Path::new(r"C:\work space\sample.txt")
+        } else {
+            Path::new("/work space/sample.txt")
+        };
+        let expanded = input
+            .iter()
+            .map(|arg| expand(arg, Some(file)).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(expanded[0], format!("--file={}", file.display()).as_str());
+        assert_eq!(expanded[1], file.parent().unwrap().as_os_str());
+        assert_eq!(expanded[2], "literal");
+        assert!(expand("$(FULL_CURRENT_PATH)", None).is_err());
+    }
+}

@@ -1,0 +1,619 @@
+use crate::{
+    chrome::Icons,
+    editing::Edit,
+    files::{Flow, Picker},
+    persistence::{self, Preferences},
+    view::View,
+    workspace::{Hit, SearchJob, Workspace},
+};
+use cpui::{App, Frame, Rect, Ui, Window};
+use notepadcp_core::{Document, Encoding, Eol, SearchOptions};
+use notepadcp_plugins::{Highlight, PluginManager};
+use std::{
+    collections::BTreeSet,
+    ops::Range,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Side {
+    #[default]
+    None,
+    Folder,
+    Documents,
+    Symbols,
+}
+#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Modal {
+    #[default]
+    None,
+    ConfirmClose,
+    ConfirmSaveAs,
+    ConfirmRevert,
+    ConfirmPlugin,
+    Settings,
+    Plugins,
+    About,
+    Run,
+    Print,
+    SaveMacro,
+    RepeatMacro,
+    Summary,
+    Shortcuts,
+    Path,
+    GoTo,
+    ChooseLanguage,
+    ChooseEncoding,
+    ChooseEol,
+    Statistics,
+}
+#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+pub enum SearchMode {
+    #[default]
+    Hidden,
+    Find,
+    Replace,
+    Files,
+    Mark,
+}
+#[derive(Default)]
+pub struct Search {
+    pub bookmark_matches: bool,
+    pub local_revision: Option<u64>,
+    pub result_page: usize,
+    pub mode: SearchMode,
+    pub value: String,
+    pub replacement: String,
+    pub options: SearchOptions,
+    pub focus: bool,
+    pub files: String,
+    pub recursive: bool,
+    pub job: Option<SearchJob>,
+    pub hits: Vec<Hit>,
+    pub local_tab: Option<u64>,
+    pub results: bool,
+    pub report: String,
+    pub marked: Vec<Range<usize>>,
+    pub marked_tab: Option<(u64, u64)>,
+}
+pub struct Tab {
+    pub id: u64,
+    pub doc: Document,
+    pub name: String,
+    pub language: Option<String>,
+    pub read_only: bool,
+    pub pinned: bool,
+    pub view: View,
+    pub syntax: Vec<Highlight>,
+    pub syntax_rev: Option<(u64, String)>,
+    pub snapshot: Option<PathBuf>,
+    pub lease: Option<std::fs::File>,
+    pub backed_up: Option<u64>,
+    pub folded: BTreeSet<usize>,
+}
+impl Tab {
+    pub fn new(id: u64, doc: Document, name: String) -> Self {
+        Self {
+            id,
+            doc,
+            name,
+            language: None,
+            read_only: false,
+            pinned: false,
+            view: View::default(),
+            syntax: vec![],
+            syntax_rev: None,
+            snapshot: None,
+            lease: None,
+            backed_up: None,
+            folded: BTreeSet::new(),
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.doc.is_dirty()
+    }
+    pub fn lang<'a>(&'a self, plugins: &'a PluginManager) -> &'a str {
+        self.language.as_deref().unwrap_or_else(|| {
+            self.doc
+                .path()
+                .and_then(|p| plugins.detect_language(p))
+                .unwrap_or("text")
+        })
+    }
+    pub fn caption(&self) -> String {
+        self.doc
+            .path()
+            .map(|s| s.display().to_string())
+            .unwrap_or_else(|| self.name.clone())
+    }
+    pub fn reveal(&mut self) {
+        self.view.reveal = true;
+        self.view.last_input = Instant::now();
+    }
+    pub fn update(&mut self, plugins: &PluginManager) {
+        let key = (self.doc.revision(), self.lang(plugins).to_string());
+        if self.syntax_rev.as_ref() != Some(&key) {
+            self.syntax = plugins.highlight_language(&key.1, self.doc.text());
+            self.syntax_rev = Some(key);
+        }
+    }
+}
+
+pub struct Editor {
+    pub tabs: Vec<Tab>,
+    pub current: usize,
+    pub next_id: u64,
+    pub untitled: u64,
+    pub secondary: Option<usize>,
+    pub right: bool,
+    pub ratio: f32,
+    pub drag_split: bool,
+    pub icons: Icons,
+    pub plugins: PluginManager,
+    pub prefs: Preferences,
+    pub dir: PathBuf,
+    pub no_session: bool,
+    pub next_backup: Instant,
+    pub changed_settings: bool,
+    pub session_key: String,
+    pub search: Search,
+    pub workspace: Workspace,
+    pub side: Side,
+    pub side_width: f32,
+    pub drag_side: bool,
+    pub flow_targets: std::collections::VecDeque<u64>,
+    pub flow_closing: Vec<u64>,
+    pub flow_origin: Option<u64>,
+    pub picker_tab: Option<u64>,
+    pub flow_split: Option<(Option<u64>, bool)>,
+    pub dialog_encoding: Encoding,
+    pub dialog_eol: Eol,
+    pub modal: Modal,
+    pub show_modal: bool,
+    pub picker: Option<Picker>,
+    pub pending_picker: bool,
+    pub flow: Flow,
+    pub destination: PathBuf,
+    pub path_field: String,
+    pub recording: bool,
+    pub recorded: Vec<Edit>,
+    pub macro_name: String,
+    pub run_count: String,
+    pub goto: String,
+    pub program: String,
+    pub args: String,
+    pub print_selection: bool,
+    pub plugin_remove: String,
+    pub focus_editor: bool,
+    pub title: String,
+    pub message: String,
+    pub message_until: Instant,
+    pub close_request: bool,
+    pub fullscreen: bool,
+    pub always_top: bool,
+    pub first_tab: usize,
+    pub context_tab: usize,
+    pub drag_tab: Option<u64>,
+    pub closed: Vec<PathBuf>,
+    pub last_theme: String,
+    pub last_prefs: Instant,
+    pub current_scroll: usize,
+    pub tab_hits: Vec<(usize, f32, f32)>,
+    pub tab_hover: Option<(usize, bool)>,
+    pub status_hit: Vec<(f32, f32, Modal)>,
+    pub closing: bool,
+    pub panel_height: f32,
+}
+impl Editor {
+    pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
+        let mut plugins = PluginManager::new();
+        let prefs = Preferences::read(&dir);
+        let failures = if dir.is_absolute() && dir.join("plugins").exists() {
+            plugins.load_dir(&dir.join("plugins"))
+        } else {
+            vec![]
+        };
+        for id in &prefs.disabled {
+            plugins.set_enabled(id, false);
+        }
+        let now = Instant::now();
+        let mut app = Self {
+            tabs: vec![],
+            current: 0,
+            next_id: 0,
+            untitled: 0,
+            secondary: None,
+            right: false,
+            ratio: 0.5,
+            drag_split: false,
+            icons: Icons::new(),
+            plugins,
+            prefs,
+            dir,
+            no_session,
+            next_backup: now + Duration::from_secs(4),
+            changed_settings: false,
+            session_key: format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+            ),
+            search: Search {
+                recursive: true,
+                ..Default::default()
+            },
+            workspace: Workspace::default(),
+            side: Side::None,
+            side_width: 225.,
+            drag_side: false,
+            flow_targets: Default::default(),
+            flow_closing: vec![],
+            flow_origin: None,
+            picker_tab: None,
+            flow_split: None,
+            dialog_encoding: Encoding::default(),
+            dialog_eol: Eol::default(),
+            modal: Modal::None,
+            show_modal: false,
+            picker: None,
+            pending_picker: false,
+            flow: Flow::default(),
+            destination: PathBuf::new(),
+            path_field: String::new(),
+            recording: false,
+            recorded: vec![],
+            macro_name: String::new(),
+            run_count: "5".into(),
+            goto: String::new(),
+            program: String::new(),
+            args: String::new(),
+            print_selection: false,
+            plugin_remove: String::new(),
+            focus_editor: true,
+            title: String::new(),
+            message: String::new(),
+            message_until: now,
+            close_request: false,
+            fullscreen: false,
+            always_top: false,
+            first_tab: 0,
+            context_tab: 0,
+            drag_tab: None,
+            closed: vec![],
+            last_theme: String::new(),
+            last_prefs: now,
+            current_scroll: 0,
+            tab_hits: vec![],
+            tab_hover: None,
+            status_hit: vec![],
+            closing: false,
+            panel_height: 185.,
+        };
+        if !no_session && app.prefs.remember && paths.is_empty() {
+            let active = app.prefs.active.clone();
+            for file in app.prefs.session.clone() {
+                if !file.path.is_file() {
+                    continue;
+                }
+                let encoding = Encoding::ALL
+                    .into_iter()
+                    .find(|e| e.label() == file.encoding);
+                if let Ok(doc) = match encoding {
+                    Some(enc) => Document::open_with_encoding(&file.path, enc),
+                    None => Document::open(&file.path),
+                } {
+                    app.add_doc(doc, &file.path);
+                    let t = app.tab_mut();
+                    for line in file.marks {
+                        if line < t.doc.line_count() {
+                            t.doc.toggle_bookmark(line);
+                        }
+                    }
+                    t.language = file.language;
+                    t.pinned = file.pinned;
+                    let _ = t.doc.set_selection(file.cursor, file.cursor);
+                    t.reveal();
+                }
+            }
+            if let Some(idx) = app
+                .tabs
+                .iter()
+                .position(|t| t.doc.path() == active.as_deref())
+            {
+                app.current = idx;
+            }
+        }
+        if !no_session && app.prefs.recover {
+            for (file, snapshot, guard) in persistence::recovered(&app.dir) {
+                let enc = Encoding::ALL
+                    .into_iter()
+                    .find(|e| e.label() == snapshot.encoding)
+                    .unwrap_or_default();
+                let eol = match snapshot.eol.as_str() {
+                    "\r\n" => Eol::CrLf,
+                    "\r" => Eol::Cr,
+                    _ => Eol::Lf,
+                };
+                if let Ok(mut doc) = Document::restore(snapshot.path, snapshot.text, enc, eol) {
+                    let _ = doc.set_selection(snapshot.cursor, snapshot.cursor);
+                    for line in snapshot.marks {
+                        if line < doc.line_count() {
+                            doc.toggle_bookmark(line);
+                        }
+                    }
+                    let title = format!("{} · {}", snapshot.name, app.tr("已恢复", "Recovered"));
+                    app.add_tab(doc, title);
+                    app.tab_mut().snapshot = Some(file);
+                    app.tab_mut().lease = Some(guard);
+                    app.tab_mut().backed_up = Some(app.doc().revision());
+                }
+            }
+        }
+        for path in paths {
+            if path.is_dir() {
+                app.open_folder(&path);
+            } else {
+                app.open_path(&path);
+            }
+        }
+        if app.tabs.is_empty() {
+            app.new_tab();
+        }
+        if !failures.is_empty() {
+            app.notify(format!(
+                "{}: {}",
+                app.tr("插件未加载", "Plugin skipped"),
+                failures[0]
+            ));
+        }
+        app
+    }
+    pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
+        if self.prefs.english { en } else { zh }
+    }
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.current]
+    }
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.current]
+    }
+    pub fn doc(&self) -> &Document {
+        &self.tab().doc
+    }
+    pub fn doc_mut(&mut self) -> &mut Document {
+        &mut self.tab_mut().doc
+    }
+    pub fn activate(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.secondary == Some(index) {
+            self.secondary = Some(self.current);
+            self.right = !self.right;
+        }
+        self.current = index;
+        self.focus_editor = true;
+    }
+    pub fn new_tab(&mut self) {
+        self.untitled += 1;
+        let name = format!("{} {}", self.tr("新文件", "new"), self.untitled);
+        let doc = Document::new_with_eol(if self.prefs.new_crlf {
+            Eol::CrLf
+        } else {
+            Eol::Lf
+        });
+        self.add_tab(doc, name);
+    }
+    pub fn add_tab(&mut self, mut doc: Document, name: String) {
+        doc.set_tab_width(self.prefs.tab);
+        doc.set_insert_spaces(self.prefs.spaces);
+        doc.set_auto_indent(self.prefs.autoindent);
+        self.next_id += 1;
+        self.tabs.push(Tab::new(self.next_id, doc, name));
+        self.current = self.tabs.len() - 1;
+        self.focus_editor = true;
+    }
+    pub fn add_doc(&mut self, doc: Document, path: &Path) {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.add_tab(doc, name);
+    }
+    pub fn apply_settings(&mut self) {
+        for t in &mut self.tabs {
+            t.doc.set_tab_width(self.prefs.tab);
+            t.doc.set_auto_indent(self.prefs.autoindent);
+            t.doc.set_insert_spaces(self.prefs.spaces);
+            t.view.invalidate();
+            t.syntax_rev = None;
+        }
+        self.changed_settings = true;
+    }
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.message = msg.into();
+        self.message_until = Instant::now() + Duration::from_secs(8);
+    }
+    pub fn prompt(&mut self, mode: Modal) {
+        self.modal = mode;
+        self.show_modal = true;
+    }
+    pub fn apply_edit(&mut self, edit: Edit) {
+        if self.tab().read_only && edit.mutates() {
+            self.notify(self.tr("此文档为只读", "Document is read-only"));
+            return;
+        }
+        if self.recording && self.recorded.len() < 2000 {
+            self.recorded.push(edit.clone());
+        }
+        let lang = self.tab().lang(&self.plugins).to_owned();
+        edit.apply(self.doc_mut(), &lang);
+        self.tab_mut().reveal();
+        self.message.clear();
+    }
+    pub fn editor_focus(&mut self) {
+        self.focus_editor = true;
+    }
+    pub fn run_macro(&mut self, ops: Vec<Edit>, times: usize) {
+        if self.recording || ops.is_empty() {
+            return;
+        }
+        if ops.len().saturating_mul(times) > 50_000 {
+            self.notify(self.tr("宏的操作数过多", "Too many macro operations"));
+            return;
+        }
+        for _ in 0..times {
+            for op in &ops {
+                if self.doc().text().len() > 64 * 1024 * 1024 {
+                    self.notify(self.tr(
+                        "宏已停止：文档超过 64 MiB",
+                        "Macro stopped: document exceeds 64 MiB",
+                    ));
+                    return;
+                }
+                self.apply_edit(op.clone());
+            }
+        }
+        self.focus_editor = true;
+    }
+}
+impl App for Editor {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.closing {
+            return;
+        }
+        let now = Instant::now();
+        if self.message_until <= now {
+            self.message.clear();
+        }
+        if self.last_theme != self.prefs.theme {
+            ui.set_theme(self.skin().ui);
+            self.last_theme = self.prefs.theme.clone();
+        }
+        self.poll_files(ui);
+        if self.close_request {
+            self.close_request = false;
+            if self.modal == Modal::None && self.picker.is_none() {
+                self.exit(ui);
+            }
+        }
+        if self.closing {
+            return;
+        }
+        if self.modal == Modal::None && self.picker.is_none() {
+            for p in ui.dropped_files().to_vec() {
+                if p.is_dir() {
+                    self.open_folder(&p)
+                } else {
+                    self.open_path(&p);
+                }
+            }
+            self.shortcuts(ui);
+        }
+        if self.closing {
+            return;
+        }
+        if let Some(job) = self.search.job.as_mut() {
+            if let Some(result) = job.poll() {
+                self.search.job = None;
+                self.search.local_tab = None;
+                self.search.result_page = 0;
+                self.search.local_revision = None;
+                self.search.report.clear();
+                match result {
+                    Err(e) => self.notify(e),
+                    Ok(report) => {
+                        self.search.report = if self.prefs.english {
+                            format!(
+                                "{} hits · {} files · {} skipped",
+                                report.matches.len(),
+                                report.files,
+                                report.skipped
+                            )
+                        } else {
+                            format!(
+                                "{} 个匹配项 · {} 个文件 · 已跳过 {} 个",
+                                report.matches.len(),
+                                report.files,
+                                report.skipped
+                            )
+                        };
+                        if report.truncated {
+                            self.search.report += self.tr(" · 结果已截断", " · Results truncated");
+                        }
+                        self.search.hits = report.matches;
+                        self.search.results = true;
+                    }
+                }
+            } else {
+                ui.request_repaint_after(Duration::from_millis(70));
+            }
+        }
+        let title = format!(
+            "{}{} - NotepadCP",
+            if self.tab().dirty() { "*" } else { "" },
+            self.tab().caption()
+        );
+        if title != self.title {
+            ui.set_title(&title);
+            self.title = title;
+        }
+        if !self.fullscreen {
+            self.menus(ui);
+            if self.prefs.toolbar {
+                self.toolbar(ui);
+            }
+        }
+        self.tabs_bar(ui);
+        if self.search.mode != SearchMode::Hidden {
+            self.search_bar(ui);
+        }
+        self.panes(ui);
+        if self.search.results {
+            self.results(ui);
+        }
+        if self.prefs.status {
+            self.status_bar(ui);
+        }
+        self.dialogs(ui);
+        if self.pending_picker || self.show_modal {
+            ui.request_repaint();
+        }
+        if now >= self.next_backup && !self.no_session && !self.closing {
+            self.next_backup = now + Duration::from_secs(5);
+            self.backup_dirty();
+        }
+        if self.changed_settings
+            && now.duration_since(self.last_prefs) > Duration::from_millis(500)
+            && !self.closing
+        {
+            self.save_settings();
+            self.last_prefs = now;
+            self.changed_settings = false;
+        }
+        if self.changed_settings || self.tabs.iter().any(Tab::dirty) {
+            ui.request_repaint_after(Duration::from_millis(600));
+        }
+    }
+    fn paint(&mut self, tag: u32, f: &mut Frame<'_>, r: Rect) {
+        match tag {
+            0 | 1 => self.paint_document(tag as usize, f, r),
+            2 => self.paint_tabs(f, r),
+            3 => self.paint_status(f, r),
+            _ => {}
+        }
+    }
+    fn close_requested(&mut self, _: Window) -> bool {
+        if self.closing {
+            return true;
+        }
+
+        self.close_request = true;
+        false
+    }
+}

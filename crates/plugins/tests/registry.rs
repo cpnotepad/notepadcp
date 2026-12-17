@@ -27,7 +27,7 @@ impl Drop for Temp {
 #[test]
 fn builtin_packages_and_flags() {
     let mut m = PluginManager::new();
-    assert_eq!(m.plugins().count(), 3);
+    assert_eq!(m.plugins().count(), 4);
     assert_eq!(m.themes().count(), 3);
     assert!(!m.set_enabled("notepadcp-core-themes", false));
     assert!(m.set_enabled("notepadcp-themes", false));
@@ -123,4 +123,54 @@ fn malformed_and_oversized_files_do_not_block_valid_plugin() {
     let mut m = PluginManager::new();
     assert_eq!(m.load_dir(&t.0).len(), 3);
     assert_eq!(m.highlight_language("test-config", "yes").len(), 1);
+}
+
+const COMMAND_PLUGIN: &str = r#"{
+    "api_version":1, "id":"commands-test","name":"Command Test","version":"1",
+    "permissions":["commands"],"commands":[{
+        "id":"test.braces","name":"Wrap in braces",
+        "action":{"op":"wrap","before":"{","after":"}"}
+    }]
+}"#;
+
+#[test]
+fn commands_require_permission_and_respect_enable_disable() {
+    let t = Temp::new();
+    let source = t.0.join("command.json");
+    let mut m = PluginManager::new();
+    for wrong in [
+        COMMAND_PLUGIN.replace("\"commands\"]", "\"syntax\"]"),
+        COMMAND_PLUGIN.replace("\"op\":\"wrap\"", "\"op\":\"eval\""),
+        COMMAND_PLUGIN.replace("\"before\"", "\"shell\""),
+        COMMAND_PLUGIN.replace("test.braces", "text-tools.uppercase"),
+    ] {
+        fs::write(&source, wrong).unwrap();
+        assert!(m.install(&source, &t.0.join("installed")).is_err());
+    }
+    fs::write(&source, COMMAND_PLUGIN).unwrap();
+    m.install(&source, &t.0.join("installed")).unwrap();
+    assert_eq!(m.run_command("test.braces", "猫").unwrap(), "{猫}");
+    assert!(m
+        .commands()
+        .any(|c| c.id == "test.braces" && c.name == "Wrap in braces"));
+    assert!(m.set_enabled("commands-test", false));
+    assert!(m.run_command("test.braces", "text").is_err());
+    assert!(!m.commands().any(|c| c.id == "test.braces"));
+    assert_eq!(m.run_command("text-tools.uppercase", "éß").unwrap(), "ÉSS");
+    assert_eq!(
+        m.run_command("text-tools.snippet-divider", "").unwrap(),
+        "---"
+    );
+    assert!(m
+        .run_command("text-tools.wrap-parens", &"a".repeat(256 * 1024 + 1))
+        .is_err());
+    assert!(m
+        .run_command("text-tools.number", &"\n".repeat(32_769))
+        .is_err());
+    assert!(m
+        .run_command(
+            "text-tools.json-pretty",
+            &format!("{}0{}", "[".repeat(200), "]".repeat(200))
+        )
+        .is_err());
 }
