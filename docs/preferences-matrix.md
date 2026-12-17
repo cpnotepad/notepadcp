@@ -7,8 +7,8 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | General | Interface language, status bar, full path in title | More translations, document list options, menu hiding and Windows-specific options |
 | Toolbar | Visibility and theme default, compact or large size | Custom button sets and ordering |
 | Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, optional close buttons, independently configurable middle/double-click close | Vertical and multiline bars, inactive coloring |
-| Editing / Editing 1 | Font size, tab width/spaces, automatic indentation, editor already supports multi-editing | Per-language editing overrides; general virtual space |
-| Editing 2 | Wrapping, current-line fill, adjustable caret blink including steady mode | Caret width and shape choices, additional scrolling behavior |
+| Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
+| Editing 2 | Wrapping, current-line fill, adjustable caret blink including steady mode, optional scroll beyond the last visual row | Caret width and shape choices |
 | Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
 | Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
 | New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |
@@ -16,7 +16,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Recent Files History | Bounded size, 0 disables, filename/full path, clear history | Alternative numbering and sub-menu placement |
 | File Association | Not changed by the app or installer | OS settings integration; Windows and Linux/macOS associations differ |
 | Language | New-document syntax plus existing detection and per-document Language menu | Hiding/reordering language menu entries and configurable keywords |
-| Indentation | Global Tab size, tabs/spaces, auto-indent | Per-language overrides |
+| Indentation | Global defaults and per-language inheritance/overrides (including Plain Text and installed syntax plugins) for tab size, literal tabs/spaces, and basic auto-indent | Advanced syntax-sensitive auto-indent; indentation-specific Backspace |
 | Highlighting | Selected-word and current-line highlighting | Additional search styles and highlight-across-both-views behavior |
 | Print | Choice of initial selected-text scope; existing confirmation can override | Print colors, headers/footers, margins and platform-specific controls |
 | Searching | Initial case, whole words, wrapping and recursion; current search flags remain independently editable | Search history lists and all upstream selection-fill switches |

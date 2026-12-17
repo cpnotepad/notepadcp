@@ -1,11 +1,87 @@
 //! Settings page grouping and bounded, persisted defaults.
-use crate::{app::Editor, persistence::Preferences};
+use crate::{
+    app::{Editor, Tab},
+    persistence::Preferences,
+};
 use cpui::Ui;
 use notepadcp_core::Encoding;
+use notepadcp_plugins::PluginManager;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Indentation {
+    pub width: usize,
+    pub spaces: bool,
+    pub auto_indent: bool,
+}
+
+impl Tab {
+    pub(crate) fn apply_indentation(&mut self, prefs: &Preferences, plugins: &PluginManager) {
+        let id = self.lang(plugins);
+        let profile = if id == "text" || plugins.languages().any(|lang| lang.id == id) {
+            prefs.indentation_for(id)
+        } else {
+            // Manual language overrides are kept for when their plugin returns.
+            prefs.default_indentation()
+        };
+        if self.doc.tab_width() != profile.width {
+            self.view.invalidate();
+            if let Some(clone) = self.clone_view.as_mut() {
+                clone.view.invalidate();
+            }
+        }
+        self.doc.set_tab_width(profile.width);
+        self.doc.set_insert_spaces(profile.spaces);
+        self.doc.set_auto_indent(profile.auto_indent);
+    }
+}
+
 impl Preferences {
+    pub(crate) fn default_indentation(&self) -> Indentation {
+        Indentation {
+            width: self.tab,
+            spaces: self.spaces,
+            auto_indent: self.autoindent,
+        }
+    }
+
+    pub(crate) fn indentation_for(&self, language: &str) -> Indentation {
+        self.language_indentation
+            .get(language)
+            .copied()
+            .unwrap_or_else(|| self.default_indentation())
+    }
+
+    pub(crate) fn set_indentation(&mut self, language: &str, profile: Option<Indentation>) {
+        match profile {
+            Some(profile) if language.is_empty() => {
+                self.tab = profile.width.clamp(1, 16);
+                self.spaces = profile.spaces;
+                self.autoindent = profile.auto_indent;
+            }
+            Some(mut profile) if crate::extensions::valid_identifier(language) => {
+                profile.width = profile.width.clamp(1, 16);
+                self.language_indentation
+                    .insert(language.to_owned(), profile);
+            }
+            None => {
+                self.language_indentation.remove(language);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn validate_extra(&mut self) {
+        self.language_indentation = std::mem::take(&mut self.language_indentation)
+            .into_iter()
+            .filter(|(lang, _)| crate::extensions::valid_identifier(lang))
+            .take(128)
+            .map(|(lang, mut profile)| {
+                profile.width = profile.width.clamp(1, 16);
+                (lang, profile)
+            })
+            .collect();
         self.toolbar_size = self.toolbar_size.min(2);
         if self.ignored_update.len() > 64
             || !self
@@ -47,6 +123,92 @@ impl Editor {
         }
     }
 
+    fn indentation_preferences(&mut self, ui: &mut Ui<'_>) -> bool {
+        let english = self.prefs.english;
+        let t = |zh, en| if english { en } else { zh };
+        let mut languages = vec![
+            (String::new(), t("默认", "Default").to_owned()),
+            ("text".into(), t("普通文本", "Normal Text").to_owned()),
+        ];
+        let mut syntax: Vec<_> = self
+            .plugins
+            .languages()
+            .filter(|lang| lang.id != "text")
+            .map(|lang| (lang.id.to_owned(), crate::menu::language_label(lang.id)))
+            .collect();
+        syntax.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        syntax.dedup_by(|a, b| a.0 == b.0);
+        languages.extend(syntax);
+        if !languages
+            .iter()
+            .any(|(id, _)| *id == self.indentation_language)
+        {
+            self.indentation_language.clear();
+        }
+        let language_choices: Vec<_> = languages
+            .iter()
+            .map(|(id, label)| (id.clone(), label.as_str()))
+            .collect();
+        ui.text(t("缩进配置适用于", "Indentation profile for"))
+            .muted();
+        ui.select(&mut self.indentation_language, &language_choices);
+        let selected = &self.indentation_language;
+        let mut changed = false;
+        let global = selected.is_empty();
+        let mut inherit = !global && !self.prefs.language_indentation.contains_key(selected);
+        if !global
+            && ui
+                .checkbox(&mut inherit, t("使用默认值", "Use default values"))
+                .changed()
+        {
+            let profile = (!inherit).then(|| self.prefs.default_indentation());
+            self.prefs.set_indentation(selected, profile);
+            changed = true;
+        }
+        let mut profile = self.prefs.indentation_for(selected);
+        ui.text(t("制表宽度", "Tab width")).muted();
+        if inherit {
+            // Present resolved defaults without creating an override.
+            ui.text(format!("{}", profile.width));
+            ui.text(if profile.spaces {
+                t("按 Tab 插入空格", "Insert spaces for Tab")
+            } else {
+                t("按 Tab 插入制表符", "Insert tab characters")
+            });
+            ui.text(if profile.auto_indent {
+                t("自动缩进：开", "Auto-indent: on")
+            } else {
+                t("自动缩进：关", "Auto-indent: off")
+            });
+        } else {
+            let mut edited = ui
+                .number_input(&mut profile.width, 1usize..=16)
+                .w(100)
+                .small()
+                .changed();
+            edited |= ui
+                .checkbox(
+                    &mut profile.spaces,
+                    t("按 Tab 插入空格", "Insert spaces for Tab"),
+                )
+                .changed();
+            edited |= ui
+                .checkbox(&mut profile.auto_indent, t("自动缩进", "Auto-indent"))
+                .changed();
+            if edited {
+                self.prefs.set_indentation(selected, Some(profile));
+                changed = true;
+            }
+        }
+        ui.text(t(
+            "只影响显示与后续编辑，不会转换已有空格或制表符。",
+            "Affects display and future edits without converting existing whitespace.",
+        ))
+        .muted()
+        .text_sm();
+        changed
+    }
+
     pub(crate) fn preferences_view(&mut self, ui: &mut Ui<'_>) {
         let english = self.prefs.english;
         let t = |zh: &'static str, en: &'static str| if english { en } else { zh };
@@ -64,15 +226,17 @@ impl Editor {
             t("会话与备份", "Session & Backup"),
             t("自动补全", "Auto-Completion"),
             t("打印", "Print"),
+            t("缩进", "Indentation"),
         ];
         let mut changed = false;
         let mut search_changed = false;
+        let mut scroll_changed = false;
         let h = (ui.window_size().1 - 160.).clamp(165., 440.);
         ui.row().w_fill().gap(14).children(|ui| {
             ui.scroll().w(125.).h(h).scrollbar_gutter().children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    for (i, label) in pages.iter().enumerate() {
-                        let button = ui.button(*label).w_fill().small();
+                    for i in [0, 1, 2, 3, 4, 13, 5, 6, 7, 8, 9, 10, 11, 12] {
+                        let button = ui.button(pages[i]).w_fill().small();
                         if (if self.preference_page == i {
                             button.primary()
                         } else {
@@ -193,12 +357,15 @@ impl Editor {
                                     "行间距（像素）",
                                     "Line spacing (px)"
                                 );
-                                number!(tab, 1usize..=16, "制表宽度", "Tab width");
-                                check!(spaces, "按 Tab 插入空格", "Insert spaces for Tab");
-                                check!(autoindent, "自动缩进", "Auto-indent");
                             }
                             4 => {
                                 check!(wrap, "自动换行", "Word wrap");
+                                scroll_changed |= ui
+                                    .checkbox(
+                                        &mut self.prefs.scroll_beyond_end,
+                                        t("允许滚动超过最后一行", "Scroll beyond the last line"),
+                                    )
+                                    .changed();
                                 check!(mark_current, "高亮当前行", "Highlight current line");
                                 number!(
                                     caret_blink,
@@ -378,12 +545,18 @@ impl Editor {
                                     "Default to printing selected text"
                                 );
                             }
+                            13 => changed |= self.indentation_preferences(ui),
                             _ => {}
                         }
                     });
                 });
             });
         });
+        if scroll_changed {
+            // The pane updates its scroll limits each frame. Do not reveal
+            // the caret and jump to a different part of the document.
+            self.changed_settings = true;
+        }
         if search_changed {
             self.search.options.whole_word = self.prefs.search_word;
             self.search.options.case_sensitive = self.prefs.search_case;
@@ -459,5 +632,56 @@ mod tests {
         p.validate_extra();
         p.touch(&recent);
         assert!(p.recent.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod legacy_indentation_tests {
+    use super::*;
+
+    #[test]
+    fn old_preferences_keep_global_indentation_and_disabled_past_end_scrolling() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("preferences.json"),
+            r#"{"tab":7,"spaces":false,"autoindent":false}"#,
+        )
+        .unwrap();
+        let mut preferences = Preferences::read(temp.path());
+        let inherited = Indentation {
+            width: 7,
+            spaces: false,
+            auto_indent: false,
+        };
+        assert_eq!(preferences.indentation_for("rust"), inherited);
+        assert_eq!(preferences.indentation_for("text"), inherited);
+        assert!(preferences.language_indentation.is_empty());
+        assert!(!preferences.scroll_beyond_end);
+
+        preferences.set_indentation(
+            "rust",
+            Some(Indentation {
+                width: 2,
+                ..inherited
+            }),
+        );
+        preferences.set_indentation(
+            "text",
+            Some(Indentation {
+                spaces: true,
+                ..inherited
+            }),
+        );
+        preferences.set_indentation(
+            "",
+            Some(Indentation {
+                width: 12,
+                ..inherited
+            }),
+        );
+        preferences.set_indentation("rust", None);
+        assert_eq!(preferences.indentation_for("rust").width, 12);
+        assert_eq!(preferences.indentation_for("text").width, 7);
+        assert!(preferences.indentation_for("text").spaces);
     }
 }

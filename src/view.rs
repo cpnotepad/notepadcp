@@ -55,6 +55,7 @@ pub struct View {
     regions: BTreeMap<usize, usize>,
     rows: Vec<Row>,
     virtual_rows: bool,
+    scroll_beyond_end: bool,
     longest: usize,
     brace: Option<(usize, usize)>,
     brace_at: Option<(usize, u64)>,
@@ -80,6 +81,7 @@ impl Default for View {
             rows: vec![],
             regions: BTreeMap::new(),
             virtual_rows: false,
+            scroll_beyond_end: false,
             longest: 0,
             brace: None,
             brace_at: None,
@@ -203,7 +205,14 @@ impl View {
             .max(1.) as usize
     }
     fn max_y(&self, doc: &Document) -> f32 {
-        (self.count(doc) as f32 * self.height - (self.rect.h - BAR)).max(0.)
+        let count = self.count(doc);
+        let end = (count as f32 * self.height - (self.rect.h - BAR)).max(0.);
+        if self.scroll_beyond_end {
+            // The final visual row can reach the top without scrolling it away.
+            end.max(count.saturating_sub(1) as f32 * self.height)
+        } else {
+            end
+        }
     }
     fn max_x(&self) -> f32 {
         ((self.longest as f32 + 2.) * self.cell - (self.rect.w - self.gutter - BAR - 2. * PAD))
@@ -237,6 +246,7 @@ impl View {
         } + bookmark_width(prefs)
             + fold_width(prefs);
         self.rect = rect;
+        self.scroll_beyond_end = prefs.scroll_beyond_end;
         let cols = if prefs.wrap {
             ((rect.w - self.gutter - PAD * 2. - BAR) / self.cell)
                 .floor()

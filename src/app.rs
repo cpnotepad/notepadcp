@@ -234,6 +234,7 @@ pub struct Editor {
     pub closing: bool,
     pub panel_height: f32,
     pub preference_page: usize,
+    pub indentation_language: String,
 }
 impl Editor {
     pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
@@ -304,6 +305,7 @@ impl Editor {
             ),
             completion: None,
             preference_page: 0,
+            indentation_language: String::new(),
             pending_session: None,
             search,
             workspace: Workspace::default(),
@@ -492,18 +494,17 @@ impl Editor {
             .clone()
             .filter(|l| l == "text" || self.plugins.languages().any(|i| i.id == l));
         self.add_tab(Document::new_with_format(eol, encoding), name);
-        self.tab_mut().language = language;
+        self.set_tab_language(language);
     }
-    pub fn add_tab(&mut self, mut doc: Document, name: String) {
-        doc.set_tab_width(self.prefs.tab);
-        doc.set_insert_spaces(self.prefs.spaces);
-        doc.set_auto_indent(self.prefs.autoindent);
+    pub fn add_tab(&mut self, doc: Document, name: String) {
         self.next_id += 1;
         if self.pane_groups.is_none() && self.clone_visible() {
             self.secondary = None;
             self.right = false;
         }
-        self.tabs.push(Tab::new(self.next_id, doc, name));
+        let mut tab = Tab::new(self.next_id, doc, name);
+        tab.apply_indentation(&self.prefs, &self.plugins);
+        self.tabs.push(tab);
         self.current = self.tabs.len() - 1;
         self.register_in_pane(self.next_id);
         self.focus_editor = true;
@@ -529,11 +530,21 @@ impl Editor {
             .into_owned();
         self.add_tab(doc, name);
     }
+    pub fn set_tab_language(&mut self, language: Option<String>) {
+        let tab = &mut self.tabs[self.current];
+        if tab.language != language {
+            tab.language = language;
+            tab.syntax_rev = None;
+            tab.apply_indentation(&self.prefs, &self.plugins);
+            self.changed_settings = true;
+        }
+    }
+    pub(crate) fn refresh_indentation(&mut self, index: usize) {
+        self.tabs[index].apply_indentation(&self.prefs, &self.plugins);
+    }
     pub fn apply_settings(&mut self) {
         for t in &mut self.tabs {
-            t.doc.set_tab_width(self.prefs.tab);
-            t.doc.set_auto_indent(self.prefs.autoindent);
-            t.doc.set_insert_spaces(self.prefs.spaces);
+            t.apply_indentation(&self.prefs, &self.plugins);
             t.view.invalidate();
             t.syntax_rev = None;
         }

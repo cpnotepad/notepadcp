@@ -427,8 +427,7 @@ impl Editor {
                 self.answer_close(ui, false);
             }
             Action::Language(value) => {
-                self.tab_mut().language = value;
-                self.tab_mut().syntax_rev = None;
+                self.set_tab_language(value);
                 close(self, ui);
             }
             Action::Review(info) => {

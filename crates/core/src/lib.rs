@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug)]
 pub enum CoreError {
@@ -787,12 +788,12 @@ impl Document {
         if range.is_empty() {
             let line = self.line_index(range.start);
             let col = self.text[self.line_start(line)..range.start]
-                .chars()
+                .graphemes(true)
                 .fold(0, |col, c| {
-                    if c == '\t' {
+                    if c == "\t" {
                         col + self.tab_width - col % self.tab_width
                     } else {
-                        col + 1
+                        col + c.width().max(1)
                     }
                 });
             let s = if self.insert_spaces {

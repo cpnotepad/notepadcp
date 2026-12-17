@@ -237,6 +237,7 @@ impl Editor {
                     .jump(file.line.min(tab.doc.line_count() - 1), 0, false);
             }
             tab.reveal();
+            self.refresh_indentation(self.current);
         }
         self.group_pinned_tabs();
         if let Some(active) = active

@@ -1861,3 +1861,174 @@ fn cloned_renamed_document_remains_one_undo_session_and_search_buffer() {
     assert_eq!(data.files[0].path, renamed.canonicalize().unwrap());
     s.snapshot("shared-document-in-two-actual-tab-bars");
 }
+
+#[test]
+fn language_indentation_updates_real_editing_render_and_restart() {
+    use crate::preferences::Indentation;
+    let mut s = Desktop::new(1000., 620.);
+    let rust_profile = Indentation {
+        width: 4,
+        spaces: true,
+        auto_indent: false,
+    };
+    let py_profile = Indentation {
+        width: 8,
+        spaces: false,
+        auto_indent: true,
+    };
+    s.app.prefs.set_indentation("rust", Some(rust_profile));
+    s.app.prefs.set_indentation("python", Some(py_profile));
+    s.app.apply_settings();
+    s.open("main.rs", "汉e\u{301}👩‍💻");
+    assert_eq!(s.app.doc().tab_width(), 4);
+    let end = s.app.doc().text().len();
+    s.app.doc_mut().set_selection(end, end).unwrap();
+    s.key(Key::Tab);
+    assert_eq!(s.app.doc().text(), "汉e\u{301}👩‍💻   ");
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "汉e\u{301}👩‍💻");
+
+    s.open("main.py", "\t一");
+    assert_eq!(s.app.doc().tab_width(), 8);
+    let end = s.app.doc().text().len();
+    s.app.doc_mut().set_selection(end, end).unwrap();
+    s.settle();
+    let python_x = s.app.tab().view.caret_xy(s.app.doc()).0;
+    let before = s.app.doc().text().to_owned();
+    s.app.set_tab_language(Some("rust".into()));
+    s.settle();
+    assert_eq!(s.app.doc().tab_width(), 4);
+    assert!(s.app.tab().view.caret_xy(s.app.doc()).0 + 15. < python_x);
+    assert_eq!(s.app.doc().text(), before);
+    assert!(!s.app.doc().is_dirty());
+    s.key(Key::Enter);
+    let sep = s.app.doc().eol().as_str();
+    assert_eq!(s.app.doc().text(), format!("{before}{sep}"));
+    s.shortcut("mod-z");
+    s.app.set_tab_language(None);
+    s.key(Key::Enter);
+    assert_eq!(s.app.doc().text(), format!("{before}{sep}\t"));
+    s.key(Key::Tab);
+    assert_eq!(s.app.doc().text(), format!("{before}{sep}\t\t"));
+
+    s.app.prefs.set_indentation("python", None);
+    s.app.prefs.set_indentation(
+        "",
+        Some(Indentation {
+            width: 6,
+            spaces: true,
+            auto_indent: true,
+        }),
+    );
+    s.app.apply_settings();
+    assert_eq!(s.app.doc().tab_width(), 6);
+    assert_eq!(s.app.tabs[0].doc.tab_width(), 4);
+    assert!(s.app.save_settings());
+    let cfg = s.root.path().join("config");
+    let reopened = Editor::open(
+        cfg,
+        true,
+        vec![s.root.path().join("main.rs"), s.root.path().join("main.py")],
+    );
+    assert_eq!(reopened.prefs.indentation_for("rust"), rust_profile);
+    assert!(!reopened.prefs.language_indentation.contains_key("python"));
+    assert_eq!(reopened.tabs[0].doc.tab_width(), 4);
+    assert_eq!(reopened.doc().tab_width(), 6);
+}
+
+#[test]
+fn syntax_plugin_changes_refresh_indentation_without_reopening() {
+    use crate::preferences::Indentation;
+    let mut s = Desktop::new(920., 620.);
+    let custom = Indentation {
+        width: 11,
+        spaces: false,
+        auto_indent: false,
+    };
+    s.app.prefs.set_indentation("test-fixture", Some(custom));
+    s.open("inside.fixture", "  пример");
+    let initial = s.app.prefs.tab;
+    assert_eq!(s.app.doc().tab_width(), initial);
+    let file = s.root.path().join("language-manifest.json");
+    fs::write(&file, r#"{"api_version":1,"id":"fixture-syntax","name":"Fixture Syntax","version":"1.0.0","permissions":["syntax"],"languages":[{"id":"test-fixture","extensions":["fixture"],"keywords":["begin"]}]}"#).unwrap();
+
+    s.app.inspect_plugin(&file).unwrap();
+    s.app.finish_plugin_review().unwrap();
+    assert_eq!(s.app.doc().tab_width(), 11);
+    s.app.set_tab_language(Some("test-fixture".into()));
+    s.app.remove_plugin("fixture-syntax").unwrap();
+    assert_eq!(s.app.doc().tab_width(), initial);
+    assert_eq!(s.app.prefs.indentation_for("test-fixture"), custom);
+    s.app.inspect_plugin(&file).unwrap();
+    s.app.finish_plugin_review().unwrap();
+    assert_eq!(s.app.doc().tab_width(), 11);
+    assert_eq!(s.app.doc().text(), "  пример");
+    assert!(!s.app.doc().is_dirty());
+}
+
+#[test]
+fn optional_scroll_beyond_end_uses_real_pane_geometry_and_clamps_when_reset() {
+    let mut s = Desktop::new(900., 545.);
+    let contents = (0..96)
+        .map(|i| format!("line {i} · 用中文"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.open("scroll.txt", &contents);
+    let rect = s.app.tab().view.rect;
+    s.ctx.input.pointer = Some((rect.x + 130., rect.y + 70.));
+    s.ctx.input.scroll = 1_000_000.;
+    s.frame();
+    let standard_limit = s.app.tab().view.y;
+    assert!(standard_limit > 0.);
+    s.app.prefs.scroll_beyond_end = true;
+    s.settle();
+    s.ctx.input.scroll = 1_000_000.;
+    s.frame();
+    let expanded_limit = s.app.tab().view.y;
+    assert!(expanded_limit > standard_limit + rect.h / 2.);
+    assert_eq!(s.app.doc().text(), contents);
+    assert!(!s.app.doc().is_dirty());
+    s.app.prefs.scroll_beyond_end = false;
+    s.settle();
+    assert!((s.app.tab().view.y - standard_limit).abs() < 0.1);
+
+    // A single logical line can wrap into multiple visual rows, using the same limit.
+    s.app.doc_mut().insert(&"跨行 Word ".repeat(500));
+    s.app.prefs.wrap = true;
+    s.app.prefs.scroll_beyond_end = true;
+    s.app.apply_settings();
+    s.settle();
+    s.ctx.input.scroll = 1_000_000.;
+    s.frame();
+    assert!(s.app.tab().view.y > standard_limit);
+}
+
+#[test]
+fn indentation_settings_fit_compact_editor_and_preserve_selected_profile() {
+    use crate::preferences::Indentation;
+    let mut s = Desktop::new(620., 405.);
+    s.app.prefs.set_indentation(
+        "rust",
+        Some(Indentation {
+            width: 2,
+            spaces: true,
+            auto_indent: false,
+        }),
+    );
+    s.open("main.rs", "fn main() {}");
+    s.app.preference_page = 13;
+    s.app.indentation_language = "rust".into();
+    s.app.prompt(Modal::Settings);
+    s.snapshot("indentation-language");
+    assert_eq!(s.app.indentation_language, "rust");
+    assert_eq!(s.app.prefs.indentation_for("rust").width, 2);
+    assert_eq!(s.app.doc().tab_width(), 2);
+    s.click(220., 180.); // "Use default values" in the compact rendered dialog.
+    assert!(!s.app.prefs.language_indentation.contains_key("rust"));
+    assert_eq!(s.app.doc().tab_width(), s.app.prefs.tab);
+    assert!(!s.app.doc().is_dirty());
+    s.app.prefs.english = false;
+    s.app.indentation_language = "text".into();
+    s.snapshot("indentation-inherited");
+    assert!(!s.app.prefs.language_indentation.contains_key("text"));
+}

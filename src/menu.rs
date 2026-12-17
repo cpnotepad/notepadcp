@@ -500,7 +500,7 @@ impl Editor {
                     .checked(self.tab().language.is_none())
                     .clicked()
                 {
-                    self.tab_mut().language = None;
+                    self.set_tab_language(None);
                     self.editor_focus();
                 }
                 if ui
@@ -508,7 +508,7 @@ impl Editor {
                     .checked(self.tab().language.as_deref() == Some("text"))
                     .clicked()
                 {
-                    self.tab_mut().language = Some("text".into());
+                    self.set_tab_language(Some("text".into()));
                     self.editor_focus();
                 }
                 ui.menu_separator();
@@ -519,7 +519,7 @@ impl Editor {
                         .checked(self.tab().lang(&self.plugins) == lang)
                         .clicked()
                     {
-                        self.tab_mut().language = Some(lang);
+                        self.set_tab_language(Some(lang));
                         self.editor_focus();
                     }
                 }

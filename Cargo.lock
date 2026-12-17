@@ -1614,6 +1614,7 @@ dependencies = [
  "rustix 1.1.6",
  "tempfile",
  "unicode-segmentation",
+ "unicode-width",
  "windows-sys 0.61.2",
 ]
 

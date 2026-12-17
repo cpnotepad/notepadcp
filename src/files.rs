@@ -574,6 +574,7 @@ impl Editor {
                 .into_owned();
             tab.syntax_rev = None;
             tab.backed_up = None;
+            self.refresh_indentation(index);
             self.prefs.recent.retain(|p| p != &previous);
             self.closed.retain(|p| p != &previous);
             self.prefs.touch(&target);
@@ -615,6 +616,7 @@ impl Editor {
                 .into_owned();
             self.tab_mut().name = name;
             self.tab_mut().syntax_rev = None;
+            self.refresh_indentation(self.current);
             self.prefs.touch(&path);
             self.changed_settings = true;
         }
@@ -836,15 +838,13 @@ impl Editor {
                 for &line in self.doc().bookmarks() {
                     doc.toggle_bookmark(line);
                 }
-                doc.set_tab_width(self.prefs.tab);
-                doc.set_insert_spaces(self.prefs.spaces);
-                doc.set_auto_indent(self.prefs.autoindent);
                 let tab = self.tab_mut();
                 tab.doc = doc;
                 tab.syntax_rev = None;
                 tab.folded.clear();
                 tab.view.invalidate();
                 tab.reveal();
+                self.refresh_indentation(self.current);
                 self.remove_snapshot(self.current);
                 self.changed_settings = true;
                 self.notify(self.tr("已从磁盘重新载入", "Reloaded from disk"));

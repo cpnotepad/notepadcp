@@ -335,3 +335,17 @@ fn rename_respects_windows_share_locks() {
     doc.rename_file(&target).unwrap();
     assert!(!source.exists() && target.is_file());
 }
+
+#[test]
+fn tab_spaces_align_on_visual_grapheme_columns_without_rewriting_text() {
+    let mut doc = Document::from_text("汉e\u{301}👩‍💻");
+    doc.set_tab_width(4);
+    doc.set_insert_spaces(true);
+    let end = doc.text().len();
+    doc.set_selection(end, end).unwrap();
+    doc.indent();
+    // Display columns: CJK 2, combining sequence 1, ZWJ emoji 2; 5 -> 8.
+    assert_eq!(doc.text(), "汉e\u{301}👩‍💻   ");
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "汉e\u{301}👩‍💻");
+}
