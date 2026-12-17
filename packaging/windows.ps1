@@ -67,13 +67,16 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     $marker = Join-Path $root '.notepadcp-package'
     $un = Join-Path $root 'Uninstall.exe'
     $sentinel = Join-Path $root 'preserve-for-test.txt'
+    $readme = Join-Path $root 'README.md'
+    $owned = 'NotepadCP-Installer-v1'
     $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Expected).Hash
     foreach ($pass in 1,2) {
         $proc = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
         if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
             -not (Test-Path -LiteralPath $un -PathType Leaf) -or
             -not (Test-Path -LiteralPath $key) -or
-            (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash) {
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
+            [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned) {
             throw "Installer pass $pass did not install the expected application."
         }
         if ($pass -eq 1) {
@@ -82,8 +85,78 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             throw 'Reinstall changed an unrelated file.'
         }
     }
+    # Emulate a working older image that is byte-distinct, and a registered
+    # legacy marker. Appending non-executed overlay bytes leaves the PE runnable.
+    $oldVersion = (Get-ItemProperty -LiteralPath $key).DisplayVersion
+    [IO.File]::WriteAllText($marker, "NotepadCP $oldVersion", [Text.Encoding]::ASCII)
+    [IO.File]::AppendAllText($binary, 'NotepadCP-rollback-smoke-overlay', [Text.Encoding]::ASCII)
+    [IO.File]::AppendAllText($readme, 'NotepadCP-old-document-fixture', [Text.Encoding]::ASCII)
+    $before = @{}
+    foreach ($file in @($binary, $readme, $marker, $un, $sentinel)) {
+        $before[$file] = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+    }
+    foreach ($arguments in @('/S /WAITPID=-1',('/S /WAITPID=' + $PID))) {
+        $failed = Start-Process -FilePath $Setup -ArgumentList $arguments -Wait -PassThru
+        if ($failed.ExitCode -eq 0) { throw "Invalid or unrelated WAITPID was accepted: $arguments" }
+    }
+    $beforePaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
+    foreach ($hold in @($binary, $readme)) {
+        $locked = [IO.File]::Open($hold, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            $failed = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+            if ($failed.ExitCode -ne 1) { throw "Expected fully rolled-back failure for locked $hold; got $($failed.ExitCode)" }
+        } finally { $locked.Dispose() }
+        foreach ($file in $before.Keys) {
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $before[$file]) {
+                throw "Failed upgrade changed the old file: $file"
+            }
+        }
+        $afterPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
+        if (@(Compare-Object $beforePaths $afterPaths).Count -ne 0) { throw 'A failed upgrade left a temporary file or removed an unrelated file.' }
+        if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -cne $oldVersion) { throw 'Failed upgrade changed Windows registration.' }
+    }
     [IO.Directory]::CreateDirectory($Scratch) | Out-Null
+    $waitProfile = Join-Path $Scratch 'waitpid-profile'
+    [IO.Directory]::CreateDirectory($waitProfile) | Out-Null
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $binary
+    $start.WorkingDirectory = $root
+    $start.UseShellExecute = $false
+    $start.EnvironmentVariables['NOTEPADCP_CONFIG_DIR'] = $waitProfile
+    $editor = [Diagnostics.Process]::Start($start)
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 100
+            $editor.Refresh()
+            if ($editor.HasExited) { throw 'Previous editor exited unexpectedly.' }
+        } while ($editor.MainWindowHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
+        if ($editor.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Could not see the previous editor window.' }
+        $updater = Start-Process -FilePath $Setup -ArgumentList "/S /WAITPID=$($editor.Id)" -PassThru
+        try {
+            if ($updater.WaitForExit(800)) { throw "Installer did not wait for the live editor: $($updater.ExitCode)" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $before[$binary]) { throw 'Installer wrote before the editor exited.' }
+            if (-not $editor.CloseMainWindow() -or -not $editor.WaitForExit(10000)) { throw 'Could not close smoke-test editor.' }
+            if (-not $updater.WaitForExit(25000) -or $updater.ExitCode -ne 0) { throw 'Upgrade did not complete after the editor exited.' }
+        } finally {
+            $null = $updater.WaitForExit(18000)
+            $updater.Dispose()
+        }
+    } finally {
+        if (-not $editor.HasExited) { $null = $editor.CloseMainWindow(); $null = $editor.WaitForExit(5000) }
+        $editor.Dispose()
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
+        [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned -or
+        [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
+        throw 'Upgrade did not publish the new application and preserve the unrelated fixture.'
+    }
     Test-NotepadCPGui $binary $Scratch
+    [IO.File]::WriteAllText($marker, 'not-our-marker', [Text.Encoding]::ASCII)
+    $refused = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
+    if ($refused.ExitCode -eq 0 -or [IO.File]::ReadAllText($marker) -cne 'not-our-marker' -or
+        -not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Uninstaller accepted an unrelated ownership marker.' }
+    [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
     $proc = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
     if ($proc.ExitCode -ne 0) { throw "Uninstaller exited with code $($proc.ExitCode)." }
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -96,7 +169,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
         (Test-Path -LiteralPath $key) -or [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
         throw 'Uninstall did not remove owned files or did not preserve the unrelated fixture.'
     }
-    Write-Host 'Windows installer smoke passed (install, same-version reinstall, launch, uninstall and preserve unrelated file).'
+    Write-Host 'Windows installer smoke passed (install, same-version reinstall, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, uninstall and preservation).'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -143,7 +216,7 @@ try {
         throw 'Missing required bundled text-tools plugin manifest.'
     }
     New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
-    foreach ($doc in @('BUILD.md','USAGE.md','USAGE.zh-CN.md','plugins.md','plugin-porting.md','compatibility.md','preferences-matrix.md')) {
+    foreach ($doc in @('BUILD.md','USAGE.md','USAGE.zh-CN.md','plugins.md','plugin-porting.md','compatibility.md','preferences-matrix.md','windows-updates.md')) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $repo 'docs') $doc) -Destination (Join-Path $stage 'docs')
     }
     if (-not $SkipGuiSmoke) { Test-NotepadCPGui (Join-Path $stage 'NotepadCP.exe') $work }

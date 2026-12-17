@@ -1,6 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !ifndef PAYLOAD
   !error "Define PAYLOAD as an absolute path to the staged portable files."
@@ -52,33 +53,147 @@ LangString ShortcutName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
 Var IconSectionFlags
 
+
+!define PackageMarker "NotepadCP-Installer-v1"
+Var StageDir
+Var Committed
+Var PendingRestore
+Var InstallMutex
+Var WaitPid
+Var PidHandle
+Var ExistingInstall
+Var FreshDestination
+
+!macro SafeDirectory PATH FAILURE
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    ${If} $1 != 2
+    ${AndIf} $1 != 3
+      Goto ${FAILURE}
+    ${EndIf}
+  ${Else}
+    IntOp $0 $0 & 0x410
+    StrCmp $0 16 +2
+    Goto ${FAILURE}
+  ${EndIf}
+!macroend
+!macro BackupItem DIR NAME
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\${DIR}${NAME}") i.r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    ${If} $1 != 2
+    ${AndIf} $1 != 3
+      Goto transaction_failed
+    ${EndIf}
+  ${Else}
+    IntOp $0 $0 & 0x411
+    StrCmp $0 0 +2
+    Goto transaction_failed
+    System::Call 'kernel32::CopyFileW(w "$INSTDIR\${DIR}${NAME}", w "$StageDir\old\${DIR}${NAME}", i 1) i.r0'
+    StrCmp $0 0 transaction_failed
+  ${EndIf}
+!macroend
+!macro PromoteItem N DIR NAME SRC
+  System::Call 'kernel32::MoveFileExW(w "$StageDir\new\${DIR}${SRC}", w "$INSTDIR\${DIR}${NAME}", i 9) i.r0'
+  StrCmp $0 0 transaction_failed
+  StrCpy $Committed ${N}
+!macroend
+!macro UndoItem N DIR NAME
+  ${If} $Committed >= ${N}
+    ${If} ${FileExists} "$StageDir\old\${DIR}${NAME}"
+      System::Call 'kernel32::MoveFileExW(w "$StageDir\old\${DIR}${NAME}", w "$INSTDIR\${DIR}${NAME}", i 9) i.r0'
+      ${If} $0 == 0
+        StrCpy $PendingRestore 1
+      ${EndIf}
+    ${Else}
+      ClearErrors
+      Delete "$INSTDIR\${DIR}${NAME}"
+      ${If} ${Errors}
+        StrCpy $PendingRestore 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+!macro ClearItem DIR NAME SRC
+  Delete "$StageDir\new\${DIR}${SRC}"
+  Delete "$StageDir\old\${DIR}${NAME}"
+!macroend
+
+Function ClearTransaction
+  StrCmp $StageDir "" cleanup_done
+  !insertmacro ClearItem "" "NotepadCP.exe" "NotepadCP.new.exe"
+  !insertmacro ClearItem "" "LICENSE" "LICENSE"
+  !insertmacro ClearItem "" "README.md" "README.md"
+  !insertmacro ClearItem "" "README.zh-CN.md" "README.zh-CN.md"
+  !insertmacro ClearItem "licenses\" "Apache-2.0.txt" "Apache-2.0.txt"
+  !insertmacro ClearItem "licenses\" "CPUI-NOTICE" "CPUI-NOTICE"
+  !insertmacro ClearItem "licenses\" "THIRD-PARTY-NOTICES.txt" "THIRD-PARTY-NOTICES.txt"
+  !insertmacro ClearItem "plugins\" "notepadcp-core-themes.json" "notepadcp-core-themes.json"
+  !insertmacro ClearItem "plugins\" "notepadcp-syntax.json" "notepadcp-syntax.json"
+  !insertmacro ClearItem "plugins\" "notepadcp-themes.json" "notepadcp-themes.json"
+  !insertmacro ClearItem "plugins\" "notepadcp-text-tools.json" "notepadcp-text-tools.json"
+  !insertmacro ClearItem "docs\" "plugins.md" "plugins.md"
+  !insertmacro ClearItem "docs\" "compatibility.md" "compatibility.md"
+  !insertmacro ClearItem "docs\" "BUILD.md" "BUILD.md"
+  !insertmacro ClearItem "docs\" "USAGE.md" "USAGE.md"
+  !insertmacro ClearItem "docs\" "USAGE.zh-CN.md" "USAGE.zh-CN.md"
+  !insertmacro ClearItem "docs\" "plugin-porting.md" "plugin-porting.md"
+  !insertmacro ClearItem "docs\" "preferences-matrix.md" "preferences-matrix.md"
+  !insertmacro ClearItem "docs\" "windows-updates.md" "windows-updates.md"
+  !insertmacro ClearItem "" "Uninstall.exe" "Uninstall.exe"
+  !insertmacro ClearItem "" ".notepadcp-package" ".notepadcp-package"
+  RMDir "$StageDir\new\docs"
+  RMDir "$StageDir\new\licenses"
+  RMDir "$StageDir\new\plugins"
+  RMDir "$StageDir\old\docs"
+  RMDir "$StageDir\old\licenses"
+  RMDir "$StageDir\old\plugins"
+  RMDir "$StageDir\new"
+  RMDir "$StageDir\old"
+  RMDir "$StageDir"
+  cleanup_done:
+FunctionEnd
+
 Section "$(CoreName)" SEC_MAIN
   SectionIn RO
-  SetOutPath "$INSTDIR"
-  ; Stage to a sibling and atomically replace the old EXE without killing it.
+  StrCpy $Committed 0
+  StrCpy $PendingRestore 0
+  StrCpy $StageDir ""
+  StrCpy $FreshDestination 0
   ClearErrors
+  CreateDirectory "$INSTDIR"
+  IfErrors transaction_failed
+  !insertmacro SafeDirectory "$INSTDIR" transaction_failed
+  !insertmacro SafeDirectory "$INSTDIR\licenses" transaction_failed
+  !insertmacro SafeDirectory "$INSTDIR\plugins" transaction_failed
+  !insertmacro SafeDirectory "$INSTDIR\docs" transaction_failed
+  GetTempFileName $1 "$INSTDIR"
+  IfErrors transaction_failed
+  Delete "$1"
+  IfErrors transaction_failed
+  System::Call 'kernel32::CreateDirectoryW(w r1, p 0) i.r0'
+  StrCmp $0 0 transaction_failed
+  StrCpy $StageDir $1
+  CreateDirectory "$StageDir\old\licenses"
+  CreateDirectory "$StageDir\old\plugins"
+  CreateDirectory "$StageDir\old\docs"
+  IfErrors transaction_failed
+  SetOutPath "$StageDir\new"
   File /oname=NotepadCP.new.exe "${PAYLOAD}${NCP_SOURCE_SEP}NotepadCP.exe"
-  IfErrors replace_failed
-  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\NotepadCP.new.exe", w "$INSTDIR\NotepadCP.exe", i 9) i .r0'
-  StrCmp $0 0 replace_failed
-  ClearErrors
-  FileOpen $0 "$INSTDIR\.notepadcp-package" w
-  IfErrors write_failed
-  FileWrite $0 "NotepadCP ${VERSION}"
-  FileClose $0
   File "${PAYLOAD}${NCP_SOURCE_SEP}LICENSE"
   File "${PAYLOAD}${NCP_SOURCE_SEP}README.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}README.zh-CN.md"
-  SetOutPath "$INSTDIR\licenses"
+  SetOutPath "$StageDir\new\licenses"
   File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}Apache-2.0.txt"
   File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}CPUI-NOTICE"
   File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}THIRD-PARTY-NOTICES.txt"
-  SetOutPath "$INSTDIR\plugins"
+  SetOutPath "$StageDir\new\plugins"
   File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-core-themes.json"
   File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-syntax.json"
   File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-themes.json"
   File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-text-tools.json"
-  SetOutPath "$INSTDIR\docs"
+  SetOutPath "$StageDir\new\docs"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}plugins.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}compatibility.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}BUILD.md"
@@ -86,11 +201,68 @@ Section "$(CoreName)" SEC_MAIN
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}USAGE.zh-CN.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}plugin-porting.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}preferences-matrix.md"
-  IfErrors write_failed
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}windows-updates.md"
 
+  SetOutPath "$StageDir\new"
+  WriteUninstaller "$StageDir\new\Uninstall.exe"
+  IfErrors transaction_failed
+  FileOpen $0 "$StageDir\new\.notepadcp-package" w
+  IfErrors transaction_failed
+  FileWrite $0 "${PackageMarker}"
+  FileClose $0
+  IfErrors transaction_failed
+  !insertmacro BackupItem "" "NotepadCP.exe"
+  !insertmacro BackupItem "" "LICENSE"
+  !insertmacro BackupItem "" "README.md"
+  !insertmacro BackupItem "" "README.zh-CN.md"
+  !insertmacro BackupItem "licenses\" "Apache-2.0.txt"
+  !insertmacro BackupItem "licenses\" "CPUI-NOTICE"
+  !insertmacro BackupItem "licenses\" "THIRD-PARTY-NOTICES.txt"
+  !insertmacro BackupItem "plugins\" "notepadcp-core-themes.json"
+  !insertmacro BackupItem "plugins\" "notepadcp-syntax.json"
+  !insertmacro BackupItem "plugins\" "notepadcp-themes.json"
+  !insertmacro BackupItem "plugins\" "notepadcp-text-tools.json"
+  !insertmacro BackupItem "docs\" "plugins.md"
+  !insertmacro BackupItem "docs\" "compatibility.md"
+  !insertmacro BackupItem "docs\" "BUILD.md"
+  !insertmacro BackupItem "docs\" "USAGE.md"
+  !insertmacro BackupItem "docs\" "USAGE.zh-CN.md"
+  !insertmacro BackupItem "docs\" "plugin-porting.md"
+  !insertmacro BackupItem "docs\" "preferences-matrix.md"
+  !insertmacro BackupItem "docs\" "windows-updates.md"
+  !insertmacro BackupItem "" "Uninstall.exe"
+  !insertmacro BackupItem "" ".notepadcp-package"
+  StrCmp $ExistingInstall 1 +2
+  StrCpy $FreshDestination 1
+  CreateDirectory "$INSTDIR\licenses"
+  CreateDirectory "$INSTDIR\plugins"
+  CreateDirectory "$INSTDIR\docs"
+  IfErrors transaction_failed
+  ; Locked running executable fails before any file is replaced.
+  !insertmacro PromoteItem 1 "" "NotepadCP.exe" "NotepadCP.new.exe"
+  !insertmacro PromoteItem 2 "" "LICENSE" "LICENSE"
+  !insertmacro PromoteItem 3 "" "README.md" "README.md"
+  !insertmacro PromoteItem 4 "" "README.zh-CN.md" "README.zh-CN.md"
+  !insertmacro PromoteItem 5 "licenses\" "Apache-2.0.txt" "Apache-2.0.txt"
+  !insertmacro PromoteItem 6 "licenses\" "CPUI-NOTICE" "CPUI-NOTICE"
+  !insertmacro PromoteItem 7 "licenses\" "THIRD-PARTY-NOTICES.txt" "THIRD-PARTY-NOTICES.txt"
+  !insertmacro PromoteItem 8 "plugins\" "notepadcp-core-themes.json" "notepadcp-core-themes.json"
+  !insertmacro PromoteItem 9 "plugins\" "notepadcp-syntax.json" "notepadcp-syntax.json"
+  !insertmacro PromoteItem 10 "plugins\" "notepadcp-themes.json" "notepadcp-themes.json"
+  !insertmacro PromoteItem 11 "plugins\" "notepadcp-text-tools.json" "notepadcp-text-tools.json"
+  !insertmacro PromoteItem 12 "docs\" "plugins.md" "plugins.md"
+  !insertmacro PromoteItem 13 "docs\" "compatibility.md" "compatibility.md"
+  !insertmacro PromoteItem 14 "docs\" "BUILD.md" "BUILD.md"
+  !insertmacro PromoteItem 15 "docs\" "USAGE.md" "USAGE.md"
+  !insertmacro PromoteItem 16 "docs\" "USAGE.zh-CN.md" "USAGE.zh-CN.md"
+  !insertmacro PromoteItem 17 "docs\" "plugin-porting.md" "plugin-porting.md"
+  !insertmacro PromoteItem 18 "docs\" "preferences-matrix.md" "preferences-matrix.md"
+  !insertmacro PromoteItem 19 "docs\" "windows-updates.md" "windows-updates.md"
+  !insertmacro PromoteItem 20 "" "Uninstall.exe" "Uninstall.exe"
+  !insertmacro PromoteItem 21 "" ".notepadcp-package" ".notepadcp-package"
   SetOutPath "$INSTDIR"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  IfErrors write_failed
+  Call ClearTransaction
+  ClearErrors
   CreateDirectory "$SMPROGRAMS\NotepadCP"
   CreateShortcut "$SMPROGRAMS\NotepadCP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "" "$INSTDIR\NotepadCP.exe" 0
   CreateShortcut "$SMPROGRAMS\NotepadCP\Uninstall NotepadCP.lnk" "$INSTDIR\Uninstall.exe"
@@ -102,16 +274,48 @@ Section "$(CoreName)" SEC_MAIN
   WriteRegStr HKCU "${UninstallKey}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UninstallKey}" "NoModify" 1
   WriteRegDWORD HKCU "${UninstallKey}" "NoRepair" 1
-  Goto main_done
+  IfErrors integration_warning main_done
+  integration_warning:
+    DetailPrint "Payload installed; Windows shortcut or registration may be incomplete."
+    Goto main_done
 
-  replace_failed:
-    Delete "$INSTDIR\NotepadCP.new.exe"
-    MessageBox MB_ICONSTOP|MB_OK "Couldn't replace NotepadCP.exe. Close all NotepadCP windows and try again." /SD IDOK
+  transaction_failed:
+    SetOutPath "$LOCALAPPDATA"
+  !insertmacro UndoItem 21 "" ".notepadcp-package"
+  !insertmacro UndoItem 20 "" "Uninstall.exe"
+  !insertmacro UndoItem 19 "docs\" "windows-updates.md"
+  !insertmacro UndoItem 18 "docs\" "preferences-matrix.md"
+  !insertmacro UndoItem 17 "docs\" "plugin-porting.md"
+  !insertmacro UndoItem 16 "docs\" "USAGE.zh-CN.md"
+  !insertmacro UndoItem 15 "docs\" "USAGE.md"
+  !insertmacro UndoItem 14 "docs\" "BUILD.md"
+  !insertmacro UndoItem 13 "docs\" "compatibility.md"
+  !insertmacro UndoItem 12 "docs\" "plugins.md"
+  !insertmacro UndoItem 11 "plugins\" "notepadcp-text-tools.json"
+  !insertmacro UndoItem 10 "plugins\" "notepadcp-themes.json"
+  !insertmacro UndoItem 9 "plugins\" "notepadcp-syntax.json"
+  !insertmacro UndoItem 8 "plugins\" "notepadcp-core-themes.json"
+  !insertmacro UndoItem 7 "licenses\" "THIRD-PARTY-NOTICES.txt"
+  !insertmacro UndoItem 6 "licenses\" "CPUI-NOTICE"
+  !insertmacro UndoItem 5 "licenses\" "Apache-2.0.txt"
+  !insertmacro UndoItem 4 "" "README.zh-CN.md"
+  !insertmacro UndoItem 3 "" "README.md"
+  !insertmacro UndoItem 2 "" "LICENSE"
+  !insertmacro UndoItem 1 "" "NotepadCP.exe"
+    StrCmp $PendingRestore 1 restoration_pending
+    Call ClearTransaction
+    StrCmp $FreshDestination 1 0 +4
+    RMDir "$INSTDIR\licenses"
+    RMDir "$INSTDIR\plugins"
+    RMDir "$INSTDIR\docs"
+    RMDir "$INSTDIR"
+    MessageBox MB_ICONSTOP|MB_OK "NotepadCP was not updated. Close it and check that the installation folder is writable before retrying." /SD IDOK
     SetErrorLevel 1
     Abort
-  write_failed:
-    MessageBox MB_ICONSTOP|MB_OK "Couldn't finish writing the installed files. Verify that the folder is writable and try again." /SD IDOK
-    SetErrorLevel 1
+  restoration_pending:
+    DetailPrint "Rollback files kept in $StageDir\old"
+    MessageBox MB_ICONSTOP|MB_OK "Could not restore all files. Previous files were preserved in $StageDir\old for recovery." /SD IDOK
+    SetErrorLevel 2
     Abort
   main_done:
 SectionEnd
@@ -131,30 +335,141 @@ Section /o "$(ShortcutName)" SEC_DESKTOP
   desktop_done:
 SectionEnd
 
+!macro CheckOwnership
+  StrCpy $0 0
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\.notepadcp-package") i.r1'
+  IntCmp $1 -1 owner_done 0 0
+  IntOp $1 $1 & 0x410
+  IntCmp $1 0 0 owner_done owner_done
+  ClearErrors
+  FileOpen $1 "$INSTDIR\.notepadcp-package" r
+  IfErrors owner_done
+  FileSeek $1 0 END $2
+  FileSeek $1 0 SET
+  FileRead $1 $3 96
+  FileClose $1
+  StrLen $4 $3
+  IntCmp $2 $4 0 owner_done owner_done
+  StrCmpS $3 "${PackageMarker}" owner_ok
+  StrCmpS $3 "${PackageMarker}$\n" owner_ok
+  ReadRegStr $4 HKCU "${UninstallKey}" "DisplayName"
+  StrCmpS $4 "NotepadCP" 0 owner_done
+  ReadRegStr $4 HKCU "${UninstallKey}" "InstallLocation"
+  StrCmp $4 "$INSTDIR" 0 owner_done
+  ReadRegStr $4 HKCU "${UninstallKey}" "DisplayVersion"
+  StrCmp $4 "" owner_done
+  StrCmpS $3 "NotepadCP $4" 0 owner_done
+  owner_ok:
+    StrCpy $0 1
+  owner_done:
+!macroend
+
 Function .onInit
   SetShellVarContext current
   SetRegView 64
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\NotepadCP"
-  ; Never install over an unrelated directory (even if /D= was supplied).
-  IfFileExists "$INSTDIR\.notepadcp-package" owned
-  IfFileExists "$INSTDIR\*.*" 0 clean
-  MessageBox MB_ICONSTOP|MB_OK "The target folder already exists and isn't a NotepadCP installer folder. Move it aside before continuing." /SD IDOK
-  Abort
+  StrCpy $ExistingInstall 0
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\NotepadCP.InstallTransaction") p.r0 ?e'
+  Pop $1
+  StrCpy $InstallMutex $0
+  StrCmp $InstallMutex 0 setup_busy
+  StrCmp $1 183 setup_busy
+  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" unrelated
+  !insertmacro SafeDirectory "$INSTDIR" unrelated
+  !insertmacro CheckOwnership
+  StrCmp $0 1 owned
+  IfFileExists "$INSTDIR\*.*" unrelated
+  Goto ready
   owned:
+    StrCpy $ExistingInstall 1
     ReadRegDWORD $0 HKCU "${UninstallKey}" "DesktopShortcut"
-    StrCmp $0 1 0 clean
-    IfFileExists "$DESKTOP\NotepadCP.lnk" 0 clean
+    StrCmp $0 1 0 ready
+    IfFileExists "$DESKTOP\NotepadCP.lnk" 0 ready
     SectionGetFlags ${SEC_DESKTOP} $IconSectionFlags
     IntOp $IconSectionFlags $IconSectionFlags | 1
     SectionSetFlags ${SEC_DESKTOP} $IconSectionFlags
-  clean:
+  ready:
+    Call WaitForEditor
+    Return
+  unrelated:
+    MessageBox MB_ICONSTOP|MB_OK "The target folder is not a recognized NotepadCP installation. Existing files were not changed." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  setup_busy:
+    MessageBox MB_ICONSTOP|MB_OK "Another NotepadCP setup is running. Try again when it finishes." /SD IDOK
+    SetErrorLevel 1
+    Abort
+FunctionEnd
+
+Function WaitForEditor
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} "$0" "/WAITPID=" $WaitPid
+  IfErrors wait_done
+  StrLen $0 $WaitPid
+  IntCmp $0 1 0 wait_failed 0
+  IntCmp $0 9 0 0 wait_failed
+  StrCpy $1 $WaitPid 1
+  StrCmp $1 "0" wait_failed
+  StrCpy $2 0
+  digits:
+    StrCpy $1 $WaitPid 1 $2
+    StrCmp $1 "" open_wait
+    StrCmp $1 "0" next_digit
+    StrCmp $1 "1" next_digit
+    StrCmp $1 "2" next_digit
+    StrCmp $1 "3" next_digit
+    StrCmp $1 "4" next_digit
+    StrCmp $1 "5" next_digit
+    StrCmp $1 "6" next_digit
+    StrCmp $1 "7" next_digit
+    StrCmp $1 "8" next_digit
+    StrCmp $1 "9" next_digit
+    Goto wait_failed
+  next_digit:
+    IntOp $2 $2 + 1
+    Goto digits
+  open_wait:
+    StrCpy $0 $WaitPid
+    System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r0) p.r1 ?e'
+    Pop $2
+    StrCpy $PidHandle $1
+    StrCmp $PidHandle 0 0 identify
+    StrCmp $2 87 wait_done wait_failed
+  identify:
+    StrCpy $0 $PidHandle
+    StrCpy $2 ${NSIS_MAX_STRLEN}
+    System::Call 'kernel32::QueryFullProcessImageNameW(p r0, i 0, w .r1, *i r2) i.r3'
+    StrCmp $3 0 close_failed
+    StrCmp $1 "$INSTDIR\NotepadCP.exe" 0 close_failed
+    System::Call 'kernel32::WaitForSingleObject(p r0, i 15000) i.r2'
+    System::Call 'kernel32::CloseHandle(p r0)'
+    StrCmp $2 0 wait_done wait_failed
+  close_failed:
+    System::Call 'kernel32::CloseHandle(p r0)'
+  wait_failed:
+    MessageBox MB_ICONSTOP|MB_OK "Could not confirm that the specified NotepadCP process exited. Close the editor and rerun setup." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  wait_done:
 FunctionEnd
 
 Function un.onInit
   SetShellVarContext current
   SetRegView 64
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\NotepadCP.InstallTransaction") p.r0 ?e'
+  Pop $1
+  StrCpy $InstallMutex $0
+  StrCmp $InstallMutex 0 wrong_folder
+  StrCmp $1 183 wrong_folder
   StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\NotepadCP" 0 wrong_folder
-  IfFileExists "$INSTDIR\.notepadcp-package" owned
+  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" wrong_folder
+  !insertmacro SafeDirectory "$INSTDIR" wrong_folder
+  !insertmacro SafeDirectory "$INSTDIR\docs" wrong_folder
+  !insertmacro SafeDirectory "$INSTDIR\licenses" wrong_folder
+  !insertmacro SafeDirectory "$INSTDIR\plugins" wrong_folder
+  !insertmacro CheckOwnership
+  StrCmp $0 1 owned
   wrong_folder:
     MessageBox MB_ICONSTOP|MB_OK "This uninstaller isn't in a recognized NotepadCP installation folder." /SD IDOK
     SetErrorLevel 1
@@ -163,6 +478,12 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  !insertmacro SafeDirectory "$INSTDIR" uninstall_failed
+  !insertmacro SafeDirectory "$INSTDIR\docs" uninstall_failed
+  !insertmacro SafeDirectory "$INSTDIR\licenses" uninstall_failed
+  !insertmacro SafeDirectory "$INSTDIR\plugins" uninstall_failed
+  !insertmacro CheckOwnership
+  StrCmp $0 1 0 uninstall_failed
   ClearErrors
   IfFileExists "$INSTDIR\NotepadCP.exe" 0 remove_payload
   Delete "$INSTDIR\NotepadCP.exe"
@@ -185,6 +506,7 @@ Section "Uninstall"
   Delete "$INSTDIR\docs\USAGE.zh-CN.md"
   Delete "$INSTDIR\docs\plugin-porting.md"
   Delete "$INSTDIR\docs\preferences-matrix.md"
+  Delete "$INSTDIR\docs\windows-updates.md"
   ; Deliberately nonrecursive: custom plugins, settings and unrelated files survive.
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR\plugins"
