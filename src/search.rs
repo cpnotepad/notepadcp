@@ -880,6 +880,7 @@ impl Editor {
             "选区替换过大或超过 2048 处，未修改文档",
             "Selection replacement exceeds the size or 2048-edit limit; document unchanged",
         );
+        let mut failed = false;
         let matches = scan_in(text, scope.clone(), |at| {
             re.captures_at(text, at)
                 .map(|c| (c.get(0).expect("capture zero").range(), c))
@@ -895,8 +896,8 @@ impl Editor {
                         .saturating_add(replacement.len())
                         > REPLACE_MAX)
             {
-                self.notify(limit);
-                return;
+                failed = true;
+                break;
             }
             let value = if options.regex {
                 let mut out = String::new();
@@ -907,10 +908,14 @@ impl Editor {
             };
             size = size.saturating_sub(r.len()).saturating_add(value.len());
             if size > REPLACE_MAX {
-                self.notify(limit);
-                return;
+                failed = true;
+                break;
             }
             edits.push((r, value));
+        }
+        if failed {
+            self.notify(limit);
+            return;
         }
         let count = edits.len();
         if count == 0 {
