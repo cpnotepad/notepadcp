@@ -99,7 +99,13 @@ Use **New Document** preferences to add one separate blank tab at startup or
 derive untitled labels from the first line. **Rename…** on an untitled tab
 changes just its display name and overrides the first-line label. Leave it
 blank to restore automatic naming. Neither setting chooses a save path.
-**Editing 2** can disable line copy/cut when there is no selection.
+**Editing 2** can disable line copy/cut when there is no selection. For
+wrapped lines, **Default** starts continuations at the left, **Align** keeps
+the line's leading indentation, and **Indent** adds one more tab stop. On
+narrow views, the continuation is capped so there is still room for text.
+**View → Show Symbol** can display spaces/tabs and line endings separately.
+Choose a badge or plain label for line endings. These options only change
+the display, never the text or line endings on disk.
 **Recent Files** can appear inline or in a submenu; shortening its labels
 doesn't change the underlying paths.
 

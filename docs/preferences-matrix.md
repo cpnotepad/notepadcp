@@ -8,7 +8,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Toolbar | Visibility with independent light/dark size and original classic/outline icon choice | Filled icon set, custom icon colors, button sets and ordering |
 | Tab Bar | Top, bottom and rotated left rails; wrapping; independent split-view bars; small tabs; alternate status symbols; active indicator and inactive tint; pin and close visibility; drag lock, keyboard reordering, label limits, and optional last-document exit | Wrapping is capped to retain an editor viewport. Appearance controls are independently saved per light/dark mode; placement and behavior are shared |
 | Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
-| Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row and line copy/cut without a selection | Wrap indent modes and selected-text drag settings |
+| Editing 2 | Wrapping with default, aligned, or indented continuation; current-line background or adjustable frame; 0–3 px carets or grapheme-width blocks; steady/blinking caret; optional keep selection on right-click, scroll beyond the last visual row, and line copy/cut without a selection | Selected-text drag settings |
 | Dark Mode | System-following or explicit mode; independent light/dark theme families and toolbar/tab appearance | Notepad++ color presets and Win32 rendering options are not exact equivalents |
 | Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
 | New Document | Default line endings, encoding and syntax mode; optional blank startup tab and first-line untitled labels | Opened ANSI-to-UTF-8 policy and fallback language for unknown opened files |
@@ -30,7 +30,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | MISC. | File Status Auto-Detection for the active file/all open files/off, prompt or silent reload for clean documents, optional move to end | Change history, tray and platform-specific settings |
 | Style Configurator | Existing theme and lexer palette selection; JSON theme authoring | Full per-language/per-token live style editor and XML compatibility |
 | Shortcut Mapper | Existing command keyboard mapper with conflict detection | Additional key-per-command, legacy XML, macro/plugin-specific remapping unless implemented separately |
-| Other toggles and settings | Existing View commands for whitespace, guides, wrapping, zoom, panels, toolbar/status and line numbers | Context menu XML and advanced configuration-file compatibility |
+| Other toggles and settings | View commands for independent spaces/tabs and end-of-line symbols (badge or plain text), guides, wrapping, zoom, panels, toolbar/status and line numbers | Custom symbol colors, context menu XML and advanced configuration-file compatibility |
 
 Document Switcher (Miscellaneous) supports Ctrl+Tab preview and release-to-activate, optional MRU sorting/close selection, and two views. Right-click plus wheel remains unsupported.
 

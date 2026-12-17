@@ -133,28 +133,59 @@ pub(crate) fn inactive_bg(skin: Skin) -> Color {
     skin.modern.map_or(skin.track, |p| p.tab_off)
 }
 
+/// Resolve a color token that is translucent on a known opaque surface.
+pub(crate) fn over_surface(surface: Color, layer: Color) -> Color {
+    surface.mix(layer, layer.a).alpha(1.)
+}
+
+fn luminance(c: Color) -> f32 {
+    fn linear(x: f32) -> f32 {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
+}
+
+pub(crate) fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let left = luminance(a);
+    let right = luminance(b);
+    (left.max(right) + 0.05) / (left.min(right) + 0.05)
+}
+
 /// Leave stock palettes alone. For a custom tab background, keep an
 /// already-readable foreground or fall back to higher-contrast black/white.
 pub(crate) fn readable_tab_text(normal: Color, custom_background: Color) -> Color {
-    fn luminance(c: Color) -> f32 {
-        fn linear(x: f32) -> f32 {
-            if x <= 0.04045 {
-                x / 12.92
-            } else {
-                ((x + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
-    }
-    let foreground = luminance(normal);
     let surface = luminance(custom_background);
-    if (foreground.max(surface) + 0.05) / (foreground.min(surface) + 0.05) >= 4.5 {
+    if contrast_ratio(normal, custom_background) >= 4.5 {
         normal
     } else if (surface + 0.05) / 0.05 >= 1.05 / (surface + 0.05) {
         Color::hex(0x000000)
     } else {
         Color::hex(0xffffff)
     }
+}
+
+/// Only on highlighted editor cells, retain the token hue as far as
+/// possible while making the text legible over the current highlight.
+pub(crate) fn highlight_ink(normal: Color, background: Color) -> Color {
+    let target = readable_tab_text(normal, background);
+    if target == normal {
+        return normal;
+    }
+    let mut low = 0.;
+    let mut high = 1.;
+    for _ in 0..9 {
+        let middle = (low + high) / 2.;
+        if contrast_ratio(normal.mix(target, middle), background) >= 4.52 {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    normal.mix(target, high)
 }
 
 fn rgb(c: Color) -> u32 {

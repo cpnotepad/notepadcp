@@ -2,6 +2,7 @@
 //! Every text range is a UTF-8 range. The projection below is shared by painting and hit testing.
 use crate::{
     app::{Editor, Modal},
+    chrome_preferences::{highlight_ink, over_surface},
     editing::{self, Edit},
     menu::Cmd,
     persistence::Preferences,
@@ -89,6 +90,7 @@ struct Row {
     line: usize,
     start: usize,
     end: usize,
+    continuation: usize,
 }
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -104,7 +106,7 @@ pub struct View {
     pub rect: Rect,
     pub x: f32,
     pub y: f32,
-    key: Option<(u64, usize, usize, bool)>,
+    key: Option<(u64, usize, usize, crate::preferences::WrapIndent)>,
     regions: BTreeMap<usize, usize>,
     rows: Vec<Row>,
     virtual_rows: bool,
@@ -157,20 +159,29 @@ fn width(s: &str, col: usize, tab: usize) -> usize {
     }
 }
 pub fn columns(text: &str, tab: usize) -> usize {
+    columns_at(text, tab, 0)
+}
+
+fn columns_at(text: &str, tab: usize, start: usize) -> usize {
     if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
-        return text.len();
+        return start + text.len();
     }
     text.graphemes(true)
-        .fold(0, |col, s| col + width(s, col, tab))
+        .fold(start, |col, s| col + width(s, col, tab))
 }
+
 pub(crate) fn hit(text: &str, column: f32, tab: usize) -> usize {
-    if column <= 0. {
+    hit_at(text, column, tab, 0)
+}
+
+fn hit_at(text: &str, column: f32, tab: usize, start: usize) -> usize {
+    if column <= start as f32 {
         return 0;
     }
     if text.is_ascii() && !text.contains('\t') {
-        return (column.round() as usize).min(text.len());
+        return ((column - start as f32).round() as usize).min(text.len());
     }
-    let mut col = 0;
+    let mut col = start;
     for (offset, s) in text.grapheme_indices(true) {
         let w = width(s, col, tab);
         if column < col as f32 + w as f32 / 2. {
@@ -180,14 +191,17 @@ pub(crate) fn hit(text: &str, column: f32, tab: usize) -> usize {
     }
     text.len()
 }
+
 fn project(
     text: &str,
     tab: usize,
     line: usize,
     base: usize,
     limit: usize,
+    wrap: crate::preferences::WrapIndent,
     rows: &mut Vec<Row>,
 ) -> usize {
+    use crate::preferences::WrapIndent;
     let mut start = base;
     let mut col = 0;
     let mut longest = 0;
@@ -196,20 +210,36 @@ fn project(
             line,
             start,
             end: base + text.len(),
+            continuation: 0,
         });
         return columns(text, tab);
     }
+    let leading = text
+        .bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    let extra = match wrap {
+        WrapIndent::Default => 0,
+        WrapIndent::Align => columns(&text[..leading], tab),
+        WrapIndent::Indent => columns(&text[..leading], tab) + tab,
+    }
+    // Always leave room in a narrow split or a heavily indented source line.
+    // The added width belongs only to the view; it is never added to the text.
+    .min(limit / 2);
+    let mut continuation = 0;
     for (i, unit) in text.grapheme_indices(true) {
         let w = width(unit, col, tab);
-        if col > 0 && col + w > limit {
+        if col > continuation && col + w > limit {
             rows.push(Row {
                 line,
                 start,
                 end: base + i,
+                continuation,
             });
             start = base + i;
             longest = longest.max(col);
-            col = 0;
+            continuation = extra;
+            col = continuation;
         }
         col += width(unit, col, tab);
     }
@@ -217,6 +247,7 @@ fn project(
         line,
         start,
         end: base + text.len(),
+        continuation,
     });
     longest.max(col)
 }
@@ -238,6 +269,7 @@ impl View {
                 line: index,
                 start: doc.line_start(index),
                 end: doc.line_end(index),
+                continuation: 0,
             }
         } else {
             self.rows.get(index).copied().unwrap_or_default()
@@ -307,7 +339,7 @@ impl View {
         } else {
             0
         };
-        let key = (doc.revision(), cols, doc.tab_width(), prefs.wrap);
+        let key = (doc.revision(), cols, doc.tab_width(), prefs.wrap_indent);
         let current = doc.line_index(doc.cursor());
         if self.key.map(|k| k.0) != Some(doc.revision()) {
             self.regions = if doc.text().len() <= 2 * 1024 * 1024 {
@@ -352,6 +384,7 @@ impl View {
                         line,
                         doc.line_start(line),
                         cols,
+                        prefs.wrap_indent,
                         &mut self.rows,
                     ));
                     line = if folded.contains(&line) {
@@ -418,7 +451,11 @@ impl View {
         let n = self.row_at(doc, position);
         let row = self.row(doc, n);
         let at = position.clamp(row.start, row.end);
-        let column = columns(&doc.text()[row.start..at], doc.tab_width());
+        let column = columns_at(
+            &doc.text()[row.start..at],
+            doc.tab_width(),
+            row.continuation,
+        );
         (n, row, at, column)
     }
     fn row_for_y(&self, doc: &Document, y: f32) -> Row {
@@ -427,10 +464,11 @@ impl View {
     }
     fn at(&self, doc: &Document, row: Row, x: f32) -> usize {
         row.start
-            + hit(
+            + hit_at(
                 &doc.text()[row.start..row.end],
                 (x + self.x - self.gutter - PAD) / self.cell,
                 doc.tab_width(),
+                row.continuation,
             )
     }
     fn thumb(&self, doc: &Document, vert: bool) -> (f32, f32, f32) {
@@ -1049,6 +1087,39 @@ impl Editor {
             ""
         };
         let line_indicator = self.prefs.current_line_indicator();
+        let line_fill = if let Some(modern) = sk.modern {
+            modern.line_highlight
+        } else if sk.classic && !sk.dark {
+            Color::hex(0xe8e8ff)
+        } else {
+            sk.paper.mix(sk.accent, 0.10)
+        };
+        let highlight_colors = [
+            sk.modern
+                .filter(|_| !active || !v.focused)
+                .map_or(sk.selected, |p| p.inactive_selection),
+            sk.modern
+                .map_or(sk.paper.mix(Color::hex(0xffad18), 0.42), |p| p.marked),
+            sk.modern
+                .map_or(sk.paper.mix(Color::hex(0x39cf7b), 0.35), |p| p.word),
+            sk.modern.map_or(sk.paper.mix(sk.accent, 0.25), |p| p.brace),
+        ];
+        let token_colors = [
+            sk.ink,
+            Color::hex(theme.keyword),
+            Color::hex(theme.string),
+            Color::hex(theme.comment),
+            Color::hex(theme.number),
+            Color::hex(theme.markup),
+        ];
+        let light_inks = (sk.modern.is_some() && !sk.dark).then(|| {
+            [sk.paper, over_surface(sk.paper, line_fill)].map(|under| {
+                highlight_colors.map(|layer| {
+                    let background = over_surface(under, layer);
+                    token_colors.map(|ink| highlight_ink(ink, background))
+                })
+            })
+        });
         let edge = sk.line;
         let first = (v.y / v.height).floor().max(0.) as usize;
         let last = (first + v.visible() + 2).min(v.count(d));
@@ -1076,15 +1147,9 @@ impl Editor {
                 let baseline = y + v.baseline;
                 let current = r.line == cursor_line && active;
                 let first_segment = r.start == d.line_start(r.line);
-                if line_indicator == CurrentLine::Background && current {
-                    let color = if let Some(modern) = sk.modern {
-                        modern.line_highlight
-                    } else if sk.classic && !sk.dark {
-                        Color::hex(0xe8e8ff)
-                    } else {
-                        sk.paper.mix(sk.accent, 0.10)
-                    };
-                    f.rect(Rect::new(left, y, body.w, v.height), color);
+                let current_fill = line_indicator == CurrentLine::Background && current;
+                if current_fill {
+                    f.rect(Rect::new(left, y, body.w, v.height), line_fill);
                 }
                 if line_indicator != CurrentLine::None
                     && current
@@ -1152,7 +1217,7 @@ impl Editor {
                 }
                 f.within(body, |f| {
                     let raw = &d.text()[r.start..r.end];
-                    let mut col = 0;
+                    let mut col = r.continuation;
                     // Skip long ASCII prefixes without shaping thousands of off-screen glyphs.
                     let ascii_start = if raw.len() > 1024 && raw.is_ascii() && !raw.contains('\t') {
                         ((v.x / v.cell).floor() as usize)
@@ -1215,43 +1280,41 @@ impl Editor {
                             occurrence_end = byte + word.len();
                         }
                         let bracket = v.brace.is_some_and(|(a, b)| a == byte || b == byte);
-                        if selected.contains(&byte) || (multi && tab.multi.contains(byte)) {
-                            f.rect(
-                                cell,
-                                sk.modern
-                                    .filter(|_| !active || !v.focused)
-                                    .map_or(sk.selected, |p| p.inactive_selection),
-                            );
-                        } else if marked.get(mark).is_some_and(|m| m.contains(&byte)) {
-                            f.rect(
-                                cell,
-                                sk.modern
-                                    .map_or(sk.paper.mix(Color::hex(0xffad18), 0.42), |p| p.marked),
-                            );
-                        } else if occurrence_end > byte {
-                            f.rect(
-                                cell,
-                                sk.modern
-                                    .map_or(sk.paper.mix(Color::hex(0x39cf7b), 0.35), |p| p.word),
-                            );
-                        } else if bracket {
-                            f.rect(
-                                cell,
-                                sk.modern.map_or(sk.paper.mix(sk.accent, 0.25), |p| p.brace),
-                            );
-                            f.rect(
-                                Rect::new(x, y + v.height - 2., cell.w, 1.),
-                                sk.modern.map_or(sk.accent, |p| p.brace_edge),
-                            );
+                        let highlight =
+                            if selected.contains(&byte) || (multi && tab.multi.contains(byte)) {
+                                Some(0)
+                            } else if marked.get(mark).is_some_and(|m| m.contains(&byte)) {
+                                Some(1)
+                            } else if occurrence_end > byte {
+                                Some(2)
+                            } else if bracket {
+                                Some(3)
+                            } else {
+                                None
+                            };
+                        if let Some(index) = highlight {
+                            f.rect(cell, highlight_colors[index]);
+                            if index == 3 {
+                                f.rect(
+                                    Rect::new(x, y + v.height - 2., cell.w, 1.),
+                                    sk.modern.map_or(sk.accent, |p| p.brace_edge),
+                                );
+                            }
                         }
-                        let ink = match kind {
-                            Some(TokenKind::Keyword) => Color::hex(theme.keyword),
-                            Some(TokenKind::String) => Color::hex(theme.string),
-                            Some(TokenKind::Comment) => Color::hex(theme.comment),
-                            Some(TokenKind::Number) => Color::hex(theme.number),
-                            Some(TokenKind::Markup) => Color::hex(theme.markup),
-                            None => sk.ink,
+                        let style_index = match kind {
+                            None => 0,
+                            Some(TokenKind::Keyword) => 1,
+                            Some(TokenKind::String) => 2,
+                            Some(TokenKind::Comment) => 3,
+                            Some(TokenKind::Number) => 4,
+                            Some(TokenKind::Markup) => 5,
                         };
+                        let ink = light_inks
+                            .as_ref()
+                            .zip(highlight)
+                            .map_or(token_colors[style_index], |(map, kind)| {
+                                map[usize::from(current_fill)][kind][style_index]
+                            });
                         match unit {
                             "\t" => {
                                 if self.prefs.whitespace {
@@ -1319,7 +1382,9 @@ impl Editor {
                             if (pos == cursor && s.pad == 0) || v.row_at(d, pos) != n {
                                 continue;
                             }
-                            let column = columns(&d.text()[r.start..pos], d.tab_width()) + s.pad;
+                            let column =
+                                columns_at(&d.text()[r.start..pos], d.tab_width(), r.continuation)
+                                    + s.pad;
                             let unit = d.text()[pos..r.end]
                                 .graphemes(true)
                                 .next()
@@ -1359,7 +1424,7 @@ impl Editor {
                                     .map_or(sk.selected, |p| p.inactive_selection),
                             );
                         }
-                        if self.prefs.whitespace {
+                        if self.prefs.eol_markers {
                             let br = &d.text()[r.end..d.line_start(r.line + 1)];
                             let viz = match br {
                                 "\r\n" => "CR LF",
@@ -1367,17 +1432,21 @@ impl Editor {
                                 _ => "LF",
                             };
                             let small = Font::ui(9.);
-                            let w = f.measure(small, viz) + 5.;
-                            f.rounded(
-                                Rect::new(end + 2., y + (v.height - 13.) / 2., w, 13.),
-                                2.,
-                                sk.margin,
-                            );
+                            let badge = self.prefs.eol_marker_style
+                                == crate::preferences::EolMarkerStyle::Badge;
+                            if badge {
+                                let w = f.measure(small, viz) + 5.;
+                                f.rounded(
+                                    Rect::new(end + 2., y + (v.height - 13.) / 2., w, 13.),
+                                    2.,
+                                    sk.margin,
+                                );
+                            }
                             f.text(
                                 small,
                                 (end + 4., y + v.height / 2. + 3.),
                                 viz,
-                                sk.paper,
+                                if badge { sk.paper } else { sk.margin },
                                 body,
                             );
                         }
@@ -1530,7 +1599,15 @@ mod tests {
         assert_eq!(hit(s, 3.9, 4), 2);
         assert_eq!(hit(s, 5.8, 4), 5);
         let mut rows = vec![];
-        project(s, 4, 1, 0, 4, &mut rows);
+        project(
+            s,
+            4,
+            1,
+            0,
+            4,
+            crate::preferences::WrapIndent::Default,
+            &mut rows,
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(&s[rows[1].start..rows[1].end], "中e\u{301}");
         for r in rows {
@@ -1540,7 +1617,15 @@ mod tests {
     #[test]
     fn wrapped_empty_line_is_addressable() {
         let mut rows = vec![];
-        project("", 4, 1, 12, 3, &mut rows);
+        project(
+            "",
+            4,
+            1,
+            12,
+            3,
+            crate::preferences::WrapIndent::Default,
+            &mut rows,
+        );
         assert_eq!((rows[0].line, rows[0].start, rows[0].end), (1, 12, 12));
     }
 }
@@ -1557,5 +1642,51 @@ mod preference_geometry_tests {
         assert_eq!(edge_position(80, 110., 8., area), None);
         assert_eq!(edge_position(40, 20., 8., area), Some(340.));
         assert_eq!(edge_position(2, 20., 8., area), None);
+    }
+}
+
+#[cfg(test)]
+mod continuation_projection_tests {
+    use super::*;
+    use crate::preferences::WrapIndent;
+
+    #[test]
+    fn aligned_and_extra_indent_rows_keep_every_unicode_grapheme_and_hit_start() {
+        let raw = "\t计划 alpha e\u{301}🙂 beta\t· more text 名称";
+        for (mode, pad) in [
+            (WrapIndent::Default, 0),
+            (WrapIndent::Align, 4),
+            (WrapIndent::Indent, 8),
+        ] {
+            let mut rows = Vec::new();
+            project(raw, 4, 0, 0, 20, mode, &mut rows);
+            assert!(rows.len() > 1);
+            assert_eq!(rows[0].continuation, 0);
+            let mut reconstructed = String::new();
+            for row in rows.iter().skip(1) {
+                assert_eq!(row.continuation, pad);
+                let part = &raw[row.start..row.end];
+                assert!(!part.is_empty());
+                assert_eq!(hit_at(part, pad as f32 - 1., 4, pad), 0);
+                assert_eq!(hit_at(part, pad as f32, 4, pad), 0);
+            }
+            for row in rows {
+                reconstructed.push_str(&raw[row.start..row.end]);
+            }
+            assert_eq!(reconstructed, raw);
+        }
+        assert_eq!(columns_at("\t中e\u{301}", 4, 5), 11);
+        assert_eq!(hit_at("\t中e\u{301}", 10.9, 4, 5), "\t中e\u{301}".len());
+    }
+
+    #[test]
+    fn heavily_indented_lines_in_a_tiny_split_keep_progress_and_valid_indices() {
+        let raw = format!("{}含🙂", " ".repeat(24));
+        let mut rows = Vec::new();
+        project(&raw, 4, 0, 0, 1, WrapIndent::Indent, &mut rows);
+        assert!(rows.iter().all(|r| r.start < r.end && r.continuation == 0));
+        assert_eq!(rows.first().unwrap().start, 0);
+        assert_eq!(rows.last().unwrap().end, raw.len());
+        assert!(rows.windows(2).all(|r| r[0].end == r[1].start));
     }
 }

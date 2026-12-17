@@ -2,10 +2,10 @@
 //! workspace, split editor panes and a live, interactive status bar.
 use crate::{
     app::{Editor, Modal, Side},
-    chrome_preferences::{active_indicator, inactive_bg, readable_tab_text},
+    chrome_preferences::{active_indicator, inactive_bg, over_surface, readable_tab_text},
     files::Picker,
     menu::{Cmd, TOOLBAR, language_label},
-    tab_bar::{NAV_WIDTH, TabGeometry, TabHit},
+    tab_bar::{NAV_WIDTH, TabGeometry, TabGlyph, TabHit},
     workspace,
 };
 use cpui::{Bitmap, Color, CursorIcon, Font, Frame, Rect, Sizing, Stroke, Theme, Ui};
@@ -127,7 +127,11 @@ impl Editor {
         if let Some(p) = modern {
             ui.foreground = p.body;
             ui.surface = p.widget;
-            ui.muted = p.list_hover;
+            // CPUI animates stock widget fills by *replacing* their alpha.
+            // Pass the opaque equivalent of VS Code's list hover token,
+            // otherwise the Modern light menu turns its intended 8% black
+            // overlay into a solid black tab with a dark label.
+            ui.muted = over_surface(surface, p.list_hover);
             ui.muted_foreground = p.muted;
             ui.border = p.widget_border;
             ui.border_strong = p.strong_edge;
@@ -375,7 +379,9 @@ impl Editor {
             },
         );
         let hover = hit_targets.map(|(index, _, close)| (index, close));
-        self.tab_strip_mut(pane).hover = hover;
+        let strip = self.tab_strip_mut(pane);
+        strip.hover = hover;
+        strip.hover_nav = nav.filter(|_| resp.hovered());
         if resp.hovered() {
             if let Some((idx, pin, close)) = hit_targets {
                 if pin {
@@ -675,13 +681,14 @@ impl Editor {
             let controls = self.tab_buttons(i, selected, hovered);
             let pinned = controls.pin && tab.pinned;
             if controls.pin {
-                self.icons.draw(
-                    f,
-                    if pinned { "pin" } else { "pin-outline" },
-                    sk.set,
-                    Rect::new(x + 7., mid - 7.5, 15., 15.),
-                    r,
-                );
+                let ink = if pinned { sk.accent } else { sk.muted };
+                let ink = custom_inactive.map_or(ink, |bg| readable_tab_text(ink, bg));
+                let glyph = if pinned {
+                    TabGlyph::Pinned
+                } else {
+                    TabGlyph::Pin
+                };
+                glyph.paint(f, Rect::new(x + 6., mid - 8., 16., 16.), ink, r);
             }
             if appearance.alternate_tab_icons {
                 let glyph_x = if self.prefs.tab_pin_controls {
@@ -736,42 +743,34 @@ impl Editor {
                 if strip.hover == Some((i, true)) {
                     f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
                 }
-                self.icons.draw(
-                    f,
-                    "tab-close",
-                    sk.set,
-                    Rect::new(x + width - 19., mid - 6., 12., 12.),
-                    r,
-                );
+                let ink = custom_inactive.map_or(sk.muted, |bg| readable_tab_text(sk.muted, bg));
+                TabGlyph::Close.paint(f, Rect::new(x + width - 20., mid - 7., 14., 14.), ink, r);
             }
         }
-        for (n, id) in ["previous", "next", "new"].iter().enumerate() {
+        for (n, glyph) in [TabGlyph::Previous, TabGlyph::Next, TabGlyph::Add]
+            .into_iter()
+            .enumerate()
+        {
             let x = area.x + area.w - NAV_WIDTH + n as f32 * 25.;
-            if n == 2 {
-                let y = area.y + row_height * 0.5;
-                f.rect(Rect::new(x + 6., y, 12., 1.5), sk.muted);
-                f.rect(Rect::new(x + 11., y - 5., 1.5, 12.), sk.muted);
-            } else {
-                if !strip.can_scroll(n == 1) {
-                    f.with_opacity(0.38, |f| {
-                        self.icons.draw(
-                            f,
-                            id,
-                            sk.set,
-                            Rect::new(x + 5., area.y + row_height / 2. - 7., 14., 14.),
-                            area,
-                        );
-                    });
-                } else {
-                    self.icons.draw(
-                        f,
-                        id,
-                        sk.set,
-                        Rect::new(x + 5., area.y + row_height / 2. - 7., 14., 14.),
-                        area,
-                    );
-                }
+            let y = area.y + row_height / 2.;
+            let enabled = n == 2 || strip.can_scroll(n == 1);
+            if enabled && strip.hover_nav == Some(n) {
+                f.rounded(
+                    Rect::new(x + 2., y - 10., 21., 20.),
+                    if sk.classic { 3. } else { 5. },
+                    over_surface(sk.track, sk.ink.alpha(if sk.dark { 0.12 } else { 0.075 })),
+                );
             }
+            glyph.paint(
+                f,
+                Rect::new(x + 4.5, y - 8., 16., 16.),
+                if enabled {
+                    sk.muted
+                } else {
+                    sk.muted.alpha(0.46)
+                },
+                area,
+            );
         }
     }
     fn paint_alternate_tab_status(

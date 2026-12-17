@@ -30,6 +30,23 @@ pub enum CaretShape {
     BlockAfter,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WrapIndent {
+    #[default]
+    Default,
+    Align,
+    Indent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EolMarkerStyle {
+    #[default]
+    Badge,
+    Plain,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Indentation {
     pub width: usize,
@@ -549,6 +566,35 @@ impl Editor {
                                             "在选区外右键时保留选区",
                                             "Keep selection when right-clicking outside it",
                                         ),
+                                    )
+                                    .changed();
+                                ui.text(t("自动换行缩进", "Wrapped line indentation"))
+                                    .muted();
+                                surface_changed |= ui
+                                    .select(
+                                        &mut self.prefs.wrap_indent,
+                                        &[
+                                            (WrapIndent::Default, t("默认", "Default")),
+                                            (
+                                                WrapIndent::Align,
+                                                t("与原行对齐", "Align to original indentation"),
+                                            ),
+                                            (
+                                                WrapIndent::Indent,
+                                                t("多缩进一级", "Indent one level"),
+                                            ),
+                                        ],
+                                    )
+                                    .changed();
+                                ui.text(t("换行符显示样式", "End-of-line marker style"))
+                                    .muted();
+                                surface_changed |= ui
+                                    .select(
+                                        &mut self.prefs.eol_marker_style,
+                                        &[
+                                            (EolMarkerStyle::Badge, t("标记框", "Badge")),
+                                            (EolMarkerStyle::Plain, t("纯文本", "Plain text")),
+                                        ],
                                     )
                                     .changed();
                             }

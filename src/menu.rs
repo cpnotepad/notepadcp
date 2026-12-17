@@ -112,6 +112,8 @@ commands! {
  AlwaysTop=>("窗口置顶","Keep Window on Top","","window-pin"),
  Wrap=>("自动换行","Word Wrap","","wrap"),
  Whitespace=>("显示所有字符","Show All Characters","","whitespace"),
+ SpaceMarkers=>("显示空格和制表符","Show Spaces and Tabs","",""),
+ EolMarkers=>("显示换行符","Show End of Line","",""),
  Guides=>("显示缩进参考线","Show Indent Guide","","indent-guide"),
  Numbers=>("显示行号","Show Line Numbers","",""),
  ZoomIn=>("放大","Zoom In","mod-=","zoom-in"),
@@ -260,7 +262,9 @@ impl Editor {
             Fullscreen => self.fullscreen,
             AlwaysTop => self.always_top,
             Wrap => self.prefs.wrap,
-            Whitespace => self.prefs.whitespace,
+            Whitespace => self.prefs.whitespace && self.prefs.eol_markers,
+            SpaceMarkers => self.prefs.whitespace,
+            EolMarkers => self.prefs.eol_markers,
             Guides => self.prefs.indent_guides,
             Numbers => self.prefs.numbers,
             Workspace => self.side == Side::Folder,
@@ -504,7 +508,7 @@ impl Editor {
                     ui,
                     "显示符号",
                     "Show Symbol",
-                    &[Whitespace, Guides, Numbers],
+                    &[Whitespace, SpaceMarkers, EolMarkers, Guides, Numbers],
                 );
                 self.group(ui, "缩放", "Zoom", &[ZoomIn, ZoomOut, ZoomReset]);
                 self.items(

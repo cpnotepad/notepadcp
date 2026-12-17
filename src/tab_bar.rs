@@ -58,6 +58,7 @@ pub(crate) struct TabStrip {
     pub(crate) first: usize,
     pub(crate) hits: Vec<TabHit>,
     pub(crate) hover: Option<(usize, bool)>,
+    pub(crate) hover_nav: Option<usize>,
     pub(crate) geometry: TabGeometry,
     pub(crate) revealed: Option<u64>,
     end: usize,
@@ -175,6 +176,82 @@ impl TabStrip {
                 self.first -= 1;
             }
         }
+    }
+}
+
+/// Original 16 px geometry for tab controls. Drawing a vector path
+/// lets CPUI antialias at the display's logical-to-physical scale.
+#[derive(Clone, Copy)]
+pub(crate) enum TabGlyph {
+    Pin,
+    Pinned,
+    Close,
+    Previous,
+    Next,
+    Add,
+}
+
+impl TabGlyph {
+    pub(crate) fn paint(
+        self,
+        f: &mut cpui::Frame<'_>,
+        rect: cpui::Rect,
+        color: cpui::Color,
+        clip: cpui::Rect,
+    ) {
+        use cpui::{FillRule, LineCap, LineJoin, Path, StrokeStyle};
+        let mut geometry = Path::new();
+        let x = |n: f32| rect.x + n * rect.w / 16.;
+        let y = |n: f32| rect.y + n * rect.h / 16.;
+        let mut stroke = |points: &[(f32, f32)]| {
+            if let Some((first, rest)) = points.split_first() {
+                geometry.move_to(x(first.0), y(first.1));
+                for &(a, b) in rest {
+                    geometry.line_to(x(a), y(b));
+                }
+            }
+        };
+        match self {
+            Self::Pin | Self::Pinned => {
+                stroke(&[
+                    (7.55, 2.15),
+                    (13.7, 8.3),
+                    (12.6, 9.45),
+                    (10.55, 8.9),
+                    (8.45, 11.0),
+                    (6.35, 9.9),
+                    (5.0, 7.6),
+                    (7.05, 5.55),
+                    (6.4, 3.3),
+                    (7.55, 2.15),
+                ]);
+            }
+            Self::Close => {
+                stroke(&[(4.1, 4.1), (11.9, 11.9)]);
+                stroke(&[(11.9, 4.1), (4.1, 11.9)]);
+            }
+            Self::Previous => stroke(&[(9.7, 4.0), (5.7, 8.0), (9.7, 12.0)]),
+            Self::Next => stroke(&[(6.3, 4.0), (10.3, 8.0), (6.3, 12.0)]),
+            Self::Add => {
+                stroke(&[(3.4, 8.0), (12.6, 8.0)]);
+                stroke(&[(8.0, 3.4), (8.0, 12.6)]);
+            }
+        }
+        if matches!(self, Self::Pin | Self::Pinned) {
+            geometry.close();
+            if matches!(self, Self::Pinned) {
+                f.fill_path(&geometry, FillRule::NonZero, color, clip);
+            }
+            geometry.move_to(x(6.6), y(9.4)).line_to(x(2.8), y(13.2));
+        }
+        f.stroke_path(
+            &geometry,
+            StrokeStyle::new(1.4)
+                .cap(LineCap::Round)
+                .join(LineJoin::Round),
+            color,
+            clip,
+        );
     }
 }
 

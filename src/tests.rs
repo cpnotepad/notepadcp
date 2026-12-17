@@ -41,11 +41,15 @@ struct Desktop {
 }
 impl Desktop {
     fn new(w: f32, h: f32) -> Self {
+        Self::new_at_scale(w, h, 1.)
+    }
+
+    fn new_at_scale(w: f32, h: f32, scale: f32) -> Self {
         let root = tempfile::tempdir().unwrap();
         let app = Editor::open(root.path().join("config"), true, vec![]);
         let mut ctx = Context::new(app.skin().ui);
         ctx.set_window_focused(true);
-        let surface = Offscreen::with_fonts(w, h, 1., &crate::appearance_io::editor_fonts())
+        let surface = Offscreen::with_fonts(w, h, scale, &crate::appearance_io::editor_fonts())
             .expect("CPUI software renderer");
         let mut s = Self {
             app,
@@ -3704,4 +3708,292 @@ fn short_inline_recent_labels_still_open_the_exact_original_document() {
     let restored = Editor::open(s.app.dir.clone(), true, vec![]);
     assert!(!restored.prefs.recent_in_submenu);
     assert_eq!(restored.prefs.recent_label_max, 9);
+}
+
+#[test]
+fn wrap_indent_changes_native_caret_geometry_without_changing_utf8_text() {
+    use crate::preferences::WrapIndent;
+    let mut s = Desktop::new(805., 565.);
+    let source = format!(
+        "    fn example() {{ {} }}\n",
+        "中 alpha e\u{301} words ".repeat(16)
+    );
+    s.open("wrap.rs", &source);
+    s.app.prefs.wrap = true;
+    s.app.prefs.wrap_indent = WrapIndent::Default;
+    s.settle();
+    // Find the first position that CPUI lays onto the continuation row
+    // on this font, viewport and DPI rather than fixing a line byte count.
+    let first_y = s.app.tab().view.caret_xy(s.app.doc()).1;
+    let mut boundary = None;
+    for (i, _) in source.char_indices().skip(1) {
+        s.app.doc_mut().set_selection(i, i).unwrap();
+        s.frame();
+        let (x, y) = s.app.tab().view.caret_xy(s.app.doc());
+        if y > first_y + 4. {
+            boundary = Some((i, x, y));
+            break;
+        }
+    }
+    let (position, left, row_y) = boundary.expect("long line reaches a second screen row");
+    s.app.prefs.wrap_indent = WrapIndent::Align;
+    s.settle();
+    let align = s.app.tab().view.caret_xy(s.app.doc());
+    assert!(align.0 > left + 10.);
+    assert_eq!(align.1, row_y);
+    let region = s.app.tab().view.rect;
+    s.click(region.x + align.0 - 5., region.y + align.1 + 7.);
+    assert_eq!(
+        s.app.doc().cursor(),
+        position,
+        "clicking the visual indent lands at row start"
+    );
+    s.snapshot("wrapped-aligned-line");
+    s.app.prefs.wrap_indent = WrapIndent::Indent;
+    s.settle();
+    let extra = s.app.tab().view.caret_xy(s.app.doc());
+    assert!(extra.0 > align.0 + 10.);
+    assert_eq!(extra.1, row_y);
+    assert_eq!(s.app.doc().text(), source);
+    assert!(!s.app.tab().dirty());
+    assert!(s.app.save_settings());
+    let p = Editor::open(s.app.dir.clone(), true, vec![]).prefs;
+    assert_eq!(p.wrap_indent, WrapIndent::Indent);
+}
+
+#[test]
+fn whitespace_and_line_end_markers_are_independent_and_never_change_file_bytes() {
+    use crate::preferences::{CaretShape, EolMarkerStyle};
+    let mut s = Desktop::new(760., 505.);
+    s.app.prefs.english = true;
+    s.app.prefs.caret_shape = CaretShape::Hidden;
+    s.open("symbols.txt", "alpha  beta\r\nsecond line\r\n");
+    s.settle();
+    let pixels = |s: &mut Desktop| {
+        s.settle();
+        s.surface.snapshot().pixels.clone()
+    };
+    let normal = pixels(&mut s);
+    s.app.prefs.eol_markers = true;
+    let eol = pixels(&mut s);
+    assert_ne!(normal, eol);
+    assert!(!s.app.prefs.whitespace);
+    assert!(s.app.checked(Cmd::EolMarkers));
+    assert!(!s.app.checked(Cmd::Whitespace));
+    s.app.prefs.eol_marker_style = EolMarkerStyle::Plain;
+    let plain = pixels(&mut s);
+    assert_ne!(plain, eol);
+    assert_ne!(plain, normal);
+    s.app.prefs.eol_markers = false;
+    s.app.prefs.whitespace = true;
+    let spaces = pixels(&mut s);
+    assert_ne!(spaces, normal);
+    assert_ne!(spaces, plain);
+    assert!(s.app.checked(Cmd::SpaceMarkers));
+    assert!(!s.app.checked(Cmd::EolMarkers));
+    assert_eq!(
+        fs::read(s.root.path().join("symbols.txt")).unwrap(),
+        b"alpha  beta\r\nsecond line\r\n"
+    );
+    assert!(!s.app.tab().dirty());
+    s.app.prefs.eol_markers = true;
+    s.snapshot("whitespace-and-eol");
+}
+
+fn proof_rgb(color: cpui::Color) -> u32 {
+    let channel = |v: f32| (v * 255.).round() as u32;
+    (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b)
+}
+
+#[test]
+fn modern_light_menu_actual_hover_press_and_open_use_readable_opaque_fill() {
+    use crate::chrome_preferences::{contrast_ratio, over_surface};
+    let mut s = Desktop::new(1120., 660.);
+    s.app.prefs.english = true;
+    s.app.select_family("modern", false);
+    s.open(
+        "contrast.rs",
+        "// A comment inside the selection\nfn main() { let count = 42; }",
+    );
+    s.settle();
+    let skin = s.app.skin();
+    let palette = skin.modern.unwrap();
+    assert!(!skin.dark);
+    assert_eq!(
+        skin.ui.muted,
+        over_surface(palette.title, palette.list_hover)
+    );
+    assert_eq!(skin.ui.muted.a, 1.);
+    assert!(contrast_ratio(skin.ui.foreground, skin.ui.muted) > 10.);
+
+    let bounds = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some("Macro") && node.role() == cpui::accesskit::Role::MenuItem)
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .expect("Macro menu bounds");
+    let point = (
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    );
+    let painted_state = |s: &mut Desktop| {
+        s.settle();
+        let snap = s.surface.snapshot();
+        let fill = proof_rgb(skin.ui.muted);
+        let mut matches = 0;
+        let mut pure_black = 0;
+        for y in bounds.y0.ceil() as usize..bounds.y1.floor() as usize {
+            for x in bounds.x0.ceil() as usize..bounds.x1.floor() as usize {
+                let value = snap.pixels[y * snap.width as usize + x] & 0xffffff;
+                matches += usize::from(value == fill);
+                pure_black += usize::from(value == 0);
+            }
+        }
+        assert!(
+            matches > 140,
+            "actual CPUI menu fill must be present: {matches} pixels"
+        );
+        assert!(pure_black < 12, "solid black is not the hover fill");
+    };
+    s.ctx.input.pointer = Some(point);
+    painted_state(&mut s);
+    s.ctx.input.pressed = true;
+    s.ctx.input.down = true;
+    s.frame();
+    s.ctx.input.down = true;
+    painted_state(&mut s);
+    s.ctx.input.down = false;
+    s.ctx.input.released = true;
+    s.settle();
+    s.ctx.input.pointer = None;
+    painted_state(&mut s);
+    assert!(
+        s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Start Recording"))
+    );
+    s.snapshot("modern-light-menu-contrast");
+}
+
+#[test]
+fn modern_light_highlights_preserve_legible_syntax_or_darken_only_the_highlighted_ink() {
+    use crate::chrome_preferences::{contrast_ratio, highlight_ink, over_surface};
+    let mut s = Desktop::new(930., 570.);
+    s.app.prefs.english = true;
+    s.app.select_family("modern", false);
+    s.open(
+        "selection.rs",
+        "// Highlighted comment and keywords stay readable.\nfn main() { let total = 42; }",
+    );
+    s.settle();
+    let skin = s.app.skin();
+    let p = skin.modern.unwrap();
+    let theme = s.app.current_palette();
+    for layer in [p.selection, p.inactive_selection, p.marked, p.word, p.brace] {
+        let bg = over_surface(skin.paper, layer);
+        for rgb in [
+            theme.foreground,
+            theme.comment,
+            theme.keyword,
+            theme.string,
+            theme.number,
+            theme.markup,
+        ] {
+            let before = cpui::Color::hex(rgb);
+            let after = highlight_ink(before, bg);
+            assert!(contrast_ratio(after, bg) >= 4.5);
+            if contrast_ratio(before, bg) >= 4.5 {
+                assert_eq!(before, after);
+            }
+        }
+    }
+    let comment = cpui::Color::hex(theme.comment);
+    let bg = over_surface(skin.paper, p.selection);
+    assert!(contrast_ratio(comment, bg) < 4.5);
+    assert_ne!(comment, highlight_ink(comment, bg));
+    let len = s.app.doc().text().len();
+    s.app.doc_mut().set_selection(0, len).unwrap();
+    s.snapshot("modern-light-editor-selection-contrast");
+    assert!(!s.app.tab().dirty());
+}
+
+#[test]
+fn vector_tab_controls_use_antialiasing_and_original_hit_targets_at_100_125_150_percent() {
+    for (name, family) in [("classic", "classic"), ("modern", "modern")] {
+        for (percent, scale) in [(100, 1.), (125, 1.25), (150, 1.5)] {
+            let mut s = Desktop::new_at_scale(950., 510., scale);
+            s.app.prefs.english = true;
+            s.app.select_family(family, false);
+            for n in 0..8 {
+                s.open(
+                    &format!("{n}-vector-tab-doc-with-room.txt"),
+                    "tab shape sample",
+                );
+            }
+            s.app.activate(0);
+            s.settle();
+            let strip = &s.app.tab_strip;
+            let row_height = strip.geometry.row_height;
+            let pane_rect = s.app.tab().view.rect;
+            let y = pane_rect.y - strip.thickness() + row_height / 2.;
+            let navigation = s
+                .ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some("Documents"))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("document tab bar bounds");
+            let x = navigation.x1 as f32 - 12.5;
+            let first = strip.hits[0];
+            let base = proof_rgb(s.app.skin().track);
+            let ink = proof_rgb(s.app.skin().muted);
+            let snapshot = s.surface.snapshot();
+            let mut distinct = std::collections::BTreeSet::new();
+            for py in ((y - 6.) * scale).ceil() as usize..((y + 6.) * scale).floor() as usize {
+                for px in ((x - 6.) * scale).ceil() as usize..((x + 6.) * scale).floor() as usize {
+                    let rgb = snapshot.pixels[py * snapshot.width as usize + px] & 0xffffff;
+                    if rgb != base && rgb != ink {
+                        distinct.insert(rgb);
+                    }
+                }
+            }
+            assert!(
+                distinct.len() >= 3,
+                "{name} {percent}% should show vector coverage {distinct:?}"
+            );
+            s.snapshot(&format!("vector-tabs-{name}-{percent}"));
+            let id = s.app.tab().id;
+            s.click(first.x + 12., y);
+            assert_eq!(s.app.tab().id, id);
+            assert!(s.app.tab().pinned);
+            s.click(x - 25., y);
+            assert_eq!(s.app.tab().id, id, "next arrow scrolls, not switches");
+            assert!(s.app.tab_strip.first > 0);
+            let count = s.app.tabs.len();
+            s.click(x, y);
+            assert_eq!(s.app.tabs.len(), count + 1);
+            let new = s.app.tab().id;
+            let hit = *s
+                .app
+                .tab_strip
+                .hits
+                .iter()
+                .find(|span| s.app.tabs[span.index].id == new)
+                .unwrap();
+            s.click(hit.x + hit.width - 12., y);
+            assert!(s.app.document_index(new).is_none());
+            assert_eq!(s.app.tabs.len(), count);
+        }
+    }
 }

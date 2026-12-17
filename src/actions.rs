@@ -182,12 +182,18 @@ impl Editor {
             ThemeClassicDark => self.select_family("classic", true),
             ThemeModernLight => self.select_family("modern", false),
             ThemeModern => self.select_family("modern", true),
-            Wrap | Whitespace | Guides | Numbers | ZoomIn | ZoomOut | ZoomReset | Toolbar
-            | StatusBar => {
+            Wrap | Whitespace | SpaceMarkers | EolMarkers | Guides | Numbers | ZoomIn | ZoomOut
+            | ZoomReset | Toolbar | StatusBar => {
                 let p = &mut self.prefs;
                 match cmd {
                     Wrap => p.wrap = !p.wrap,
-                    Whitespace => p.whitespace = !p.whitespace,
+                    Whitespace => {
+                        let show = !(p.whitespace && p.eol_markers);
+                        p.whitespace = show;
+                        p.eol_markers = show;
+                    }
+                    SpaceMarkers => p.whitespace = !p.whitespace,
+                    EolMarkers => p.eol_markers = !p.eol_markers,
                     Guides => p.indent_guides = !p.indent_guides,
                     Numbers => p.numbers = !p.numbers,
                     ZoomIn => p.font_size = (p.font_size + 1.).min(48.),
