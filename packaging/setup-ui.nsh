@@ -1,53 +1,24 @@
 ; SPDX-License-Identifier: MIT
-; Native Win32 controls keep tab order, scaling and accessibility. The
-; install transaction, unattended switches and destination stay in installer.nsi.
+; One visual shell hosts the native controls for all three installer phases.
+; Compile-time pages still belong to NSIS, never the install transaction UI.
 
-; Hide legacy navigation only on the custom screens. Use NSIS's existing
-; Next command to validate/leave the page; never run a section from a click.
-Function HideSetupNav
-  GetDlgItem $0 $HWNDPARENT 1
-  ShowWindow $0 ${SW_HIDE}
-  GetDlgItem $0 $HWNDPARENT 2
-  ShowWindow $0 ${SW_HIDE}
-  GetDlgItem $0 $HWNDPARENT 3
-  ShowWindow $0 ${SW_HIDE}
-FunctionEnd
-
-Function ShowSetupProgress
-  SetAutoClose true ; advances to our branded finish page only on success
-  GetDlgItem $0 $HWNDPARENT 1
-  ShowWindow $0 ${SW_SHOW}
-  GetDlgItem $0 $HWNDPARENT 2
-  ShowWindow $0 ${SW_SHOW}
-FunctionEnd
+!include "${__FILEDIR__}${NCP_SOURCE_SEP}setup-style.nsh"
 
 Function SetupNextClick
   Pop $0
   GetDlgItem $0 $HWNDPARENT 1
-  ; Post instead of SendMessage: nsDialogs still owns the current callback.
   System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p r0) i'
 FunctionEnd
 
-Function SetupBranding
-  StrCmp $SetupLogo "" 0 brand_loaded
-  InitPluginsDir
-  File /oname=$PLUGINSDIR\notepadcp-brand.ico "${ICON}"
-  ; Pick a real icon image at the current window's DPI. The .ico has 7 sizes.
-  StrCpy $0 0
-  System::Call 'user32::GetDpiForWindow(p $SetupDialog) i.r0'
-  IntCmp $0 96 +2 0 +2
-  StrCpy $0 96
-  IntOp $0 $0 * 48
-  IntOp $0 $0 / 96
-  System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\notepadcp-brand.ico", i 1, i r0, i r0, i 0x10) p.r1'
-  StrCpy $SetupLogo $1
-  CreateFont $SetupFont "Segoe UI" 23 600
-  CreateFont $SetupButtonFont "Segoe UI" 11 600
-  brand_loaded:
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_ICON}|${SS_CENTERIMAGE}" 0 40% 5% 20% 25% ""
+Function SetupCloseClick
   Pop $0
-  SendMessage $0 ${STM_SETIMAGE} ${IMAGE_ICON} $SetupLogo
-  SetCtlColors $0 "" FFFFFF
+  StrCmp $SetupMode "done" 0 closing_home
+  GetDlgItem $0 $HWNDPARENT 1
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p r0) i'
+  Return
+  closing_home:
+    GetDlgItem $0 $HWNDPARENT 2
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 2, p r0) i'
 FunctionEnd
 
 Function SetupOptionsClick
@@ -62,25 +33,52 @@ Function SetupOptionsClick
 FunctionEnd
 
 Function SetupOptionsLayout
+  StrCpy $SetupPaintState ""
   ${If} $SetupOptionsOpen == 1
     ShowWindow $SetupSubtitle ${SW_HIDE}
-    ShowWindow $SetupInstall ${SW_HIDE}
-    ShowWindow $SetupFooter ${SW_HIDE}
     ShowWindow $SetupPathLabelHwnd ${SW_SHOW}
     ShowWindow $SetupPath ${SW_SHOW}
     ShowWindow $SetupShortcut ${SW_SHOW}
-    ShowWindow $SetupInstallCompact ${SW_SHOW}
+    !insertmacro SetupPlace $SetupInstall 32 79 36 15
+    !insertmacro SetupPlace $SetupInstallFace 32 79 36 15
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsHide)"
   ${Else}
     ShowWindow $SetupSubtitle ${SW_SHOW}
-    ShowWindow $SetupInstall ${SW_SHOW}
-    ShowWindow $SetupFooter ${SW_SHOW}
     ShowWindow $SetupPathLabelHwnd ${SW_HIDE}
     ShowWindow $SetupPath ${SW_HIDE}
     ShowWindow $SetupShortcut ${SW_HIDE}
-    ShowWindow $SetupInstallCompact ${SW_HIDE}
+    !insertmacro SetupPlace $SetupInstall 32 63 36 15
+    !insertmacro SetupPlace $SetupInstallFace 32 63 36 15
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsLabel)"
   ${EndIf}
+  Call SetupButtonTick
+FunctionEnd
+
+; Create the common art and title on any of the engine's underlying dialogs.
+; Because this uses identical coordinates it never looks like a new window.
+Function SetupCommonArtwork
+  StrCmp $SetupLogo "" 0 setup_logo_cached
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\notepadcp-brand.ico "${ICON}"
+    System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i.r0'
+    IntCmp $0 96 +2 0 +2
+    StrCpy $0 96
+    IntOp $0 $0 * 64
+    IntOp $0 $0 / 96
+    System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\notepadcp-brand.ico", i 1, i r0, i r0, i 0x10) p.r1'
+    StrCpy $SetupLogo $1
+    CreateFont $SetupFont "Segoe UI" 24 600
+    CreateFont $SetupButtonFont "Segoe UI" 11 600
+    CreateFont $SetupCloseFont "Segoe UI" 15 400
+  setup_logo_cached:
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x50000203, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
+  !insertmacro SetupPlace $5 40 9 20 26
+  SendMessage $5 ${STM_SETIMAGE} ${IMAGE_ICON} $SetupLogo
+  SetCtlColors $5 "" FFFFFF
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "NotepadCP", i 0x50000001, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
+  !insertmacro SetupPlace $5 3 36 94 17
+  SendMessage $5 ${WM_SETFONT} $SetupFont 1
+  SetCtlColors $5 14243D FFFFFF
 FunctionEnd
 
 Function SetupHome
@@ -88,49 +86,39 @@ Function SetupHome
   Pop $SetupDialog
   StrCmp $SetupDialog error 0 +2
   Abort
-  Call HideSetupNav
-  SetCtlColors $SetupDialog "" FFFFFF
-  Call SetupBranding
+  StrCpy $SetupMode "home"
+  Call SetupFitCanvas
+  Call SetupCommonArtwork
 
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 3% 32% 94% 19% "NotepadCP"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $SetupFont 1
-  SetCtlColors $0 14243D FFFFFF
-
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 13% "$(SetupSubtitleText)"
+  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSubtitleText)"
   Pop $SetupSubtitle
-  SetCtlColors $SetupSubtitle 53647A FFFFFF
+  SetCtlColors $SetupSubtitle 52647B FFFFFF
 
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${BS_DEFPUSHBUTTON}" 0 32% 66% 36% 15% "$(SetupInstallLabel)"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}" 0 32% 63% 36% 15% "$(SetupInstallLabel)"
   Pop $SetupInstall
-  SendMessage $SetupInstall ${WM_SETFONT} $SetupButtonFont 1
   ${NSD_OnClick} $SetupInstall SetupNextClick
 
-  ${NSD_CreateLabel} 13% 50% 74% 10% "$(SetupPathLabel)"
+  ${NSD_CreateLabel} 14% 51% 72% 9% "$(SetupPathLabel)"
   Pop $SetupPathLabelHwnd
   SetCtlColors $SetupPathLabelHwnd 33445B FFFFFF
-  nsDialogs::CreateControl EDIT "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${ES_READONLY}|${ES_AUTOHSCROLL}" ${WS_EX_CLIENTEDGE} 13% 60% 74% 8% "$INSTDIR"
+  nsDialogs::CreateControl EDIT "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${ES_READONLY}|${ES_AUTOHSCROLL}" ${WS_EX_CLIENTEDGE} 14% 60% 72% 8% "$INSTDIR"
   Pop $SetupPath
-  ${NSD_CreateCheckbox} 13% 72% 74% 10% "$(ShortcutName)"
+  ${NSD_CreateCheckbox} 14% 70% 72% 9% "$(ShortcutName)"
   Pop $SetupShortcut
   SetCtlColors $SetupShortcut 33445B FFFFFF
   SectionGetFlags ${SEC_DESKTOP} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${NSD_SetState} $SetupShortcut $0
-  ${NSD_CreateButton} 30% 86% 40% 12% "$(SetupInstallLabel)"
-  Pop $SetupInstallCompact
-  SendMessage $SetupInstallCompact ${WM_SETFONT} $SetupButtonFont 1
-  ${NSD_OnClick} $SetupInstallCompact SetupNextClick
 
-  ${NSD_CreateLabel} 4% 91% 65% 9% "$(SetupFooterText)"
-  Pop $SetupFooter
-  SetCtlColors $SetupFooter 53647A FFFFFF
-  ${NSD_CreateButton} 73% 86% 23% 12% "$(SetupOptionsLabel)"
+  ${NSD_CreateLink} 74% 83% 23% 10% "$(SetupOptionsLabel)"
   Pop $SetupOptionsButton
+  SetCtlColors $SetupOptionsButton 52647B FFFFFF
   ${NSD_OnClick} $SetupOptionsButton SetupOptionsClick
 
+  Call SetupCreateClose
   Call SetupOptionsLayout
-  System::Call 'user32::SetFocus(p $SetupInstall) p'
+  ${NSD_CreateTimer} SetupButtonTick 50
+  ${NSD_SetFocus} $SetupInstall
   nsDialogs::Show
 FunctionEnd
 
@@ -140,6 +128,38 @@ Function SetupHomeLeave
   IntOp $1 $1 & ~${SF_SELECTED}
   IntOp $1 $1 | $0
   SectionSetFlags ${SEC_DESKTOP} $1
+  Call SetupStopButtons
+FunctionEnd
+
+Function ShowSetupProgress
+  ; NSIS calls this after creating but before showing the native progress
+  ; dialog. Reflow the actual IDC_PROGRESS control before any paint.
+  SetAutoClose true
+  StrCpy $SetupMode "progress"
+  FindWindow $SetupDialog "#32770" "" $HWNDPARENT
+  Call SetupFitCanvas
+  GetDlgItem $0 $SetupDialog 1006
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $SetupDialog 1016
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $SetupDialog 1027
+  ShowWindow $0 ${SW_HIDE}
+  Call SetupCommonArtwork
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "$(SetupProgressTitle)", i 0x50000001, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
+  !insertmacro SetupPlace $5 4 53 92 11
+  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $0
+  SendMessage $5 ${WM_SETFONT} $0 1
+  SetCtlColors $5 52647B FFFFFF
+  GetDlgItem $5 $SetupDialog 1004
+  !insertmacro SetupPlace $5 21 70 58 3
+  System::Call 'uxtheme::SetWindowTheme(p r5, w " ", w " ") i'
+  SendMessage $5 0x409 0 0x007B790A ; PBM_SETBARCOLOR
+  SendMessage $5 0x2001 0 0x00F2ECE7 ; PBM_SETBKCOLOR
+  ; An inactive X in this phase prevents an interruption during commit.
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "×", i 0x58000201, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
+  !insertmacro SetupPlace $5 91 3 7 11
+  SendMessage $5 ${WM_SETFONT} $SetupCloseFont 1
+  SetCtlColors $5 BABFC8 FFFFFF
 FunctionEnd
 
 Function SetupComplete
@@ -149,29 +169,47 @@ Function SetupComplete
   Pop $SetupDialog
   StrCmp $SetupDialog error 0 +2
   Abort
-  Call HideSetupNav
-  SetCtlColors $SetupDialog "" FFFFFF
-  Call SetupBranding
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 3% 32% 94% 21% "$(SetupSuccessTitle)"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $SetupFont 1
-  SetCtlColors $0 14243D FFFFFF
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 54% 92% 13% "$(SetupSubtitleText)"
-  Pop $0
-  SetCtlColors $0 53647A FFFFFF
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${BS_DEFPUSHBUTTON}" 0 32% 69% 36% 15% "$(SetupDoneLabel)"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $SetupButtonFont 1
-  ${NSD_OnClick} $0 SetupNextClick
-  System::Call 'user32::SetFocus(p r0) p'
+  StrCpy $SetupMode "done"
+  Call SetupFitCanvas
+  Call SetupCommonArtwork
+  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSuccessTitle)"
+  Pop $SetupSubtitle
+  SetCtlColors $SetupSubtitle 52647B FFFFFF
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}" 0 32% 63% 36% 15% "$(SetupDoneLabel)"
+  Pop $SetupInstall
+  ${NSD_OnClick} $SetupInstall SetupNextClick
+  Call SetupCreateClose
+  Call SetupButtonTick
+  ${NSD_CreateTimer} SetupButtonTick 50
+  ${NSD_SetFocus} $SetupInstall
   nsDialogs::Show
 FunctionEnd
 
+Function SetupCreateClose
+  ${NSD_CreateLink} 91% 3% 7% 11% "$(SetupCloseLabel)"
+  Pop $SetupClose
+  ${NSD_OnClick} $SetupClose SetupCloseClick
+  Call SetupCreateButtonFace
+  Pop $SetupInstallFace
+  !insertmacro SetupPlace $SetupInstallFace 32 63 36 15
+  Call SetupCreateButtonFace
+  Pop $SetupCloseFace
+  !insertmacro SetupPlace $SetupCloseFace 90 2 9 13
+FunctionEnd
+
+Function SetupStopButtons
+  ${NSD_KillTimer} SetupButtonTick
+  Call SetupFreeButtonImages
+FunctionEnd
+
 Function .onGUIEnd
+  Call SetupFreeButtonImages
   StrCmp $SetupLogo "" +2
   System::Call 'user32::DestroyIcon(p $SetupLogo) i'
   StrCmp $SetupFont "" +2
   System::Call 'gdi32::DeleteObject(p $SetupFont) i'
   StrCmp $SetupButtonFont "" +2
   System::Call 'gdi32::DeleteObject(p $SetupButtonFont) i'
+  StrCmp $SetupCloseFont "" +2
+  System::Call 'gdi32::DeleteObject(p $SetupCloseFont) i'
 FunctionEnd

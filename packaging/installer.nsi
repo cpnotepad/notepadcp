@@ -13,7 +13,7 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.3.2"
+  !define VERSION "0.3.3"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"
@@ -41,12 +41,8 @@ ShowUninstDetails show
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
-!define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP "${__FILEDIR__}${NCP_SOURCE_SEP}setup-progress-header.bmp"
+!define MUI_CUSTOMFUNCTION_GUIINIT SetupGuiInit
 Page custom SetupHome SetupHomeLeave
-!define MUI_PAGE_HEADER_TEXT "$(SetupProgressTitle)"
-!define MUI_PAGE_HEADER_SUBTEXT "$(SetupProgressSubtitle)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupProgress
 !insertmacro MUI_PAGE_INSTFILES
 Page custom SetupComplete
@@ -77,14 +73,12 @@ LangString SetupOptionsHide ${LANG_ENGLISH} "Options  −"
 LangString SetupOptionsHide ${LANG_SIMPCHINESE} "收起选项  −"
 LangString SetupPathLabel ${LANG_ENGLISH} "Installation folder (current Windows user)"
 LangString SetupPathLabel ${LANG_SIMPCHINESE} "安装位置（当前 Windows 用户）"
-LangString SetupFooterText ${LANG_ENGLISH} "MIT licensed · No admin rights required"
-LangString SetupFooterText ${LANG_SIMPCHINESE} "MIT 许可 · 无需管理员权限"
-LangString SetupProgressTitle ${LANG_ENGLISH} "Installing NotepadCP"
-LangString SetupProgressTitle ${LANG_SIMPCHINESE} "正在安装 NotepadCP"
-LangString SetupProgressSubtitle ${LANG_ENGLISH} "Preparing the application for this Windows user."
-LangString SetupProgressSubtitle ${LANG_SIMPCHINESE} "正在为当前 Windows 用户安装程序。"
-LangString SetupSuccessTitle ${LANG_ENGLISH} "NotepadCP is ready"
-LangString SetupSuccessTitle ${LANG_SIMPCHINESE} "NotepadCP 安装完成"
+LangString SetupProgressTitle ${LANG_ENGLISH} "Installing…"
+LangString SetupProgressTitle ${LANG_SIMPCHINESE} "正在安装…"
+LangString SetupCloseLabel ${LANG_ENGLISH} "Close setup"
+LangString SetupCloseLabel ${LANG_SIMPCHINESE} "关闭安装器"
+LangString SetupSuccessTitle ${LANG_ENGLISH} "Installation complete"
+LangString SetupSuccessTitle ${LANG_SIMPCHINESE} "安装完成"
 LangString SetupDoneLabel ${LANG_ENGLISH} "Done"
 LangString SetupDoneLabel ${LANG_SIMPCHINESE} "完成"
 
@@ -94,13 +88,11 @@ Var SetupFont
 Var SetupButtonFont
 Var SetupSubtitle
 Var SetupInstall
-Var SetupInstallCompact
 Var SetupOptionsButton
 Var SetupOptionsOpen
 Var SetupPathLabelHwnd
 Var SetupPath
 Var SetupShortcut
-Var SetupFooter
 Var SetupSucceeded
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
@@ -372,12 +364,12 @@ Section "$(CoreName)" SEC_MAIN
     RMDir "$INSTDIR"
     MessageBox MB_ICONSTOP|MB_OK "NotepadCP was not updated. Close it and check that the installation folder is writable before retrying." /SD IDOK
     SetErrorLevel 1
-    Abort
+    Quit
   restoration_pending:
     DetailPrint "Rollback files kept in $StageDir\old"
     MessageBox MB_ICONSTOP|MB_OK "Could not restore all files. Previous files were preserved in $StageDir\old for recovery." /SD IDOK
     SetErrorLevel 2
-    Abort
+    Quit
   main_done:
     StrCpy $SetupSucceeded 1
 SectionEnd
