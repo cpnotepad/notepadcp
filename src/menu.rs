@@ -43,6 +43,10 @@ commands! {
  Close=>("关闭","Close","mod-w","close"),
  CloseAll=>("全部关闭","Close All","mod-shift-w","close-all"),
  CloseOthers=>("关闭其他标签","Close All but This","",""),
+ CloseButPinned=>("关闭未固定标签","Close All but Pinned","",""),
+ CloseLeft=>("关闭左侧标签","Close All to the Left","",""),
+ CloseRight=>("关闭右侧标签","Close All to the Right","",""),
+ CloseUnchanged=>("关闭未修改标签","Close All Unchanged","",""),
  Reopen=>("重新打开最近关闭的文件","Restore Recent File","mod-shift-t",""),
  Print=>("打印…","Print…","mod-p","print"),
  Exit=>("退出","Exit","alt-f4",""),
@@ -103,7 +107,7 @@ commands! {
  KeepBookmarked=>("仅保留书签行","Remove Unmarked Lines","",""),
  InvertBookmarks=>("反转书签","Inverse Bookmark","",""),
  Fullscreen=>("全屏模式","Toggle Full Screen","f11","fullscreen"),
- AlwaysTop=>("置顶","Always on Top","",""),
+ AlwaysTop=>("窗口置顶","Keep Window on Top","","window-pin"),
  Wrap=>("自动换行","Word Wrap","","wrap"),
  Whitespace=>("显示所有字符","Show All Characters","","whitespace"),
  Guides=>("显示缩进参考线","Show Indent Guide","","indent-guide"),
@@ -152,7 +156,7 @@ pub const TOOLBAR: &[&[Cmd]] = &[
     &[Wrap, Whitespace, Guides, Bookmark],
     &[Record, Stop, Play, PlayMany, SaveMacro],
     &[Run, Workspace, Split],
-    &[Plugins, Settings],
+    &[AlwaysTop, Plugins, Settings],
 ];
 impl Editor {
     pub fn reopen_path(&self) -> Option<&std::path::PathBuf> {
@@ -178,7 +182,11 @@ impl Editor {
             SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
             Reload | CopyPath | CopyFolder => doc.path().is_some(),
             Close | CloseAll => self.can_close_tab(self.current),
-            CloseOthers => self.tabs.len() > 1,
+            CloseOthers => self.has_flow_targets(crate::files::Flow::CloseOthers),
+            CloseButPinned => self.has_flow_targets(crate::files::Flow::CloseButPinned),
+            CloseLeft => self.has_flow_targets(crate::files::Flow::CloseLeft),
+            CloseRight => self.has_flow_targets(crate::files::Flow::CloseRight),
+            CloseUnchanged => self.has_flow_targets(crate::files::Flow::CloseUnchanged),
             Next | Previous => self.tabs.len() > 1,
             SwitchView => self.secondary.is_some(),
             Reopen => self.reopen_path().is_some(),
@@ -234,11 +242,29 @@ impl Editor {
             _ => false,
         }
     }
+    pub fn close_multiple_menu(&mut self, ui: &mut Ui<'_>) {
+        ui.submenu(self.tr("关闭多个标签", "Close Multiple Documents"))
+            .children(|ui| {
+                self.items(
+                    ui,
+                    &[
+                        CloseOthers,
+                        CloseButPinned,
+                        CloseLeft,
+                        CloseRight,
+                        CloseUnchanged,
+                    ],
+                );
+            });
+    }
     pub fn items(&mut self, ui: &mut Ui<'_>, items: &[Cmd]) {
         for &c in items {
-            let item = ui
-                .menu_item(c.label(self.prefs.english))
-                .disabled(!self.enabled(c));
+            let label = if c == Cmd::Pin && self.tab().pinned {
+                self.tr("取消固定标签页", "Unpin Tab")
+            } else {
+                c.label(self.prefs.english)
+            };
+            let item = ui.menu_item(label).disabled(!self.enabled(c));
             let item = if self.checked(c) {
                 item.checked(true)
             } else if let Some(icon) = self.icons.get(c.icon(), self.skin().set) {
@@ -267,7 +293,9 @@ impl Editor {
                 ui.menu_separator();
                 self.items(ui, &[Save, SaveAs, SaveAll]);
                 ui.menu_separator();
-                self.items(ui, &[Close, CloseAll, CloseOthers, Reopen]);
+                self.items(ui, &[Close, CloseAll]);
+                self.close_multiple_menu(ui);
+                self.items(ui, &[Reopen]);
                 ui.menu_separator();
                 self.items(ui, &[LoadSession, SaveSession]);
                 ui.menu_separator();

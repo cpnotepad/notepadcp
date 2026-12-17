@@ -15,6 +15,7 @@ mod keymap;
 mod menu;
 mod multi;
 mod persistence;
+mod pin_and_close;
 mod preferences;
 mod search;
 mod session;
@@ -59,6 +60,7 @@ fn main() -> Result<(), cpui::Error> {
     }
     let (light, dark) = editor.native_themes();
     options = options
+        .always_on_top(editor.always_top)
         .themes(light, dark)
         .appearance(editor.native_appearance());
     cpui::run(options, editor)

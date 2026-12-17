@@ -281,7 +281,17 @@ impl Editor {
         });
         if resp.hovered() {
             if let Some((idx, close)) = self.tab_hover {
-                if close {
+                let pin = hit.is_some_and(|(_, x, _)| Self::over_tab_pin(at, x));
+                if pin {
+                    ui.tooltip(
+                        &resp,
+                        if self.tabs[idx].pinned {
+                            self.tr("取消固定标签页", "Unpin Tab")
+                        } else {
+                            self.tr("固定标签页", "Pin Tab")
+                        },
+                    );
+                } else if close {
                     ui.tooltip(&resp, self.tr("关闭", "Close"))
                 } else {
                     ui.tooltip(&resp, self.tabs[idx].caption());
@@ -296,8 +306,16 @@ impl Editor {
                 ui.request_repaint();
             }
             if ui.input().pressed {
+                self.pin_press = hit
+                    .filter(|&(_, x, _)| Self::over_tab_pin(at, x))
+                    .map(|(i, _, _)| self.tabs[i].id);
                 self.drag_tab = hit
-                    .filter(|&(_, x, w)| !self.prefs.tab_close_button || at < x + w - 23.)
+                    .filter(|&(i, x, w)| {
+                        !Self::over_tab_pin(at, x)
+                            && (!self.prefs.tab_close_button
+                                || !self.can_close_tab(i)
+                                || at < x + w - 23.)
+                    })
                     .map(|(idx, _, _)| self.tabs[idx].id);
             }
             if resp.secondary_clicked()
@@ -311,12 +329,18 @@ impl Editor {
                     let origin = self
                         .drag_tab
                         .and_then(|id| self.tabs.iter().position(|t| t.id == id));
-                    if let Some(from) = origin
-                        && from != i
-                        && self.tabs[from].pinned == self.tabs[i].pinned
-                    {
-                        self.activate(from);
-                        self.move_tab(from, i);
+                    if let Some(from) = origin.filter(|&from| from != i) {
+                        if self.tabs[from].pinned == self.tabs[i].pinned {
+                            self.activate(from);
+                            self.move_tab(from, i);
+                        }
+                    } else if let Some(pressed_id) = self.pin_press {
+                        if resp.clicked()
+                            && pressed_id == self.tabs[i].id
+                            && Self::over_tab_pin(at, x)
+                        {
+                            self.toggle_tab_pin(i);
+                        }
                     } else if self.can_close_tab(i)
                         && ((self.prefs.tab_middle_close && resp.middle_clicked())
                             || (self.prefs.tab_double_close && resp.double_clicked())
@@ -344,9 +368,11 @@ impl Editor {
         }
         if ui.input().released || !ui.input().down {
             self.drag_tab = None;
+            self.pin_press = None;
         }
         ui.context_menu(&resp).children(|ui| {
-            self.items(ui, &[Cmd::Close, Cmd::CloseOthers, Cmd::CloseAll, Cmd::Pin]);
+            self.items(ui, &[Cmd::Pin, Cmd::Close, Cmd::CloseAll]);
+            self.close_multiple_menu(ui);
             ui.menu_separator();
             self.items(ui, &[Cmd::Save, Cmd::SaveAs, Cmd::Reload, Cmd::ReadOnly]);
             ui.menu_separator();
@@ -394,9 +420,7 @@ impl Editor {
             }
             f.rect(Rect::new(x + width - 1., ty + 3., 1., r.h - 6.), sk.line);
             let mid = ty + r.h / 2. + 1.;
-            let id = if tab.pinned {
-                "pin"
-            } else if tab.read_only {
+            let id = if tab.read_only {
                 "readonly"
             } else if tab.dirty() {
                 "tab-dirty"
@@ -405,12 +429,32 @@ impl Editor {
             } else {
                 "tab-new"
             };
-            self.icons
-                .draw(f, id, sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
+            if tab.pinned {
+                self.icons
+                    .draw(f, "pin", sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
+            } else if selected || hovered {
+                self.icons.draw(
+                    f,
+                    "pin-outline",
+                    sk.set,
+                    Rect::new(x + 7., mid - 7.5, 15., 15.),
+                    r,
+                );
+            } else {
+                self.icons
+                    .draw(f, id, sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
+            }
+            let dirty_label;
+            let name = if tab.dirty() && (tab.pinned || selected || hovered) {
+                dirty_label = format!("*{}", tab.name);
+                &dirty_label
+            } else {
+                &tab.name
+            };
             let label = ellipsize(
                 f,
                 font,
-                &tab.name,
+                name,
                 width
                     - if self.prefs.tab_close_button {
                         49.

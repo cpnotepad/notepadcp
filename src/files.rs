@@ -18,6 +18,10 @@ pub enum Flow {
     Close,
     CloseAll,
     CloseOthers,
+    CloseButPinned,
+    CloseLeft,
+    CloseRight,
+    CloseUnchanged,
     Exit,
     SaveAll,
 }
@@ -484,30 +488,19 @@ impl Editor {
     }
 
     pub fn begin_flow(&mut self, ui: &mut Ui<'_>, flow: Flow) {
-        if matches!(flow, Flow::Close | Flow::CloseAll) && !self.can_close_tab(self.current) {
-            return;
-        }
         if flow == Flow::Idle || self.flow != Flow::Idle || self.picker.is_some() {
             return;
         }
-        let id = self.tab().id;
-        self.flow_origin = Some(id);
+        let targets = self.flow_ids(flow);
+        if targets.is_empty() && flow != Flow::Exit {
+            return;
+        }
+        self.flow_origin = Some(self.tab().id);
         self.flow_split = Some((
             self.secondary.and_then(|s| self.tabs.get(s)).map(|t| t.id),
             self.right,
         ));
-        self.flow_targets = self
-            .tabs
-            .iter()
-            .filter(|t| match flow {
-                Flow::Close => t.id == id,
-                Flow::CloseOthers => t.id != id,
-                Flow::SaveAll => t.dirty(),
-                Flow::CloseAll | Flow::Exit => true,
-                Flow::Idle => false,
-            })
-            .map(|t| t.id)
-            .collect();
+        self.flow_targets = targets;
         self.flow_closing = if flow == Flow::SaveAll {
             vec![]
         } else {

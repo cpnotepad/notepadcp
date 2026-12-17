@@ -870,3 +870,103 @@ fn actual_wasm_command_requires_review_then_respects_selection_undo_and_revocati
     assert!(!changed.prefs.plugin_approvals.contains_key("sample-wasm"));
     assert!(!changed.prefs.plugin_shortcuts.contains_key(command));
 }
+
+#[test]
+fn tab_pin_clicks_close_scopes_and_window_top_are_distinct() {
+    use crate::files::Flow;
+    let mut s = Desktop::new(1024., 600.);
+    let pristine = s.app.tab().id;
+    s.shortcut("mod-w");
+    assert_eq!(s.app.tab().id, pristine);
+    for flow in [
+        Flow::Close,
+        Flow::CloseAll,
+        Flow::CloseOthers,
+        Flow::CloseButPinned,
+        Flow::CloseLeft,
+        Flow::CloseRight,
+        Flow::CloseUnchanged,
+    ] {
+        assert!(s.app.flow_ids(flow).is_empty());
+    }
+    assert_eq!(s.app.flow_ids(Flow::Exit).len(), 1);
+    s.open("one.txt", "one");
+    let one = s.app.tab().id;
+    s.open("two.txt", "two");
+    let two = s.app.tab().id;
+    s.settle();
+    let (_, x, _) = s
+        .app
+        .tab_hits
+        .iter()
+        .find(|h| h.0 == s.app.current)
+        .copied()
+        .unwrap();
+    let y = s.app.tab().view.rect.y - 15.;
+    s.click(x + 12., y);
+    assert_eq!(s.app.tabs[0].id, two);
+    assert!(s.app.tabs[0].pinned);
+    assert_eq!(s.app.tab().id, two);
+    let p = s.app.tab_hits.iter().find(|t| t.0 == 0).copied().unwrap();
+    s.click(p.1 + 12., y);
+    assert!(s.app.tabs.iter().all(|t| !t.pinned));
+    s.app.toggle_tab_pin(s.app.current);
+    let i = s.app.tabs.iter().position(|t| t.id == one).unwrap();
+    s.app.activate(i);
+    assert!(s.app.flow_ids(Flow::CloseLeft).contains(&two));
+    assert!(!s.app.flow_ids(Flow::CloseRight).contains(&two));
+    assert!(!s.app.flow_ids(Flow::CloseButPinned).contains(&two));
+    assert!(s.app.flow_ids(Flow::CloseOthers).contains(&two));
+    assert!(s.app.flow_ids(Flow::CloseAll).contains(&two));
+    let before = s.app.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
+    s.app.move_tab(0, i);
+    assert_eq!(before, s.app.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+    s.app.doc_mut().insert("dirty");
+    assert!(!s.app.flow_ids(Flow::CloseUnchanged).contains(&one));
+    s.app
+        .prefs
+        .shortcuts
+        .insert("CloseButPinned".into(), "mod-alt-y".into());
+    s.shortcut("mod-alt-y");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert_eq!(s.app.tab().id, one);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(before, s.app.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+    s.app
+        .prefs
+        .shortcuts
+        .insert("AlwaysTop".into(), "mod-alt-p".into());
+    assert_eq!(s.shortcut("mod-alt-p").always_on_top, Some(true));
+    assert!(s.app.prefs.window_pinned);
+    s.app.save_settings();
+    assert!(Editor::open(s.app.dir.clone(), true, vec![]).always_top);
+    assert_eq!(s.shortcut("mod-alt-p").always_on_top, Some(false));
+}
+
+#[test]
+fn mixed_session_pins_stably_restore_active_and_secondary() {
+    use crate::persistence::OpenFile;
+    let mut s = Desktop::new(960., 600.);
+    s.open("resident.txt", "resident");
+    let resident = s.app.tab().id;
+    s.app.secondary = Some(s.app.current);
+    s.app.new_tab();
+    let mut opens = vec![];
+    for (name, pinned) in [("a", false), ("b", true), ("c", true), ("d", false)] {
+        let p = s.root.path().join(format!("{name}.txt"));
+        fs::write(&p, name).unwrap();
+        opens.push(OpenFile {
+            path: fs::canonicalize(p).unwrap(),
+            pinned,
+            ..Default::default()
+        });
+    }
+    let active = Some(opens[0].path.clone());
+    assert_eq!(s.app.import_tabs(opens, active), 0);
+    assert_eq!(s.app.tabs[0].name, "b.txt");
+    assert_eq!(s.app.tabs[1].name, "c.txt");
+    assert_eq!(s.app.tab().name, "a.txt");
+    assert_eq!(s.app.tabs[s.app.secondary.unwrap()].id, resident);
+}

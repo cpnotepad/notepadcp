@@ -205,6 +205,7 @@ pub struct Editor {
     pub first_tab: usize,
     pub context_tab: usize,
     pub drag_tab: Option<u64>,
+    pub pin_press: Option<u64>,
     pub closed: Vec<PathBuf>,
     pub last_theme: Option<(cpui::Appearance, cpui::Theme, cpui::Theme)>,
     pub dark_now: bool,
@@ -252,6 +253,7 @@ impl Editor {
             },
             ..Default::default()
         };
+        let always_top = prefs.window_pinned;
         let mut app = Self {
             tabs: vec![],
             current: 0,
@@ -316,10 +318,11 @@ impl Editor {
             message_until: now,
             close_request: false,
             fullscreen: false,
-            always_top: false,
+            always_top,
             first_tab: 0,
             context_tab: 0,
             drag_tab: None,
+            pin_press: None,
             closed: vec![],
             last_theme: None,
             dark_now,

@@ -36,6 +36,10 @@ impl Editor {
             Close => self.begin_flow(ui, Flow::Close),
             CloseAll => self.begin_flow(ui, Flow::CloseAll),
             CloseOthers => self.begin_flow(ui, Flow::CloseOthers),
+            CloseButPinned => self.begin_flow(ui, Flow::CloseButPinned),
+            CloseLeft => self.begin_flow(ui, Flow::CloseLeft),
+            CloseRight => self.begin_flow(ui, Flow::CloseRight),
+            CloseUnchanged => self.begin_flow(ui, Flow::CloseUnchanged),
             Reopen => {
                 if let Some(path) = self.reopen_path().cloned() {
                     self.closed.retain(|p| p != &path);
@@ -154,6 +158,8 @@ impl Editor {
             AlwaysTop => {
                 self.always_top = !self.always_top;
                 ui.set_always_on_top(self.always_top);
+                self.prefs.window_pinned = self.always_top;
+                self.changed_settings = true;
             }
             ThemeSystem => self.select_mode(crate::theme::Mode::System),
             ThemeClassic => self.select_family("classic", false),
@@ -267,12 +273,7 @@ impl Editor {
             Install => self.pick(Picker::Plugin),
             Next => self.activate((self.current + 1) % self.tabs.len()),
             Previous => self.activate((self.current + self.tabs.len() - 1) % self.tabs.len()),
-            Pin => {
-                let old = self.current;
-                self.tab_mut().pinned = !self.tab().pinned;
-                let pinned = self.tabs.iter().filter(|t| t.pinned).count();
-                self.move_tab(old, pinned.saturating_sub(usize::from(self.tab().pinned)));
-            }
+            Pin => self.toggle_tab_pin(self.current),
             About => self.prompt(Modal::About),
         }
         ui.request_repaint();
@@ -291,13 +292,18 @@ impl Editor {
         self.doc_mut().set_overwrite(overwrite);
     }
     pub fn move_tab(&mut self, from: usize, to: usize) {
-        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+        if from >= self.tabs.len()
+            || to >= self.tabs.len()
+            || from == to
+            || self.tabs[from].pinned != self.tabs[to].pinned
+        {
             return;
         }
         let current = self.tab().id;
         let other = self.secondary.map(|i| self.tabs[i].id);
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
+        self.current_scroll = usize::MAX;
         self.current = self.tabs.iter().position(|t| t.id == current).unwrap();
         self.secondary = other.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         self.changed_settings = true;

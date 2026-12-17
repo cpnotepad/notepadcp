@@ -87,6 +87,8 @@ glyph={
     'tab-saved':page(5,2,'blue')+p('m8 14 2.6 2.6 4.7-5','green'),
     'tab-dirty':page(5,2,'gold')+o(12,14.2,2.1,'gold','gold'),
     'tab-close':cross(12,12,'slate',4.2),
+    'window-pin':r(2.5,4,19,15,'slate','slateFill',2)+p('M3 8h18','slate')+p('M12 16v-5m-2 2 2-2 2 2','blue'),
+    'pin-outline':p('m12 3 8 8-3 1-3 5-7-7 5-3Zm-1 11-6 6','slate'),
     'pin':p('m12 3 8 8-3 1-3 5-7-7 5-3Zm-1 11-6 6','purple','purpleFill'),
     'search-files': '<g transform="translate(-.4 .5) scale(.92)">'+folder(False)+'</g>'+o(16.7,14.7,4.2,'blue','paper')+p('M19.7 17.7l2.4 2.4','blue')
 }

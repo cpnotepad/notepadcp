@@ -44,6 +44,7 @@ pub struct OpenFile {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
+    pub window_pinned: bool,
     pub theme: String,
     pub theme_choices: Option<crate::theme::ThemeChoices>,
     pub english: bool,
@@ -106,6 +107,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            window_pinned: false,
             theme: String::new(),
             theme_choices: None,
             english: false,

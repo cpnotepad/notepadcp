@@ -194,6 +194,7 @@ impl Editor {
             }
             tab.reveal();
         }
+        self.group_pinned_tabs();
         if let Some(active) = active
             && let Some(idx) = self.tabs.iter().position(|t| t.doc.path() == Some(&active))
         {
