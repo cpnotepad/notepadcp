@@ -63,7 +63,8 @@ pub enum SearchMode {
 #[derive(Default)]
 pub struct Search {
     pub bookmark_matches: bool,
-    pub local_revision: Option<u64>,
+    pub feedback: String,
+    pub selection_scope: Option<crate::search::SelectionScope>,
     pub result_page: usize,
     pub mode: SearchMode,
     pub value: String,
@@ -74,7 +75,6 @@ pub struct Search {
     pub recursive: bool,
     pub job: Option<SearchJob>,
     pub hits: Vec<Hit>,
-    pub local_tab: Option<u64>,
     pub results: bool,
     pub report: String,
     pub marked: Vec<Range<usize>>,
@@ -588,9 +588,7 @@ impl App for Editor {
         if let Some(job) = self.search.job.as_mut() {
             if let Some(result) = job.poll() {
                 self.search.job = None;
-                self.search.local_tab = None;
                 self.search.result_page = 0;
-                self.search.local_revision = None;
                 self.search.report.clear();
                 match result {
                     Err(e) => self.notify(e),

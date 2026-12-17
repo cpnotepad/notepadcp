@@ -1000,3 +1000,64 @@ fn mixed_session_pins_stably_restore_active_and_secondary() {
     assert_eq!(s.app.tab().name, "a.txt");
     assert_eq!(s.app.tabs[s.app.secondary.unwrap()].id, resident);
 }
+
+#[test]
+fn all_open_search_handles_unsaved_tabs_and_stale_matches_without_switching() {
+    let mut s = Desktop::new(840., 520.);
+    s.app.doc_mut().insert("青 needle");
+    let first = s.app.tab().id;
+    s.app.new_tab();
+    let second = s.app.tab().id;
+    s.app.doc_mut().insert("a needle needle");
+    s.app.search.value = "needle".into();
+    s.app.open_results();
+    assert_eq!(s.app.search.hits.len(), 3);
+    assert_eq!(s.app.search.hits[0].buffer.unwrap().0, first);
+    assert!(s.app.open_search_hit(0));
+    assert_eq!(s.app.doc().selected_text(), "needle");
+    assert!(s.app.open_search_hit(1));
+    assert_eq!(s.app.tab().id, second);
+    s.app.doc_mut().insert("changed");
+    s.app.activate(0);
+    assert!(!s.app.open_search_hit(1));
+    assert_eq!(s.app.tab().id, first);
+    // Simulate Revert & Reopen with the same numeric revision and distinct text.
+    s.app.tabs[1].doc = notepadcp_core::Document::from_text("a different file");
+    s.app.search.hits[1].buffer.as_mut().unwrap().1 = 0;
+    assert!(!s.app.open_search_hit(1));
+    assert_eq!(s.app.tab().id, first);
+    s.app.tabs.pop();
+    assert!(!s.app.open_search_hit(2));
+    assert_eq!(s.app.tab().id, first);
+    s.snapshot("search-all-open-tabs");
+}
+
+#[test]
+fn selection_scope_counts_and_replaces_captures_in_one_undo_and_fails_closed_if_stale() {
+    let mut s = Desktop::new(720., 490.);
+    let text = "xy1outside\n乙 x2 x9\nx3 outside";
+    s.app.doc_mut().insert(text);
+    let start = text.find("乙").unwrap();
+    let end = text.find("\nx3").unwrap();
+    s.app.doc_mut().set_selection(end, start).unwrap();
+    s.app.start_search(SearchMode::Replace);
+    s.app.set_selection_scope(true);
+    s.app.search.value = r"x(\d)".into();
+    s.app.search.options.regex = true;
+    s.app.search.replacement = "风$1".into();
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('2'));
+    s.app.replace_query(true);
+    assert_eq!(s.app.doc().text(), "xy1outside\n乙 风2 风9\nx3 outside");
+    assert_eq!(s.app.doc().selected_text(), "乙 风2 风9");
+    assert!(s.app.doc().anchor() > s.app.doc().cursor());
+    assert!(s.app.doc_mut().undo());
+    assert_eq!(s.app.doc().text(), text);
+    // After another edit the armed scope must not silently become a whole-file replacement.
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.app.doc_mut().insert("!");
+    s.app.replace_query(true);
+    assert!(s.app.doc().text().ends_with("x3 outside"));
+    assert!(!s.app.doc().text().contains("风3"));
+    s.snapshot("search-selection");
+}

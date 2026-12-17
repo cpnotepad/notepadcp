@@ -183,6 +183,7 @@ fn is_reparse(_: &fs::Metadata) -> bool {
 #[derive(Debug)]
 pub struct Hit {
     pub path: PathBuf,
+    pub buffer: Option<(u64, u64, u64)>,
     /// UTF-8 bytes in the editor-decoded text, not bytes in the on-disk encoding.
     pub range: Range<usize>,
     pub line: usize,
@@ -482,6 +483,7 @@ fn run(
                 preview = preview.trim_start_matches([' ', '\t']).to_owned();
             }
             report.matches.push(Hit {
+                buffer: None,
                 path: path.clone(),
                 range,
                 line,

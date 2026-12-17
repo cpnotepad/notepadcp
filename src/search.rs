@@ -14,12 +14,69 @@ const DOC_MAX: usize = 8 * 1024 * 1024;
 const LOCAL_MAX: usize = 5_000;
 const PAGE: usize = 100;
 const REPLACE_MAX: usize = 32 * 1024 * 1024;
+const OPEN_BYTES: usize = 64 * 1024 * 1024;
+const OPEN_DOCS: usize = 1000;
+const SCOPED_EDITS: usize = 2048;
+
+#[derive(Clone)]
+pub struct SelectionScope {
+    pub id: u64,
+    pub revision: u64,
+    stamp: u64,
+    pub range: Range<usize>,
+    pub reversed: bool,
+}
+
+// Reloading may preserve the tab ID but reset the document's internal revision.
+fn content_stamp(value: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+fn within(r: &Range<usize>, scope: &Range<usize>) -> bool {
+    r.start >= scope.start && r.end <= scope.end
+}
+fn buffer_hits(
+    tab: &crate::app::Tab,
+    regex: &Regex,
+    options: SearchOptions,
+    max: usize,
+) -> (Vec<Hit>, bool) {
+    let path = tab
+        .doc
+        .path()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| PathBuf::from(&tab.name));
+    let text = tab.doc.text();
+    let buffer = Some((tab.id, tab.doc.revision(), content_stamp(text)));
+    let mut matches = regex
+        .find_iter(text)
+        .filter(|m| allowed(text, &m.range(), options));
+    let hits = matches
+        .by_ref()
+        .take(max)
+        .map(|m| {
+            let line = tab.doc.line_index(m.start());
+            Hit {
+                path: path.clone(),
+                buffer,
+                range: m.range(),
+                line,
+                preview: tab.doc.line(line).trim_start().chars().take(240).collect(),
+            }
+        })
+        .collect();
+    (hits, matches.next().is_some())
+}
 
 #[derive(Clone, Copy)]
 enum Command {
     Next,
     Previous,
     LocalAll,
+    Count,
+    OpenTabs,
     ReplaceNext,
     ReplaceAll,
     Files,
@@ -53,11 +110,46 @@ fn regex_for(query: &str, options: SearchOptions) -> Result<Regex, regex::Error>
         .size_limit(8 * 1024 * 1024)
         .build()
 }
-fn bounded(text: &str, regex: &Regex, options: SearchOptions) -> (Vec<Range<usize>>, bool) {
-    let mut iter = regex
-        .find_iter(text)
-        .map(|m| m.range())
-        .filter(|r| allowed(text, r, options));
+fn scan_in<'a, T>(
+    text: &'a str,
+    scope: Range<usize>,
+    mut next: impl FnMut(usize) -> Option<(Range<usize>, T)> + 'a,
+) -> impl Iterator<Item = (Range<usize>, T)> + 'a {
+    let mut at = scope.start;
+    let mut last_match_end = None;
+    std::iter::from_fn(move || {
+        while at <= scope.end {
+            let (r, item) = next(at)?;
+            if r.start > scope.end {
+                return None;
+            }
+            if r.is_empty() {
+                at = r.end + text[r.end..].chars().next().map_or(1, char::len_utf8);
+                if last_match_end == Some(r.end) {
+                    continue;
+                }
+            } else {
+                at = r.end;
+            }
+            last_match_end = Some(r.end);
+            if within(&r, &scope) {
+                return Some((r, item));
+            }
+        }
+        None
+    })
+}
+fn bounded_in(
+    text: &str,
+    regex: &Regex,
+    options: SearchOptions,
+    scope: Range<usize>,
+) -> (Vec<Range<usize>>, bool) {
+    let mut iter = scan_in(text, scope, |at| {
+        regex.find_at(text, at).map(|m| (m.range(), ()))
+    })
+    .map(|(r, ())| r)
+    .filter(|r| allowed(text, r, options));
     let out = iter.by_ref().take(LOCAL_MAX).collect();
     (out, iter.next().is_some())
 }
@@ -65,8 +157,10 @@ fn bounded(text: &str, regex: &Regex, options: SearchOptions) -> (Vec<Range<usiz
 impl Editor {
     pub fn start_search(&mut self, mode: SearchMode) {
         self.search.mode = mode;
+        self.search.feedback.clear();
         if mode == SearchMode::Hidden {
             self.search.focus = false;
+            self.search.selection_scope = None;
             self.focus_editor = true;
             return;
         }
@@ -295,6 +389,28 @@ impl Editor {
                             }
                         }
                     });
+                    if matches!(mode, SearchMode::Find | SearchMode::Replace) {
+                        ui.flow().gap(5).children(|ui| {
+                            if ui
+                                .button(t("计数", "Count"))
+                                .small()
+                                .outline()
+                                .disabled(!has_query)
+                                .clicked()
+                            {
+                                command = Some(Command::Count);
+                            }
+                            if ui
+                                .button(t("查找所有打开的文档", "Find All in Open Documents"))
+                                .small()
+                                .outline()
+                                .disabled(!has_query)
+                                .clicked()
+                            {
+                                command = Some(Command::OpenTabs);
+                            }
+                        });
+                    }
                     if mode == SearchMode::Replace {
                         ui.row().w_fill().gap(5).items_center().children(|ui| {
                             let response = ui
@@ -412,6 +528,18 @@ impl Editor {
                         if matches!(mode, SearchMode::Find | SearchMode::Replace) {
                             ui.checkbox(&mut self.search.options.wrap, t("循环查找", "Wrap"));
                         }
+                        if matches!(
+                            mode,
+                            SearchMode::Find | SearchMode::Replace | SearchMode::Mark
+                        ) {
+                            let mut scoped = self.search.selection_scope.is_some();
+                            if ui
+                                .checkbox(&mut scoped, t("仅限所选内容", "In selection"))
+                                .changed()
+                            {
+                                self.set_selection_scope(scoped);
+                            }
+                        }
                         if mode == SearchMode::Mark {
                             ui.checkbox(
                                 &mut self.search.bookmark_matches,
@@ -424,6 +552,9 @@ impl Editor {
                                 .text_color(theme.warning);
                         }
                     });
+                    if !self.search.feedback.is_empty() {
+                        ui.text(&self.search.feedback).text_sm().muted().truncate();
+                    }
                 });
             ui.separator();
         });
@@ -437,6 +568,8 @@ impl Editor {
                 Command::Next => self.find_next(false),
                 Command::Previous => self.find_next(true),
                 Command::LocalAll => self.local_results(false),
+                Command::Count => self.count_matches(),
+                Command::OpenTabs => self.open_results(),
                 Command::Mark => self.local_results(true),
                 Command::Clear => {
                     self.search.marked.clear();
@@ -465,11 +598,136 @@ impl Editor {
         }
     }
 
+    pub(crate) fn set_selection_scope(&mut self, enabled: bool) {
+        if !enabled {
+            self.search.selection_scope = None;
+            return;
+        }
+        let d = self.doc();
+        let scope = SelectionScope {
+            id: self.tab().id,
+            revision: d.revision(),
+            stamp: content_stamp(d.text()),
+            range: d.selection(),
+            reversed: d.anchor() > d.cursor(),
+        };
+        if scope.range.is_empty() {
+            self.notify(self.tr("请先在文档中选择内容", "Select text in the document first"));
+        } else {
+            self.search.selection_scope = Some(scope);
+        }
+    }
+
+    fn scoped_range(&mut self) -> Option<Range<usize>> {
+        let d = self.doc();
+        match &self.search.selection_scope {
+            None => Some(0..d.text().len()),
+            Some(s)
+                if s.id == self.tab().id
+                    && s.revision == d.revision()
+                    && s.stamp == content_stamp(d.text())
+                    && !s.range.is_empty()
+                    && d.text().get(s.range.clone()).is_some() =>
+            {
+                Some(s.range.clone())
+            }
+            _ => {
+                self.notify(self.tr(
+                    "所选范围已失效，请重新选择后启用，或取消仅限所选内容",
+                    "Selection expired. Select again and re-enable, or turn off In selection.",
+                ));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn count_matches(&mut self) {
+        let Some((_, opt, re)) = self.checked_query(true) else {
+            return;
+        };
+        let Some(scope) = self.scoped_range() else {
+            return;
+        };
+        let text = self.doc().text();
+        let mut m = scan_in(text, scope, |at| {
+            re.find_at(text, at).map(|m| (m.range(), ()))
+        })
+        .filter(|(r, ())| allowed(text, r, opt));
+        let n = m.by_ref().take(100001).count();
+        drop(m);
+        let label = if n > 100000 {
+            self.tr("超过 100000 个匹配项", "More than 100,000 matches")
+                .to_string()
+        } else if self.prefs.english {
+            format!("{n} matches")
+        } else {
+            format!("{n} 个匹配项")
+        };
+        self.search.feedback = label.clone();
+        self.notify(label);
+    }
+    pub(crate) fn open_results(&mut self) {
+        let Some((_, opt, re)) = self.checked_query(false) else {
+            return;
+        };
+        let mut hits = Vec::new();
+        let mut bytes = 0usize;
+        let mut searched = 0usize;
+        let mut skipped = 0usize;
+        let mut capped = false;
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let len = tab.doc.text().len();
+            if i >= OPEN_DOCS || len > DOC_MAX || bytes.saturating_add(len) > OPEN_BYTES {
+                skipped += 1;
+                capped = true;
+                continue;
+            }
+            let (mut add, more) = buffer_hits(tab, &re, opt, LOCAL_MAX - hits.len());
+            searched += 1;
+            bytes += len;
+            hits.append(&mut add);
+            if more || hits.len() == LOCAL_MAX {
+                capped |= more || i + 1 < self.tabs.len();
+                skipped += self.tabs.len() - i - 1;
+                break;
+            }
+        }
+        let mut report = if self.prefs.english {
+            format!(
+                "{} matches · {searched} open documents · {skipped} skipped",
+                hits.len()
+            )
+        } else {
+            format!(
+                "{} 个匹配项 · 已查找 {searched} 个打开的文档 · 跳过 {skipped}",
+                hits.len()
+            )
+        };
+        if capped {
+            report.push_str(self.tr(" · 已达查找上限", " · Search limit reached"));
+        }
+        self.show_buffer_hits(hits, report);
+    }
+    fn show_buffer_hits(&mut self, hits: Vec<Hit>, report: String) {
+        self.search.job = None;
+        self.search.hits = hits;
+        self.search.result_page = 0;
+        self.search.report = report;
+        self.search.results = true;
+    }
     fn local_results(&mut self, mark: bool) {
         let Some((_, options, r)) = self.checked_query(true) else {
             return;
         };
-        let (ranges, truncated) = bounded(self.doc().text(), &r, options);
+        let scope = if mark {
+            let Some(range) = self.scoped_range() else {
+                return;
+            };
+            range
+        } else {
+            0..self.doc().text().len()
+        };
+        let (ranges, truncated) = bounded_in(self.doc().text(), &r, options, scope);
         let mut label = if self.prefs.english {
             format!("{} matches in current document", ranges.len())
         } else {
@@ -497,39 +755,11 @@ impl Editor {
             self.notify(label);
             return;
         }
-        let path = self
-            .doc()
-            .path()
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| PathBuf::from(&self.tab().name));
-        let hits = ranges
-            .into_iter()
-            .map(|range| {
-                let line = self.doc().line_index(range.start);
-                Hit {
-                    path: path.clone(),
-                    range,
-                    line,
-                    preview: self
-                        .doc()
-                        .line(line)
-                        .trim_start()
-                        .chars()
-                        .take(240)
-                        .collect(),
-                }
-            })
-            .collect();
-        self.search.job = None;
-        self.search.hits = hits;
-        self.search.local_tab = Some(self.tab().id);
-        self.search.local_revision = Some(self.doc().revision());
-        self.search.result_page = 0;
-        self.search.report = label;
-        self.search.results = true;
+        let (hits, _) = buffer_hits(self.tab(), &r, options, LOCAL_MAX);
+        self.show_buffer_hits(hits, label);
     }
 
-    fn replace_query(&mut self, all: bool) {
+    pub(crate) fn replace_query(&mut self, all: bool) {
         if self.tab().read_only {
             self.notify(self.tr("此文档为只读", "Document is read-only"));
             return;
@@ -540,6 +770,10 @@ impl Editor {
         let replacement = self.search.replacement.clone();
         if replacement.len() > QUERY_MAX {
             self.notify(self.tr("替换内容过长", "Replacement is too long"));
+            return;
+        }
+        if all && self.search.selection_scope.is_some() {
+            self.replace_in_selection(&re, &replacement, options);
             return;
         }
         if all {
@@ -629,6 +863,89 @@ impl Editor {
         }
     }
 
+    fn replace_in_selection(&mut self, re: &Regex, replacement: &str, options: SearchOptions) {
+        let Some(scope) = self.scoped_range() else {
+            return;
+        };
+        let reversed = self
+            .search
+            .selection_scope
+            .as_ref()
+            .is_some_and(|s| s.reversed);
+        let text = self.doc().text();
+        let dollars = replacement.bytes().filter(|&b| b == b'$').count();
+        let mut size = text.len();
+        let mut edits = Vec::new();
+        let limit = self.tr(
+            "选区替换过大或超过 2048 处，未修改文档",
+            "Selection replacement exceeds the size or 2048-edit limit; document unchanged",
+        );
+        let matches = scan_in(text, scope.clone(), |at| {
+            re.captures_at(text, at)
+                .map(|c| (c.get(0).expect("capture zero").range(), c))
+        });
+        for (r, capture) in matches {
+            if !allowed(text, &r, options) {
+                continue;
+            }
+            if edits.len() == SCOPED_EDITS
+                || (options.regex
+                    && r.len()
+                        .saturating_mul(dollars)
+                        .saturating_add(replacement.len())
+                        > REPLACE_MAX)
+            {
+                self.notify(limit);
+                return;
+            }
+            let value = if options.regex {
+                let mut out = String::new();
+                capture.expand(replacement, &mut out);
+                out
+            } else {
+                replacement.to_owned()
+            };
+            size = size.saturating_sub(r.len()).saturating_add(value.len());
+            if size > REPLACE_MAX {
+                self.notify(limit);
+                return;
+            }
+            edits.push((r, value));
+        }
+        let count = edits.len();
+        if count == 0 {
+            self.notify(self.tr("选区内没有匹配项", "No matches in selection"));
+            return;
+        }
+        let last = edits[count - 1].0.end;
+        match self.doc_mut().replace_many(&edits, count - 1, REPLACE_MAX) {
+            Ok(positions) => {
+                let end = positions[count - 1] + scope.end - last;
+                let (anchor, cursor) = if reversed {
+                    (end, scope.start)
+                } else {
+                    (scope.start, end)
+                };
+                let _ = self.doc_mut().set_selection(anchor, cursor);
+                self.search.selection_scope = Some(SelectionScope {
+                    id: self.tab().id,
+                    revision: self.doc().revision(),
+                    stamp: content_stamp(self.doc().text()),
+                    range: scope.start..end,
+                    reversed,
+                });
+                self.tab_mut().reveal();
+                let report = if self.prefs.english {
+                    format!("{count} replacements in selection")
+                } else {
+                    format!("选区内已替换 {count} 处")
+                };
+                self.notify(report);
+            }
+            Err(e) => self.notify(e.to_string()),
+        }
+    }
+
     fn run_folder_search(&mut self) {
         if self.checked_query(false).is_none() {
             return;
@@ -653,8 +970,6 @@ impl Editor {
         self.search.results = true;
         self.search.hits.clear();
         self.search.result_page = 0;
-        self.search.local_tab = None;
-        self.search.local_revision = None;
         self.search.report = self.tr("正在搜索…", "Searching…").into();
     }
 
@@ -798,40 +1113,57 @@ impl Editor {
             self.focus_editor = true;
             ui.clear_focus();
         }
-        if let Some(i) = hit {
-            let result = &self.search.hits[i];
-            let (path, range, line) = (result.path.clone(), result.range.clone(), result.line);
-            if let Some(id) = self.search.local_tab {
-                let Some(index) = self.tabs.iter().position(|tab| {
-                    tab.id == id && Some(tab.doc.revision()) == self.search.local_revision
-                }) else {
-                    self.notify(t(
-                        "文档已变更，请重新查找",
-                        "Document changed; run Find All again",
-                    ));
-                    return;
-                };
-                self.activate(index);
-            } else if !self.open_path(&path) {
-                return;
-            }
-            let valid = line < self.doc().line_count()
-                && self.doc().line_index(range.start) == line
-                && self.doc().text().get(range.clone()).is_some()
-                && (self.search.local_tab.is_some() || !self.tab().dirty());
-            if valid {
-                let _ = self.doc_mut().set_selection(range.start, range.end);
-            } else {
-                self.doc_mut().jump(line, 0, false);
-                self.notify(t(
-                    "文件内容已变更，已跳转到对应行",
-                    "File content changed; opened the reported line",
-                ));
-            }
-            self.tab_mut().reveal();
-            self.focus_editor = true;
+        if let Some(i) = hit
+            && self.open_search_hit(i)
+        {
             ui.clear_focus();
         }
+    }
+
+    pub(crate) fn open_search_hit(&mut self, i: usize) -> bool {
+        let Some(result) = self.search.hits.get(i) else {
+            return false;
+        };
+        let (path, range, line, buffer) = (
+            result.path.clone(),
+            result.range.clone(),
+            result.line,
+            result.buffer,
+        );
+        if let Some((id, revision, stamp)) = buffer {
+            let Some(index) = self.tabs.iter().position(|t| {
+                t.id == id
+                    && t.doc.revision() == revision
+                    && content_stamp(t.doc.text()) == stamp
+                    && t.doc.text().get(range.clone()).is_some()
+                    && t.doc.line_index(range.start) == line
+            }) else {
+                self.notify(self.tr(
+                    "文档已关闭或变更，请重新查找",
+                    "Document closed or changed; run Find All again",
+                ));
+                return false;
+            };
+            self.activate(index);
+        } else if !self.open_path(&path) {
+            return false;
+        }
+        let valid = line < self.doc().line_count()
+            && self.doc().line_index(range.start) == line
+            && self.doc().text().get(range.clone()).is_some()
+            && (buffer.is_some() || !self.tab().dirty());
+        if valid {
+            let _ = self.doc_mut().set_selection(range.start, range.end);
+        } else {
+            self.doc_mut().jump(line, 0, false);
+            self.notify(self.tr(
+                "文件内容已变更，已跳转到对应行",
+                "File content changed; opened the reported line",
+            ));
+        }
+        self.tab_mut().reveal();
+        self.focus_editor = true;
+        true
     }
 }
 
@@ -846,12 +1178,12 @@ mod tests {
         };
         let text = "éneedle needle NEEDLE needle_";
         let regex = regex_for("needle", opt).unwrap();
-        let (hits, truncated) = bounded(text, &regex, opt);
+        let (hits, truncated) = bounded_in(text, &regex, opt, 0..text.len());
         let slices: Vec<_> = hits.iter().map(|r| &text[r.clone()]).collect();
         assert_eq!(slices, ["needle", "NEEDLE"]);
         assert!(!truncated);
         let opt = SearchOptions::default();
-        let literal = bounded("x a+b aab", &regex_for("a+b", opt).unwrap(), opt).0;
+        let literal = bounded_in("x a+b aab", &regex_for("a+b", opt).unwrap(), opt, 0..9).0;
         assert_eq!(literal.len(), 1);
         assert_eq!(literal[0], 2..5);
     }
@@ -864,7 +1196,7 @@ mod tests {
         assert!(regex_for("[", opt).is_err());
         let re = regex_for("^x$", opt).unwrap();
         let text = "x\r\n".repeat(LOCAL_MAX + 1);
-        let (hits, truncated) = bounded(&text, &re, opt);
+        let (hits, truncated) = bounded_in(&text, &re, opt, 0..text.len());
         assert_eq!(hits.len(), LOCAL_MAX);
         assert!(truncated);
         assert_eq!(hits[1], 3..4);
