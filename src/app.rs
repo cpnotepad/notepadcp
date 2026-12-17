@@ -101,6 +101,7 @@ pub struct Tab {
     pub lease: Option<std::fs::File>,
     pub backed_up: Option<u64>,
     pub folded: BTreeSet<usize>,
+    pub view_owner: usize,
     pub clone_view: Option<crate::dual_view::CloneView>,
 }
 impl Tab {
@@ -120,6 +121,7 @@ impl Tab {
             lease: None,
             backed_up: None,
             folded: BTreeSet::new(),
+            view_owner: 0,
             clone_view: None,
         }
     }
@@ -159,6 +161,7 @@ pub struct Editor {
     pub next_id: u64,
     pub untitled: u64,
     pub secondary: Option<usize>,
+    pub pane_groups: Option<[crate::pane_membership::PaneGroup; 2]>,
     pub right: bool,
     pub ratio: f32,
     pub drag_split: bool,
@@ -183,6 +186,7 @@ pub struct Editor {
     pub flow_closing: Vec<u64>,
     pub flow_origin: Option<u64>,
     pub picker_tab: Option<u64>,
+    pub flow_pane_active: Option<[Option<u64>; 2]>,
     pub flow_split: Option<(Option<u64>, bool)>,
     pub dialog_encoding: Encoding,
     pub dialog_eol: Eol,
@@ -216,6 +220,7 @@ pub struct Editor {
     pub first_tab: usize,
     pub context_tab: usize,
     pub drag_tab: Option<u64>,
+    pub drag_tab_pane: Option<usize>,
     pub pin_press: Option<u64>,
     pub closed: Vec<PathBuf>,
     pub last_theme: Option<(cpui::Appearance, cpui::Theme, cpui::Theme)>,
@@ -273,6 +278,7 @@ impl Editor {
             next_id: 0,
             untitled: 0,
             secondary: None,
+            pane_groups: None,
             right: false,
             ratio: 0.5,
             drag_split: false,
@@ -307,6 +313,7 @@ impl Editor {
             flow_closing: vec![],
             flow_origin: None,
             picker_tab: None,
+            flow_pane_active: None,
             flow_split: None,
             dialog_encoding: Encoding::default(),
             dialog_eol: Eol::default(),
@@ -339,6 +346,7 @@ impl Editor {
             first_tab: 0,
             context_tab: 0,
             drag_tab: None,
+            drag_tab_pane: None,
             pin_press: None,
             closed: vec![],
             last_theme: None,
@@ -418,6 +426,17 @@ impl Editor {
         if index >= self.tabs.len() {
             return;
         }
+        if let Some(groups) = &self.pane_groups {
+            let id = self.tabs[index].id;
+            let current = usize::from(self.right);
+            let pane = if groups[current].ids.contains(&id) {
+                current
+            } else {
+                1 - current
+            };
+            self.activate_in_pane(index, pane);
+            return;
+        }
         if index != self.current {
             self.completion = None;
         }
@@ -474,12 +493,13 @@ impl Editor {
         doc.set_insert_spaces(self.prefs.spaces);
         doc.set_auto_indent(self.prefs.autoindent);
         self.next_id += 1;
-        if self.clone_visible() {
+        if self.pane_groups.is_none() && self.clone_visible() {
             self.secondary = None;
             self.right = false;
         }
         self.tabs.push(Tab::new(self.next_id, doc, name));
         self.current = self.tabs.len() - 1;
+        self.register_in_pane(self.next_id);
         self.focus_editor = true;
     }
     pub fn add_doc(&mut self, doc: Document, path: &Path) {
@@ -487,6 +507,7 @@ impl Editor {
         // startup sheet. Never discard a modified, named, pinned or extra tab.
         if self.tabs.len() == 1 && !self.tabs[0].pinned && !self.can_close_tab(0) {
             self.tabs.clear();
+            self.pane_groups = None;
             self.current = 0;
             self.secondary = None;
             self.right = false;
@@ -670,7 +691,7 @@ impl App for Editor {
                 self.toolbar(ui);
             }
         }
-        if self.prefs.show_tabs && !self.prefs.tabs_bottom {
+        if self.prefs.show_tabs && !self.prefs.tabs_bottom && !self.group_bars_visible() {
             self.tabs_bar(ui);
         }
         if self.search.mode != SearchMode::Hidden {
@@ -680,7 +701,7 @@ impl App for Editor {
         if self.search.results {
             self.results(ui);
         }
-        if self.prefs.show_tabs && self.prefs.tabs_bottom {
+        if self.prefs.show_tabs && self.prefs.tabs_bottom && !self.group_bars_visible() {
             self.tabs_bar(ui);
         }
         if self.prefs.status {
@@ -711,6 +732,7 @@ impl App for Editor {
             0 | 1 => self.paint_document(tag as usize, f, r),
             2 => self.paint_tabs(f, r),
             3 => self.paint_status(f, r),
+            4 | 5 => self.paint_group_tabs(f, r, (tag - 4) as usize),
             _ => {}
         }
     }

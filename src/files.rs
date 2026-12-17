@@ -502,6 +502,10 @@ impl Editor {
             return;
         }
         self.flow_origin = Some(self.tab().id);
+        self.flow_pane_active = self
+            .pane_groups
+            .as_ref()
+            .map(|g| [g[0].active, g[1].active]);
         self.flow_split = Some((
             self.secondary.and_then(|s| self.tabs.get(s)).map(|t| t.id),
             self.right,
@@ -590,6 +594,9 @@ impl Editor {
             }
             self.tabs.retain(|t| !close.contains(&t.id));
             if self.tabs.is_empty() {
+                self.pane_groups = None;
+            }
+            if self.tabs.is_empty() {
                 self.secondary = None;
                 self.right = false;
                 self.new_tab();
@@ -606,6 +613,7 @@ impl Editor {
                     self.right = false;
                 }
             }
+            self.prune_pane_groups();
             self.first_tab = self.first_tab.min(self.tabs.len() - 1);
             self.context_tab = self.context_tab.min(self.tabs.len() - 1);
             self.changed_settings = true;
@@ -660,9 +668,16 @@ impl Editor {
         {
             self.current = idx;
         }
+        let saved_pane_active = self.flow_pane_active.take();
         if let Some((secondary, right)) = self.flow_split.take() {
             self.secondary = secondary.and_then(|id| self.tabs.iter().position(|t| t.id == id));
             self.right = self.secondary.is_some() && right;
+        }
+        if let (Some(saved), Some(groups)) = (saved_pane_active, &mut self.pane_groups) {
+            for (side, active) in saved.into_iter().enumerate() {
+                groups[side].active = active;
+            }
+            self.sync_pane_projection(usize::from(self.right));
         }
     }
 

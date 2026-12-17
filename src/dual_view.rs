@@ -1,5 +1,9 @@
 //! A clone is another presentation of a single document; never a second file.
-use crate::{app::Editor, multi::Multi, view::View};
+use crate::{
+    app::{Editor, Tab},
+    multi::Multi,
+    view::View,
+};
 use std::collections::BTreeSet;
 
 pub struct CloneView {
@@ -9,7 +13,25 @@ pub struct CloneView {
     pub multi: Multi,
 }
 
+impl Tab {
+    pub fn present_on(&mut self, side: usize) {
+        if self.view_owner != side
+            && let Some(sibling) = self.clone_view.as_mut()
+        {
+            self.doc.exchange_view_caret(&mut sibling.caret);
+            std::mem::swap(&mut self.view, &mut sibling.view);
+            std::mem::swap(&mut self.folded, &mut sibling.folded);
+            std::mem::swap(&mut self.multi, &mut sibling.multi);
+        }
+        self.view_owner = side;
+    }
+}
+
 impl Editor {
+    pub fn group_bars_visible(&self) -> bool {
+        self.pane_groups.is_some() && self.secondary.is_some()
+    }
+
     pub fn clone_visible(&self) -> bool {
         self.secondary == Some(self.current)
             && self
@@ -19,67 +41,78 @@ impl Editor {
     }
 
     pub fn clone_to_other_view(&mut self) {
-        if self.clone_visible() {
-            return;
-        }
+        self.init_pane_groups();
+        let source = usize::from(self.right);
+        let target = 1 - source;
+        let id = self.tab().id;
         let tab = self.tab_mut();
-        tab.clone_view = Some(CloneView {
-            view: View::default(),
-            caret: (tab.doc.anchor(), tab.doc.cursor(), None),
-            folded: tab.folded.clone(),
-            multi: Multi::default(),
-        });
-        if let Some(side) = &mut tab.clone_view {
-            side.view.x = tab.view.x;
-            side.view.y = tab.view.y;
+        if tab.clone_view.is_none() {
+            let mut view = View::default();
+            view.x = tab.view.x;
+            view.y = tab.view.y;
+            tab.view_owner = source;
+            tab.clone_view = Some(CloneView {
+                view,
+                caret: (tab.doc.anchor(), tab.doc.cursor(), None),
+                folded: tab.folded.clone(),
+                multi: Multi::default(),
+            });
         }
-        self.secondary = Some(self.current);
-        self.switch_editing_view();
+        let groups = self.pane_groups.as_mut().expect("initialized groups");
+        if !groups[target].ids.contains(&id) {
+            groups[target].ids.push(id);
+        }
+        groups[target].active = Some(id);
+        self.group_tab_pins();
+        self.sync_pane_projection(target);
     }
 
     pub fn switch_editing_view(&mut self) {
-        if self.clone_visible() {
-            let tab = self.tab_mut();
-            let side = tab.clone_view.as_mut().expect("visible clone");
-            tab.doc.exchange_view_caret(&mut side.caret);
-            std::mem::swap(&mut tab.view, &mut side.view);
-            std::mem::swap(&mut tab.folded, &mut side.folded);
-            std::mem::swap(&mut tab.multi, &mut side.multi);
-            self.right = !self.right;
-            self.completion = None;
-            self.focus_editor = true;
+        if self.pane_groups.is_some() {
+            self.focus_pane(1 - usize::from(self.right));
         } else if let Some(index) = self.secondary {
             self.activate(index);
         }
     }
 
     pub fn close_clone_view(&mut self) -> bool {
-        if !self.clone_visible() {
+        let id = self.tab().id;
+        let side = usize::from(self.right);
+        let other_has_document = self
+            .pane_groups
+            .as_ref()
+            .is_some_and(|groups| groups[1 - side].ids.contains(&id));
+        if !other_has_document {
             return false;
         }
-        self.switch_editing_view();
-        self.tab_mut().clone_view = None;
-        self.secondary = None;
-        self.right = false;
+        self.remove_pane_member(side, id);
+        let tab = self.tab_mut();
+        tab.present_on(1 - side);
+        tab.clone_view = None;
+        self.sync_pane_projection(side);
         true
     }
 
     pub fn move_to_other_view(&mut self) {
-        if self.clone_visible() {
-            self.close_clone_view();
-            return;
+        self.init_pane_groups();
+        let source = usize::from(self.right);
+        let target = 1 - source;
+        let id = self.tab().id;
+        if self.tabs.len() == 1 && !self.clone_visible() {
+            self.new_tab();
         }
-        if self.secondary.is_none() {
-            if self.tabs.len() == 1 {
-                let moved = self.current;
-                self.new_tab();
-                self.current = moved;
-            }
-            self.secondary = (0..self.tabs.len()).rev().find(|&i| i != self.current);
-            self.right = self.secondary.is_some();
-        } else {
-            self.right = !self.right;
+        self.remove_pane_member(source, id);
+        let groups = self.pane_groups.as_mut().expect("initialized groups");
+        let already_in_target = groups[target].ids.contains(&id);
+        if !already_in_target {
+            groups[target].ids.push(id);
         }
-        self.focus_editor = true;
+        groups[target].active = Some(id);
+        if already_in_target && let Some(index) = self.document_index(id) {
+            self.tabs[index].present_on(target);
+            self.tabs[index].clone_view = None;
+        }
+        self.group_tab_pins();
+        self.sync_pane_projection(target);
     }
 }

@@ -477,7 +477,14 @@ impl Editor {
         }
         if available {
             if (ui.input().pressed && resp.hovered()) || resp.secondary_clicked() {
-                self.activate(index);
+                self.activate_in_pane(
+                    index,
+                    if self.secondary.is_none() {
+                        usize::from(self.right)
+                    } else {
+                        pane
+                    },
+                );
             }
             if let Some(pinch) = ui.pinch_on(&resp) {
                 self.prefs.font_size = (self.prefs.font_size * pinch.factor).clamp(8., 48.);

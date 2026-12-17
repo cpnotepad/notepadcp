@@ -283,7 +283,59 @@ impl Editor {
             x += w;
         }
     }
+    fn group_tab_layout(&mut self, ui: &Ui<'_>, pane: usize, width: f32) {
+        let max = (width - 78.).max(30.);
+        let entries: Vec<_> = self
+            .pane_members(pane)
+            .into_iter()
+            .map(|idx| {
+                let w = (ui
+                    .font_system()
+                    .measure(Font::ui(13.), &self.tabs[idx].name)
+                    .ceil()
+                    + 53.)
+                    .clamp(94., 218.)
+                    .min(max);
+                (idx, self.tabs[idx].id, w)
+            })
+            .collect();
+        let classic = self.skin().classic;
+        let group = &mut self.pane_groups.as_mut().expect("pane groups")[pane];
+        group.first = group.first.min(entries.len().saturating_sub(1));
+        if group.active != group.last_shown_active {
+            group.last_shown_active = group.active;
+            if let Some(active) = entries.iter().position(|e| Some(e.1) == group.active) {
+                group.first = group.first.min(active);
+                let mut width = entries[group.first..=active]
+                    .iter()
+                    .map(|entry| entry.2)
+                    .sum::<f32>();
+                while width > max && group.first < active {
+                    width -= entries[group.first].2;
+                    group.first += 1;
+                }
+            }
+        }
+        group.hits.clear();
+        let mut x = if classic { 0. } else { 5. };
+        for (idx, _, w) in entries.into_iter().skip(group.first) {
+            if x + w > max + 5. && !group.hits.is_empty() {
+                break;
+            }
+            group.hits.push((idx, x, w));
+            x += w;
+        }
+    }
+
     pub fn tabs_bar(&mut self, ui: &mut Ui<'_>) {
+        let pane = self
+            .pane_groups
+            .is_some()
+            .then_some(usize::from(self.right));
+        self.render_tabs(ui, pane);
+    }
+
+    fn render_tabs(&mut self, ui: &mut Ui<'_>, pane: Option<usize>) {
         let skin = self.skin();
         let height = if self.prefs.compact_tabs {
             26.
@@ -293,9 +345,13 @@ impl Editor {
             35.
         };
         let resp = ui
-            .custom_area(2, Sizing::FILL, height)
+            .custom_area(pane.map_or(2, |side| 4 + side as u32), Sizing::FILL, height)
             .opaque()
-            .aria_label(self.tr("文档标签", "Documents"))
+            .aria_label(match pane {
+                Some(0) => self.tr("左侧文档标签", "Left document tabs"),
+                Some(_) => self.tr("右侧文档标签", "Right document tabs"),
+                None => self.tr("文档标签", "Documents"),
+            })
             .response();
         let area = resp.rect();
         let width = if area.w > 0. {
@@ -303,21 +359,32 @@ impl Editor {
         } else {
             ui.window_size().0
         };
-        self.tab_layout(ui, width);
+        if let Some(side) = pane {
+            self.group_tab_layout(ui, side, width);
+        } else {
+            self.tab_layout(ui, width);
+        }
         let at = ui.pointer().map(|(x, _)| x - area.x).unwrap_or(-1.);
-        let hit = self
-            .tab_hits
+        let hits = pane
+            .and_then(|side| self.pane_groups.as_ref().map(|g| &g[side].hits))
+            .unwrap_or(&self.tab_hits);
+        let hit = hits
             .iter()
             .copied()
             .find(|&(_, x, w)| at >= x && at < x + w);
-        self.tab_hover = hit.filter(|_| resp.hovered()).map(|(i, x, w)| {
+        let hover = hit.filter(|_| resp.hovered()).map(|(i, x, w)| {
             (
                 i,
                 self.prefs.tab_close_button && self.can_close_tab(i) && at >= x + w - 23.,
             )
         });
+        if let Some(group) = pane.and_then(|side| self.pane_groups.as_mut().map(|g| &mut g[side])) {
+            group.hover = hover;
+        } else {
+            self.tab_hover = hover;
+        }
         if resp.hovered() {
-            if let Some((idx, close)) = self.tab_hover {
+            if let Some((idx, close)) = hover {
                 let pin = hit.is_some_and(|(_, x, _)| Self::over_tab_pin(at, x));
                 if pin {
                     ui.tooltip(
@@ -335,14 +402,25 @@ impl Editor {
                 }
             }
             if ui.input().scroll != 0. {
-                self.first_tab = if ui.input().scroll > 0. {
-                    (self.first_tab + 1).min(self.tabs.len() - 1)
+                if let Some(group) =
+                    pane.and_then(|side| self.pane_groups.as_mut().map(|g| &mut g[side]))
+                {
+                    group.first = if ui.input().scroll > 0. {
+                        (group.first + 1).min(group.ids.len().saturating_sub(1))
+                    } else {
+                        group.first.saturating_sub(1)
+                    };
                 } else {
-                    self.first_tab.saturating_sub(1)
-                };
+                    self.first_tab = if ui.input().scroll > 0. {
+                        (self.first_tab + 1).min(self.tabs.len() - 1)
+                    } else {
+                        self.first_tab.saturating_sub(1)
+                    };
+                }
                 ui.request_repaint();
             }
             if ui.input().pressed {
+                self.drag_tab_pane = pane;
                 self.pin_press = hit
                     .filter(|&(_, x, _)| Self::over_tab_pin(at, x))
                     .map(|(i, _, _)| self.tabs[i].id);
@@ -358,18 +436,32 @@ impl Editor {
             if resp.secondary_clicked()
                 && let Some((i, _, _)) = hit
             {
-                self.activate(i);
+                self.activate_tab_hit(i, pane);
                 self.context_tab = i;
             }
             if resp.clicked() || (self.prefs.tab_middle_close && resp.middle_clicked()) {
+                if (self.drag_tab.is_some() || self.pin_press.is_some())
+                    && self.drag_tab_pane != pane
+                {
+                    self.drag_tab = None;
+                    self.pin_press = None;
+                    return;
+                }
                 if let Some((i, x, w)) = hit {
                     let origin = self
                         .drag_tab
                         .and_then(|id| self.tabs.iter().position(|t| t.id == id));
                     if let Some(from) = origin.filter(|&from| from != i) {
                         if self.tabs[from].pinned == self.tabs[i].pinned {
-                            self.activate(from);
-                            self.move_tab(from, i);
+                            if let Some(side) = pane {
+                                let src = self.tabs[from].id;
+                                let dst = self.tabs[i].id;
+                                self.reorder_pane_member(side, src, dst);
+                                self.activate_tab_hit(from, pane);
+                            } else {
+                                self.activate(from);
+                                self.move_tab(from, i);
+                            }
                         }
                     } else if let Some(pressed_id) = self.pin_press {
                         if resp.clicked()
@@ -383,12 +475,15 @@ impl Editor {
                             || (self.prefs.tab_double_close && resp.double_clicked())
                             || (self.prefs.tab_close_button && at >= x + w - 23.))
                     {
-                        self.activate(i);
+                        self.activate_tab_hit(i, pane);
                         self.command(ui, Cmd::Close);
                     } else {
-                        self.activate(i);
+                        self.activate_tab_hit(i, pane);
                     }
                 } else if at >= width - 75. {
+                    if let Some(side) = pane {
+                        self.focus_pane(side);
+                    }
                     if at >= width - 25. {
                         self.command(ui, Cmd::New);
                     } else if at >= width - 50. {
@@ -397,13 +492,18 @@ impl Editor {
                         self.command(ui, Cmd::Previous);
                     }
                 } else if resp.double_clicked() {
+                    if let Some(side) = pane {
+                        self.focus_pane(side);
+                    }
                     self.command(ui, Cmd::New);
                 }
                 self.drag_tab = None;
                 ui.request_repaint();
             }
         }
-        if ui.input().released || !ui.input().down {
+        if (pane.is_none() || pane == Some(1) || self.secondary.is_none())
+            && (ui.input().released || !ui.input().down)
+        {
             self.drag_tab = None;
             self.pin_press = None;
         }
@@ -418,7 +518,38 @@ impl Editor {
                 .children(|ui| self.items(ui, &[Cmd::Split, Cmd::CloneView]));
         });
     }
+    fn activate_tab_hit(&mut self, index: usize, pane: Option<usize>) {
+        if let Some(side) = pane {
+            self.activate_in_pane(index, side);
+        } else {
+            self.activate(index);
+        }
+    }
     pub fn paint_tabs(&mut self, f: &mut Frame<'_>, area: Rect) {
+        self.paint_tab_strip(f, area, &self.tab_hits, self.tab_hover, Some(self.current));
+    }
+
+    pub fn paint_group_tabs(&self, f: &mut Frame<'_>, area: Rect, pane: usize) {
+        if let Some(groups) = &self.pane_groups {
+            let group = &groups[pane];
+            self.paint_tab_strip(
+                f,
+                area,
+                &group.hits,
+                group.hover,
+                self.displayed_in_pane(pane),
+            );
+        }
+    }
+
+    fn paint_tab_strip(
+        &self,
+        f: &mut Frame<'_>,
+        area: Rect,
+        hits: &[(usize, f32, f32)],
+        hover: Option<(usize, bool)>,
+        active: Option<usize>,
+    ) {
         let sk = self.skin();
         f.rect(area, sk.track);
         f.rect(
@@ -426,12 +557,12 @@ impl Editor {
             sk.modern.map_or(sk.line, |p| p.tab_bar_edge),
         );
         let font = Font::ui(13.);
-        for &(i, offset, width) in &self.tab_hits {
+        for &(i, offset, width) in hits {
             let Some(tab) = self.tabs.get(i) else {
                 continue;
             };
-            let selected = i == self.current;
-            let hovered = self.tab_hover.is_some_and(|(n, _)| n == i);
+            let selected = Some(i) == active;
+            let hovered = hover.is_some_and(|(n, _)| n == i);
             let x = area.x + offset;
             let y = area.y;
             let ty = if sk.classic { y + 1. } else { y + 4. };
@@ -540,7 +671,7 @@ impl Editor {
                 r,
             );
             if self.prefs.tab_close_button && self.can_close_tab(i) {
-                if self.tab_hover == Some((i, true)) {
+                if hover == Some((i, true)) {
                     f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
                 }
                 self.icons.draw(
@@ -584,13 +715,28 @@ impl Editor {
             }
             if self.secondary.is_some() {
                 let left = (usable - gap) * self.ratio;
-                self.document_area(ui, 0, left.into());
+                self.group_document_area(ui, 0, left.into());
                 if let Some((x, _)) = self.divider(ui, false) {
                     self.ratio = ((x - (w - usable)) / (usable - gap)).clamp(0.25, 0.75);
                 }
-                self.document_area(ui, 1, Sizing::FILL);
+                self.group_document_area(ui, 1, Sizing::FILL);
             } else {
                 self.document_area(ui, 0, Sizing::FILL);
+            }
+        });
+    }
+    fn group_document_area(&mut self, ui: &mut Ui<'_>, pane: usize, width: Sizing) {
+        if !self.group_bars_visible() || !self.prefs.show_tabs {
+            self.document_area(ui, pane, width);
+            return;
+        }
+        ui.column().w(width).h(Sizing::FILL).children(|ui| {
+            if !self.prefs.tabs_bottom {
+                self.render_tabs(ui, Some(pane));
+            }
+            self.document_area(ui, pane, Sizing::FILL);
+            if self.prefs.tabs_bottom {
+                self.render_tabs(ui, Some(pane));
             }
         });
     }

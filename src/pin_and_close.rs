@@ -23,12 +23,30 @@ impl Editor {
         self.current = self.tabs.iter().position(|t| t.id == active).unwrap_or(0);
         self.secondary = secondary.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         self.current_scroll = usize::MAX;
+        self.group_tab_pins();
     }
     fn in_flow(&self, flow: Flow, index: usize) -> bool {
         let t = &self.tabs[index];
         let active = self.current;
-        // Both panes share the strip. Exclude the single tab in the opposite
-        // pane for a directional close, independent of its strip order.
+        // A directional close affects only this group. A cloned sibling
+        // stays protected until bulk close transactions support view targets.
+        if matches!(flow, Flow::CloseLeft | Flow::CloseRight)
+            && let Some(groups) = &self.pane_groups
+        {
+            let side = usize::from(self.right);
+            if groups[1 - side].ids.contains(&t.id) {
+                return false;
+            }
+            let pos = groups[side].ids.iter().position(|&id| id == t.id);
+            let current = groups[side].ids.iter().position(|&id| id == self.tab().id);
+            return pos.zip(current).is_some_and(|(pos, current)| {
+                if flow == Flow::CloseLeft {
+                    pos < current
+                } else {
+                    pos > current
+                }
+            });
+        }
         match flow {
             Flow::Idle => false,
             Flow::Exit => true,

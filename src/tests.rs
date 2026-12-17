@@ -1484,3 +1484,78 @@ fn file_search_worker_receives_the_decoded_dialect_not_raw_ui_input() {
     assert_eq!(&original[hit.range.clone()], b"one\r\nline");
     assert_eq!(fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn pane_groups_render_disjoint_clickable_tab_lists_and_restore_their_focus() {
+    let mut s = Desktop::new(1220., 700.);
+    let first = s.app.tab().id;
+    s.text("left keeper");
+    s.app.new_tab();
+    let moved = s.app.tab().id;
+    s.text("move me");
+    s.app.move_to_other_view();
+    s.app.new_tab();
+    let last = s.app.tab().id;
+    s.text("right keeper");
+    s.settle();
+
+    let indices = |app: &Editor, pane| {
+        app.pane_members(pane)
+            .into_iter()
+            .map(|i| app.tabs[i].id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(indices(&s.app, 0), vec![first]);
+    assert_eq!(indices(&s.app, 1), vec![moved, last]);
+    let groups = s.app.pane_groups.as_ref().unwrap();
+    assert_eq!(groups[0].hits.len(), 1);
+    assert_eq!(groups[1].hits.len(), 2);
+    let left = s.app.tabs[s.app.displayed_in_pane(0).unwrap()].view.rect;
+    let right = s.app.tabs[s.app.displayed_in_pane(1).unwrap()].view.rect;
+    let (_, offset, _) = groups[1].hits[0];
+    s.click(right.x + offset + 42., right.y - 12.);
+    assert_eq!(s.app.tab().id, moved);
+    assert!(s.app.right);
+    s.click(left.x + 42., left.y - 12.);
+    assert_eq!(s.app.tab().id, first);
+    assert!(!s.app.right);
+    s.shortcut("f8");
+    assert_eq!(s.app.tab().id, moved);
+    assert_eq!(s.app.doc().text(), "move me");
+    s.app.clone_to_other_view();
+    assert_eq!(s.app.tabs.len(), 3);
+    assert_eq!(indices(&s.app, 0), vec![first, moved]);
+    assert_eq!(indices(&s.app, 1), vec![moved, last]);
+    assert!(s.app.clone_visible());
+    s.shortcut("mod-w");
+    assert_eq!(indices(&s.app, 0), vec![first]);
+    assert_eq!(indices(&s.app, 1), vec![moved, last]);
+    assert_eq!(s.app.tabs.len(), 3);
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(s.app.tabs[s.app.document_index(moved).unwrap()].dirty());
+    s.settle();
+    let current_right = s.app.displayed_in_pane(1).unwrap();
+    let right = s.app.tabs[current_right].view.rect;
+    let right_hits = &s.app.pane_groups.as_ref().unwrap()[1].hits;
+    let a = right_hits[0].1;
+    let b = right_hits[1].1;
+    let y = right.y - 12.;
+    // A real mouse drag within the group may reorder its tabs, never the peer.
+    s.ctx.input.pointer = Some((right.x + b + 42., y));
+    s.frame();
+    s.ctx.input.down = true;
+    s.ctx.input.pressed = true;
+    s.frame();
+    s.ctx.input.pointer = Some((right.x + a + 42., y));
+    s.frame();
+    s.ctx.input.down = false;
+    s.ctx.input.released = true;
+    s.frame();
+    s.settle();
+    assert_eq!(indices(&s.app, 1), vec![last, moved]);
+    let hit = s.app.pane_groups.as_ref().unwrap()[1].hits[1];
+    s.click(right.x + hit.1 + 12., y);
+    assert!(s.app.tabs[s.app.document_index(moved).unwrap()].pinned);
+    assert_eq!(indices(&s.app, 1), vec![moved, last]);
+    assert_eq!(indices(&s.app, 0), vec![first]);
+}
