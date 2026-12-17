@@ -265,6 +265,7 @@ impl Editor {
             return;
         }
         let theme = ui.theme();
+        let panel = self.skin().modern.map_or(theme.surface, |p| p.panel);
         let eng = self.prefs.english;
         let t = |zh: &'static str, en: &'static str| if eng { en } else { zh };
         let mode = self.search.mode;
@@ -277,7 +278,7 @@ impl Editor {
         ui.key("notepadcp.search", |ui| {
             ui.column()
                 .w_fill()
-                .bg(theme.surface)
+                .bg(panel)
                 .px(10)
                 .py(6)
                 .gap(4)
@@ -1001,6 +1002,7 @@ impl Editor {
             return;
         }
         let theme = ui.theme();
+        let panel = self.skin().modern.map_or(theme.surface, |p| p.panel);
         let eng = self.prefs.english;
         let t = |zh: &'static str, en: &'static str| if eng { en } else { zh };
         let count = self.search.hits.len();
@@ -1012,7 +1014,7 @@ impl Editor {
         let mut cancel = false;
         ui.key("notepadcp.results", |ui| {
             ui.separator();
-            ui.column().w_fill().bg(theme.surface).children(|ui| {
+            ui.column().w_fill().bg(panel).children(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()

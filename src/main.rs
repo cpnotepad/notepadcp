@@ -23,6 +23,7 @@ mod session;
 mod theme;
 mod updates;
 mod view;
+mod vscode_palette;
 mod workspace;
 
 use app::Editor;

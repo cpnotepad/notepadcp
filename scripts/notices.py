@@ -266,6 +266,10 @@ def main():
                  bundle.add(args.mingw_copyright.read_text(encoding="utf-8")))
     index.append("Unicode NSIS setup bootstrap/plugins (Debian package attribution; installer only): " +
                  bundle.add(args.nsis_copyright.read_text(encoding="utf-8")))
+    palette_license = ROOT / "scripts/palette-notices/VSCODE-LICENSE-MIT.txt"
+    index.append("Visual Studio Code 1.151.0 (Light 2026 / Dark 2026 palette data; "
+                 "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97): " +
+                 bundle.add(palette_license.read_text(encoding="utf-8")))
     bundle.write(index, args.check)
     print(f"{len(packages)} registry packages; {len(bundle.texts)} unique texts; {'checked' if args.check else 'generated'}.")
 

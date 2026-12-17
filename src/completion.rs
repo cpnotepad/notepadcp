@@ -93,24 +93,38 @@ impl Completion {
             return;
         };
         let radius = if skin.classic { 1. } else { 6. };
-        frame.rounded(rect, radius, skin.margin);
+        frame.rounded(
+            rect,
+            radius,
+            skin.modern.map_or(skin.margin, |p| p.suggest_border),
+        );
         frame.rounded(
             Rect::new(rect.x + 1., rect.y + 1., rect.w - 2., rect.h - 2.),
             radius,
-            skin.paper,
+            skin.modern.map_or(skin.paper, |p| p.suggest),
         );
         for (i, word) in self.words.iter().enumerate().skip(first).take(shown) {
             let y = rect.y + PAD + (i - first) as f32 * ROW_HEIGHT;
             let row = Rect::new(rect.x + PAD, y, rect.w - 2. * PAD, ROW_HEIGHT);
             if i == self.selected {
-                frame.rounded(row, radius, skin.selected);
+                frame.rounded(
+                    row,
+                    radius,
+                    skin.modern.map_or(skin.selected, |p| p.suggest_active),
+                );
             }
             frame.text(Font::ui(11.), (rect.x + 8., y + 16.), "Aa", skin.muted, row);
             frame.text(
                 Font::mono(13.),
                 (rect.x + 34., y + 16.),
                 word,
-                skin.ink,
+                skin.modern.map_or(skin.ink, |p| {
+                    if i == self.selected {
+                        p.suggest_active_text
+                    } else {
+                        p.suggest_text
+                    }
+                }),
                 row,
             );
         }

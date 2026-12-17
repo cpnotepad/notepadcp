@@ -2,7 +2,7 @@
   "api_version": 1,
   "id": "notepadcp-core-themes",
   "name": "NotepadCP Core Themes",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "permissions": [
     "themes"
   ],
@@ -43,32 +43,32 @@
       "id": "modern",
       "name": "Modern",
       "light": {
-        "background": 16448767,
-        "foreground": 2371656,
-        "selection": 14215423,
-        "gutter_background": 15791354,
-        "gutter_foreground": 5531522,
-        "caret": 1058628,
-        "keyword": 6636458,
-        "comment": 3567698,
-        "string": 10172995,
-        "number": 9591060,
-        "markup": 2975132,
-        "accent": 2974663
+        "background": 16777215,
+        "foreground": 2105376,
+        "selection": 12573170,
+        "gutter_background": 16777215,
+        "gutter_foreground": 6316128,
+        "caret": 2105376,
+        "keyword": 13574702,
+        "comment": 7239553,
+        "string": 667753,
+        "number": 624216,
+        "markup": 1139497,
+        "accent": 27084
       },
       "dark": {
-        "background": 1185570,
-        "foreground": 14805237,
-        "selection": 3426152,
-        "gutter_background": 1515052,
-        "gutter_foreground": 9149115,
-        "caret": 16777215,
-        "keyword": 13017343,
-        "comment": 9151139,
-        "string": 11066276,
-        "number": 16762506,
-        "markup": 9358836,
-        "accent": 8697599
+        "background": 1184532,
+        "foreground": 12304063,
+        "selection": 2382963,
+        "gutter_background": 1184532,
+        "gutter_foreground": 8751241,
+        "caret": 12304063,
+        "keyword": 16743282,
+        "comment": 9147550,
+        "string": 10868479,
+        "number": 11914920,
+        "markup": 8316807,
+        "accent": 2718368
       }
     }
   ]

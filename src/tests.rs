@@ -1250,3 +1250,80 @@ fn cloned_file_save_updates_both_views_and_writes_only_one_file() {
     assert_eq!(fs::read_to_string(path).unwrap(), "start新");
     assert_eq!(s.app.tabs.len(), 1);
 }
+
+#[test]
+fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
+    use crate::theme::Mode;
+    use cpui::Color;
+    let mut s = Desktop::new(1200., 740.);
+    s.samples();
+    let saved_solarized = s
+        .app
+        .plugins
+        .theme("solarized-dusk")
+        .unwrap()
+        .palette(true)
+        .unwrap()
+        .background;
+    s.app.select_family("modern", false);
+    s.app.select_family("modern", true);
+    s.app.select_mode(Mode::System);
+    for (
+        dark,
+        background,
+        foreground,
+        title,
+        accent,
+        sidebar,
+        tab_border,
+        keyword,
+        string,
+        number,
+    ) in [
+        (
+            false, 0xffffff, 0x202020, 0xfafafd, 0x0069cc, 0xfafafd, 0x000000, 0xcf222e, 0x0a3069,
+            0x098658,
+        ),
+        (
+            true, 0x121314, 0xbbbebf, 0x191a1b, 0x297aa0, 0x191a1b, 0x3994bc, 0xff7b72, 0xa5d6ff,
+            0xb5cea8,
+        ),
+    ] {
+        s.ctx.set_system_dark(dark);
+        s.settle();
+        assert_eq!(s.app.theme_choices().mode, Mode::System);
+        assert_eq!(s.app.dark_now, dark);
+        let skin = s.app.skin();
+        assert_eq!(skin.paper, Color::hex(background));
+        assert_eq!(skin.ink, Color::hex(foreground));
+        assert_eq!(skin.surface, Color::hex(title));
+        assert_eq!(skin.ui.accent, Color::hex(accent));
+        assert_eq!(skin.modern.unwrap().sidebar, Color::hex(sidebar));
+        assert_eq!(skin.modern.unwrap().tab_break, Color::hex(tab_border));
+        let p = s.app.current_family(dark).palette(dark).unwrap();
+        assert_eq!((p.keyword, p.string, p.number), (keyword, string, number));
+        s.snapshot(if dark {
+            "vscode-dark-2026"
+        } else {
+            "vscode-light-2026"
+        });
+    }
+    let dark = s
+        .app
+        .plugins
+        .theme("classic")
+        .unwrap()
+        .palette(true)
+        .unwrap();
+    assert_eq!(dark.background, 0x202123);
+    assert_eq!(
+        s.app
+            .plugins
+            .theme("solarized-dusk")
+            .unwrap()
+            .palette(true)
+            .unwrap()
+            .background,
+        saved_solarized
+    );
+}

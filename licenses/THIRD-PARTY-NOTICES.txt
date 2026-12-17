@@ -811,6 +811,7 @@ Rust standard library documented by the exact installed Rust toolchain:
   Rendered COPYRIGHT-library.html (license bodies referenced individually): f7048986f4ae77b7075514f6e245eb16428dd2bb26a15989eef1dc269fb4465a
 MinGW-w64 runtime/headers (Debian package attribution): 5955baa89458c4cfb65e3ea852b8a511377fe9c47d4ec8fb69305113356f0156
 Unicode NSIS setup bootstrap/plugins (Debian package attribution; installer only): fb6f1e3b6d0a3a534624d13c5c61ab55ee2d86b1f3500afd43c9961c4bf3cb52
+Visual Studio Code 1.151.0 (Light 2026 / Dark 2026 palette data; b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97): 20535828272932407c2f5172aeb714ac7b374a34e5ecb1825af509f2902cde54
 
 BEGIN TEXT 033a9383ff21d1e4811d98dd2e0081b0ba0d9c9a31d6c7ba9e63e3488479bf29
 Copyright (c) 2015 The Rust Project Developers
@@ -2040,6 +2041,30 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 END TEXT 1fc3bc7f4a1b9e2f87c3d2bca91c78bf33607a79603de9b19569721ad26d12d2
+
+BEGIN TEXT 20535828272932407c2f5172aeb714ac7b374a34e5ecb1825af509f2902cde54
+MIT License
+
+Copyright (c) 2015 - present Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+END TEXT 20535828272932407c2f5172aeb714ac7b374a34e5ecb1825af509f2902cde54
 
 BEGIN TEXT 20cec30ad77804372faa6c82e5a1a4be426a75e32808a159ef646c2037649071
 Licensed under the Apache License, Version 2.0

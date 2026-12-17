@@ -912,7 +912,7 @@ impl Editor {
         if let Some(x) = edge_position(self.prefs.edge_column, text_start, v.cell, body) {
             f.rect(
                 Rect::new(x, area.y, 1., body.h),
-                sk.paper.mix(sk.accent, 0.23),
+                sk.modern.map_or(sk.paper.mix(sk.accent, 0.23), |p| p.ruler),
             );
         }
         f.within(Rect::new(area.x, area.y, area.w, body.h), |f| {
@@ -929,7 +929,9 @@ impl Editor {
                 let current = r.line == cursor_line && active;
                 let first_segment = r.start == d.line_start(r.line);
                 if self.prefs.mark_current && current {
-                    let color = if sk.classic && !sk.dark {
+                    let color = if let Some(modern) = sk.modern {
+                        modern.line_highlight
+                    } else if sk.classic && !sk.dark {
                         Color::hex(0xe8e8ff)
                     } else {
                         sk.paper.mix(sk.accent, 0.10)
@@ -940,7 +942,10 @@ impl Editor {
                     && current
                     && let Some(x) = edge_position(self.prefs.edge_column, text_start, v.cell, body)
                 {
-                    f.rect(Rect::new(x, y, 1., v.height), sk.paper.mix(sk.accent, 0.28));
+                    f.rect(
+                        Rect::new(x, y, 1., v.height),
+                        sk.modern.map_or(sk.paper.mix(sk.accent, 0.28), |p| p.ruler),
+                    );
                 }
                 if first_segment {
                     if self.prefs.numbers {
@@ -954,7 +959,11 @@ impl Editor {
                             line_font,
                             (num_x, baseline),
                             &num,
-                            if current { sk.ink } else { sk.margin },
+                            if current {
+                                sk.modern.map_or(sk.ink, |p| p.line_number_active)
+                            } else {
+                                sk.margin
+                            },
                             gutter,
                         );
                     }
@@ -1032,7 +1041,10 @@ impl Editor {
                         {
                             let mut yy = 0.;
                             while yy < v.height {
-                                f.rect(Rect::new(x, y + yy, 1., 1.), sk.margin.alpha(0.45));
+                                f.rect(
+                                    Rect::new(x, y + yy, 1., 1.),
+                                    sk.modern.map_or(sk.margin.alpha(0.45), |p| p.indent),
+                                );
                                 yy += 3.;
                             }
                         }
@@ -1056,14 +1068,33 @@ impl Editor {
                         }
                         let bracket = v.brace.is_some_and(|(a, b)| a == byte || b == byte);
                         if selected.contains(&byte) || (multi && tab.multi.contains(byte)) {
-                            f.rect(cell, sk.selected);
+                            f.rect(
+                                cell,
+                                sk.modern
+                                    .filter(|_| !active || !v.focused)
+                                    .map_or(sk.selected, |p| p.inactive_selection),
+                            );
                         } else if marked.get(mark).is_some_and(|m| m.contains(&byte)) {
-                            f.rect(cell, sk.paper.mix(Color::hex(0xffad18), 0.42));
+                            f.rect(
+                                cell,
+                                sk.modern
+                                    .map_or(sk.paper.mix(Color::hex(0xffad18), 0.42), |p| p.marked),
+                            );
                         } else if occurrence_end > byte {
-                            f.rect(cell, sk.paper.mix(Color::hex(0x39cf7b), 0.35));
+                            f.rect(
+                                cell,
+                                sk.modern
+                                    .map_or(sk.paper.mix(Color::hex(0x39cf7b), 0.35), |p| p.word),
+                            );
                         } else if bracket {
-                            f.rect(cell, sk.paper.mix(sk.accent, 0.25));
-                            f.rect(Rect::new(x, y + v.height - 2., cell.w, 1.), sk.accent);
+                            f.rect(
+                                cell,
+                                sk.modern.map_or(sk.paper.mix(sk.accent, 0.25), |p| p.brace),
+                            );
+                            f.rect(
+                                Rect::new(x, y + v.height - 2., cell.w, 1.),
+                                sk.modern.map_or(sk.accent, |p| p.brace_edge),
+                            );
                         }
                         let ink = match kind {
                             Some(TokenKind::Keyword) => Color::hex(theme.keyword),
@@ -1076,7 +1107,13 @@ impl Editor {
                         match unit {
                             "\t" => {
                                 if self.prefs.whitespace {
-                                    f.text(font, (x, baseline), "→", sk.margin, body);
+                                    f.text(
+                                        font,
+                                        (x, baseline),
+                                        "→",
+                                        sk.modern.map_or(sk.margin, |p| p.space),
+                                        body,
+                                    );
                                 }
                             }
                             " " => {
@@ -1149,7 +1186,12 @@ impl Editor {
                     let end = text_start + v.cell * col as f32;
                     if r.end == d.line_end(r.line) && r.line + 1 < d.line_count() {
                         if selected.start <= r.end && selected.end > r.end {
-                            f.rect(Rect::new(end, y, v.cell, v.height), sk.selected);
+                            f.rect(
+                                Rect::new(end, y, v.cell, v.height),
+                                sk.modern
+                                    .filter(|_| !active || !v.focused)
+                                    .map_or(sk.selected, |p| p.inactive_selection),
+                            );
                         }
                         if self.prefs.whitespace {
                             let br = &d.text()[r.end..d.line_start(r.line + 1)];
@@ -1210,7 +1252,9 @@ impl Editor {
         });
         f.rect(Rect::new(body.x + body.w, area.y, BAR, area.h), sk.surface);
         f.rect(Rect::new(area.x, area.y + body.h, area.w, BAR), sk.surface);
-        let thumb = sk.paper.mix(sk.ink, 0.29);
+        let thumb = sk
+            .modern
+            .map_or(sk.paper.mix(sk.ink, 0.29), |p| p.scroll_thumb);
         if v.max_y(d) > 0. {
             let (top, len, _) = v.thumb(d, true);
             f.rounded(
@@ -1220,7 +1264,10 @@ impl Editor {
             );
             for &line in d.bookmarks().iter().take(500) {
                 let y = area.y + body.h * line as f32 / d.line_count() as f32;
-                f.rect(Rect::new(area.x + area.w - 4., y, 4., 2.), sk.accent);
+                f.rect(
+                    Rect::new(area.x + area.w - 4., y, 4., 2.),
+                    sk.modern.map_or(sk.accent, |p| p.marked_border),
+                );
             }
         }
         if !self.prefs.wrap && v.max_x() > 0. {

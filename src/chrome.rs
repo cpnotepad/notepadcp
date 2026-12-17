@@ -44,6 +44,7 @@ pub struct Skin {
     pub set: usize,
     pub classic: bool,
     pub dark: bool,
+    pub(crate) modern: Option<crate::vscode_palette::ModernPalette>,
     pub surface: Color,
     pub paper: Color,
     pub ink: Color,
@@ -64,6 +65,8 @@ impl Editor {
         let family = self.current_family(dark);
         let t = family.palette(dark).unwrap();
         let classic = family.id == "classic";
+        let modern = (family.id == "modern")
+            .then(|| crate::vscode_palette::ModernPalette::from_system(dark));
         let paper = Color::hex(t.background);
         let ink = Color::hex(t.foreground);
         let set = match (classic, dark) {
@@ -72,8 +75,10 @@ impl Editor {
             (false, false) => 2,
             (true, true) => 3,
         };
-        let accent = Color::hex(t.accent);
-        let mut surface = if classic {
+        let accent = modern.map_or(Color::hex(t.accent), |p| p.button);
+        let mut surface = if let Some(p) = modern {
+            p.title
+        } else if classic {
             Color::hex(if dark { 0x2a2b2d } else { 0xf5f5f5 })
         } else {
             paper.mix(ink, 0.035)
@@ -83,21 +88,27 @@ impl Editor {
         if (0.2126 * surface.r + 0.7152 * surface.g + 0.0722 * surface.b < 0.5) != dark {
             surface = paper;
         }
-        let line = if classic {
+        let line = if let Some(p) = modern {
+            p.status_edge
+        } else if classic {
             Color::hex(if dark { 0x494b4d } else { 0xc7c7c7 })
         } else {
             paper.mix(ink, 0.13)
         };
-        let muted = paper.mix(ink, 0.70);
-        let track = if classic {
+        let muted = modern.map_or(paper.mix(ink, 0.70), |p| p.muted);
+        let track = if let Some(p) = modern {
+            p.tab_base
+        } else if classic {
             Color::hex(if dark { 0x383a3c } else { 0xe3e3e3 })
         } else {
             paper.mix(ink, 0.065)
         };
-        let selected = Color::hex(t.selection);
+        let selected = modern.map_or(Color::hex(t.selection), |p| p.selection);
         let gutter = Color::hex(t.gutter_background);
         let margin = Color::hex(t.gutter_foreground);
-        let status = if classic {
+        let status = if let Some(p) = modern {
+            p.status
+        } else if classic {
             Color::hex(if dark { 0x262729 } else { 0xf2f2f2 })
         } else {
             surface
@@ -110,7 +121,32 @@ impl Editor {
         ui.muted_foreground = muted;
         ui.border = line;
         ui.border_strong = paper.mix(ink, 0.30);
-        ui.selection = selected;
+        ui.selection = Color::hex(t.selection);
+        if let Some(p) = modern {
+            ui.foreground = p.body;
+            ui.surface = p.widget;
+            ui.muted = p.list_hover;
+            ui.muted_foreground = p.muted;
+            ui.border = p.widget_border;
+            ui.border_strong = p.strong_edge;
+            ui.accent = p.button;
+            ui.accent_hover = p.button_hover;
+            ui.accent_active = p.button_hover;
+            ui.accent_foreground = p.button_text;
+            ui.ring = p.focus;
+            ui.secondary = p.button_alt;
+            ui.secondary_foreground = p.button_alt_text;
+            ui.danger = p.failure;
+            ui.danger_hover = p.removed;
+            ui.danger_active = p.removed;
+            ui.danger_foreground = if dark { paper } else { Color::hex(0xffffff) };
+            ui.success = p.success;
+            ui.success_foreground = if dark { paper } else { Color::hex(0xffffff) };
+            ui.warning = p.warning;
+            ui.warning_foreground = if dark { paper } else { Color::hex(0xffffff) };
+            ui.tooltip = p.tooltip;
+            ui.tooltip_foreground = p.tooltip_text;
+        }
         ui.font_size = 13.;
         ui.font_size_sm = 12.;
         ui.font_size_heading = 16.;
@@ -126,6 +162,7 @@ impl Editor {
             set,
             classic,
             dark,
+            modern,
             surface,
             paper,
             ink,
@@ -384,7 +421,10 @@ impl Editor {
     pub fn paint_tabs(&mut self, f: &mut Frame<'_>, area: Rect) {
         let sk = self.skin();
         f.rect(area, sk.track);
-        f.rect(Rect::new(area.x, area.y + area.h - 1., area.w, 1.), sk.line);
+        f.rect(
+            Rect::new(area.x, area.y + area.h - 1., area.w, 1.),
+            sk.modern.map_or(sk.line, |p| p.tab_bar_edge),
+        );
         let font = Font::ui(13.);
         for &(i, offset, width) in &self.tab_hits {
             let Some(tab) = self.tabs.get(i) else {
@@ -400,17 +440,31 @@ impl Editor {
                 f.rounded(
                     r,
                     if sk.classic { 0. } else { 5. },
-                    if selected { sk.paper } else { sk.surface },
+                    sk.modern
+                        .map_or(if selected { sk.paper } else { sk.surface }, |p| {
+                            if selected { p.tab_on } else { p.tab_hover }
+                        }),
                 );
                 if !sk.classic {
                     f.rect(
                         Rect::new(x, ty + r.h - 6., width, 6.),
-                        if selected { sk.paper } else { sk.surface },
+                        sk.modern
+                            .map_or(if selected { sk.paper } else { sk.surface }, |p| {
+                                if selected { p.tab_on } else { p.tab_hover }
+                            }),
                     );
                 }
             }
+            if !selected
+                && !hovered
+                && let Some(p) = sk.modern
+            {
+                f.rect(r, p.tab_off);
+            }
             if selected {
-                let col = if sk.classic {
+                let col = if let Some(p) = sk.modern {
+                    p.tab_break
+                } else if sk.classic {
                     Color::hex(0xf59b31)
                 } else {
                     sk.accent
@@ -420,7 +474,10 @@ impl Editor {
                     col,
                 );
             }
-            f.rect(Rect::new(x + width - 1., ty + 3., 1., r.h - 6.), sk.line);
+            f.rect(
+                Rect::new(x + width - 1., ty + 3., 1., r.h - 6.),
+                sk.modern.map_or(sk.line, |p| p.tab_edge),
+            );
             let mid = ty + r.h / 2. + 1.;
             let id = if tab.read_only {
                 "readonly"
@@ -468,7 +525,18 @@ impl Editor {
                 font,
                 (x + 26., mid + 4.),
                 &label,
-                if selected { sk.ink } else { sk.muted },
+                sk.modern
+                    .map_or(if selected { sk.ink } else { sk.muted }, |p| {
+                        if tab.dirty() {
+                            p.changed
+                        } else if selected {
+                            p.tab_text_on
+                        } else if hovered {
+                            p.tab_text_hover
+                        } else {
+                            p.tab_text_off
+                        }
+                    }),
                 r,
             );
             if self.prefs.tab_close_button && self.can_close_tab(i) {
@@ -568,10 +636,12 @@ impl Editor {
         ui.column()
             .w(self.side_width)
             .h_fill()
-            .bg(sk.surface)
+            .bg(sk.modern.map_or(sk.surface, |p| p.sidebar))
             .children(|ui| {
                 ui.row().w_fill().h(34).px(8).gap(4).children(|ui| {
-                    ui.text(title).font_semibold();
+                    ui.text(title)
+                        .font_semibold()
+                        .text_color(sk.modern.map_or(sk.ui.foreground, |p| p.sidebar_text));
                     ui.spacer();
                     if self.side == Side::Folder {
                         if ui
@@ -636,6 +706,7 @@ impl Editor {
                                         &format!("{prefix}  {name}"),
                                         selected,
                                         e.depth,
+                                        sk.modern,
                                     ) {
                                         clicked = Some(i);
                                     }
@@ -671,7 +742,7 @@ impl Editor {
                                 let t = &self.tabs[i];
                                 let name =
                                     format!("{}{}", if t.dirty() { "●  " } else { "" }, t.name);
-                                if sidebar_row(ui, &name, i == self.current, 0) {
+                                if sidebar_row(ui, &name, i == self.current, 0, sk.modern) {
                                     self.activate(i);
                                 }
                             });
@@ -691,6 +762,7 @@ impl Editor {
                                 &format!("{}  {name}", line + 1),
                                 self.doc().line_index(self.doc().cursor()) == *line,
                                 0,
+                                sk.modern,
                             ) {
                                 self.doc_mut().jump(*line, 0, false);
                                 self.tab_mut().reveal();
@@ -791,7 +863,10 @@ impl Editor {
         ];
         self.status_hit.clear();
         f.rect(area, sk.status);
-        f.rect(Rect::new(area.x, area.y, area.w, 1.), sk.line);
+        f.rect(
+            Rect::new(area.x, area.y, area.w, 1.),
+            sk.modern.map_or(sk.line, |p| p.status_edge),
+        );
         let font = Font::ui(12.);
         let y = area.y + area.h / 2. + 4.5;
         let mut right = area.w;
@@ -808,9 +883,9 @@ impl Editor {
                     (area.x + x + if small { 9. } else { 13. }, y),
                     &label,
                     if self.recording && modal == Modal::None {
-                        Color::hex(0xd04742)
+                        sk.modern.map_or(Color::hex(0xd04742), |p| p.failure)
                     } else {
-                        sk.ink
+                        sk.modern.map_or(sk.ink, |p| p.status_text)
                     },
                     area,
                 );
@@ -833,27 +908,45 @@ impl Editor {
             (area.x + 9., y),
             &label,
             if self.message.is_empty() {
-                sk.ink
+                sk.modern.map_or(sk.ink, |p| p.status_text)
             } else {
-                sk.accent
+                sk.modern.map_or(sk.accent, |p| p.marked_border)
             },
             area,
         );
         self.status_hit.push((0., right, Modal::ChooseLanguage));
     }
 }
-fn sidebar_row(ui: &mut Ui<'_>, label: &str, selected: bool, depth: usize) -> bool {
+fn sidebar_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    selected: bool,
+    depth: usize,
+    modern: Option<crate::vscode_palette::ModernPalette>,
+) -> bool {
     let t = ui.theme();
-    let background = if selected { t.selection } else { t.background };
+    let background = modern.map_or(if selected { t.selection } else { t.background }, |p| {
+        if selected { p.list_active } else { p.sidebar }
+    });
     let (_, r) = ui
         .row()
         .w_fill()
         .h(25)
         .px(9 + (depth.min(8) * 12) as i32)
         .bg(background)
-        .hover(|s| s.bg(t.muted))
+        .hover(|s| s.bg(modern.map_or(t.muted, |p| p.list_hover)))
         .children_with_response(|ui| {
-            ui.text(label).text_size(12.5).truncate().w_fill();
+            ui.text(label)
+                .text_color(modern.map_or(t.foreground, |p| {
+                    if selected {
+                        p.list_active_text
+                    } else {
+                        p.sidebar_text
+                    }
+                }))
+                .text_size(12.5)
+                .truncate()
+                .w_fill();
         });
     if r.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
