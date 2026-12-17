@@ -247,6 +247,11 @@ fn closing_or_saving_cannot_discard_unsaved_tabs() {
     s.settle();
     assert_eq!(s.app.tabs.len(), 2);
     assert_eq!(s.app.doc().text(), "second");
+    // Directly injected widget input does not trigger a native close event.
+    s.shortcut("alt-f4");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(!s.app.closing);
     assert!(!s.app.close_requested(Window::MAIN));
     s.settle();
     assert_eq!(s.app.modal, Modal::ConfirmClose);
@@ -1146,6 +1151,7 @@ fn install_confirmation_and_dirty_exit_cancellation_keep_draft_and_disarm_setup(
     assert_eq!(s.app.modal, Modal::About);
     click(&mut s, "安装并退出…");
     assert_eq!(s.app.modal, Modal::ConfirmUpdate);
+    assert!(s.app.update_install_confirmable()); // No launch is armed just by opening the dialog.
     s.key(Key::Escape);
     s.settle();
     assert_eq!(s.app.modal, Modal::About);
@@ -1153,19 +1159,28 @@ fn install_confirmation_and_dirty_exit_cancellation_keep_draft_and_disarm_setup(
     click(&mut s, "安装并退出…");
     click(&mut s, "安装并退出");
     assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert_eq!(s.app.flow, crate::files::Flow::Exit);
+    assert!(!s.app.update_install_confirmable()); // Only explicit confirmation arms the install.
+    assert!(!s.app.closing);
     s.key(Key::Escape);
     s.settle();
     assert_eq!(s.app.flow, crate::files::Flow::Idle);
+    assert!(s.app.update_install_confirmable()); // Cancel leaves the download, not permission.
     assert!(!s.app.closing);
     assert_eq!(s.app.doc().text(), draft);
     assert_eq!(
         fs::read_to_string(s.root.path().join("untouched.txt")).unwrap(),
         "saved"
     );
-    // Ordinary exit remains ordinary even though a verified update is staged.
-    s.shortcut("alt-f4");
+    // Alt+F4 on Windows is handled by the OS as a close request. Offscreen
+    // input does not send WM_CLOSE. Exercise the actual CPUI callback rather
+    // than expecting an ordinary synthetic key to dispatch Exit.
+    assert!(!s.app.close_requested(Window::MAIN));
     s.settle();
     assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert_eq!(s.app.flow, crate::files::Flow::Exit);
+    assert!(s.app.update_install_confirmable()); // Ordinary quit cannot re-arm setup.
+    assert!(!s.app.closing);
     click(&mut s, "不保存");
     assert!(s.app.closing);
     assert_eq!(
