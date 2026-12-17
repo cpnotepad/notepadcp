@@ -709,9 +709,15 @@ impl Editor {
             // CPUI runs its default focus traversal after layout. This is an editor:
             // Tab and Shift+Tab belong to indentation/completion, never the next toolbar button.
             if key == Key::Tab {
+                let modified = ui.input().shortcuts.iter().any(|shortcut| {
+                    shortcut.key == cpui::KeyCode::Named(Key::Tab)
+                        && (shortcut.mods.ctrl || shortcut.mods.cmd || shortcut.mods.alt)
+                });
                 ui.take_key(Key::Tab);
-                if command {
-                    // Control+Tab is dispatched once, by the document switcher.
+                if command || modified {
+                    // Control+Tab belongs to the document switcher. If CPUI
+                    // also delivers an OS-oriented Command/Alt+Tab, it must
+                    // not be mistaken for editor indentation.
                     continue;
                 }
             }

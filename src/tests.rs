@@ -462,15 +462,47 @@ fn tab_indents_without_losing_keyboard_focus() {
     s.shortcut("shift-tab");
     s.text("!");
     assert_eq!(s.app.doc().text(), "hello!");
+    let first = s.app.tab().id;
+
     s.shortcut("mod-n");
     s.settle();
     s.text("world");
-    s.shortcut("mod-tab");
+    let second = s.app.tab().id;
+    assert_ne!(first, second);
+
+    // The switcher owns physical Control on every platform, not the
+    // platform's generic Mod (Command on macOS and Control elsewhere).
+    assert_eq!(Cmd::Next.binding(), Shortcut::parse("ctrl-tab"));
+    assert_eq!(Cmd::Previous.binding(), Shortcut::parse("ctrl-shift-tab"));
+    s.ctx
+        .input
+        .push_shortcut(Shortcut::parse("cmd-tab").unwrap());
     s.settle();
+    assert_eq!(s.app.tab().id, second);
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+    assert_eq!(
+        s.app.doc().text(),
+        "world",
+        "a modified system Tab is not text"
+    );
+
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(first));
+    assert_eq!(s.app.tab().id, second);
+    assert_eq!(s.app.doc().text(), "world", "named Tab is not inserted");
+    s.ctx.input.command = false;
+    s.settle();
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+    assert_eq!(s.app.tab().id, first);
     s.text("?");
     assert_eq!(s.app.doc().text(), "hello!?");
-    s.shortcut("mod-shift-tab");
+
+    ctrl_tab(&mut s, true, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(second));
+    assert_eq!(s.app.tab().id, first);
+    s.ctx.input.command = false;
     s.settle();
+    assert_eq!(s.app.tab().id, second);
     assert_eq!(s.app.doc().text(), "world");
 }
 
@@ -2606,6 +2638,8 @@ fn paired_typing_tag_closure_undo_and_ime_use_the_real_editor_input_path() {
 }
 
 fn ctrl_tab(s: &mut Desktop, reverse: bool, held: bool) {
+    // Offscreen CPUI uses this input bit as the injectable held-Control
+    // state. Native macOS polls physical Control while its popup is open.
     s.ctx.input.command = held;
     s.ctx.input.shift = reverse;
     // Native platforms supply a named key along with its shortcut.
