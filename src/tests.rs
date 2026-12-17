@@ -1327,3 +1327,71 @@ fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
         saved_solarized
     );
 }
+
+#[test]
+fn synchronized_wheel_preserves_offsets_for_clone_and_distinct_buffers() {
+    for cloned in [false, true] {
+        let mut s = Desktop::new(1060., 660.);
+        let input = format!("{}\n", "w".repeat(200)).repeat(100);
+        s.app.doc_mut().insert(&input);
+        s.app.doc_mut().set_selection(0, 0).unwrap();
+        if cloned {
+            s.app.clone_to_other_view();
+        } else {
+            s.app.new_tab();
+            s.app.doc_mut().insert(&input);
+            s.app.doc_mut().set_selection(0, 0).unwrap();
+            s.app.move_to_other_view();
+        }
+        s.settle();
+        let peer = s.app.secondary.unwrap();
+        let peer_view = |app: &Editor| {
+            let v = if cloned {
+                &app.tab().clone_view.as_ref().unwrap().view
+            } else {
+                &app.tabs[peer].view
+            };
+            (v.x, v.y)
+        };
+        s.app.tab_mut().view.y = 100.;
+        if cloned {
+            s.app.tab_mut().clone_view.as_mut().unwrap().view.y = 150.;
+        } else {
+            s.app.tabs[peer].view.y = 150.;
+        }
+        let r = s.app.tab().view.rect;
+        s.ctx.input.pointer = Some((r.x + 140., r.y + 70.));
+        s.app.sync_vertical_scroll = true;
+        s.ctx.input.scroll = 40.;
+        s.ctx.input.scroll_x = 30.;
+        s.frame();
+        assert_eq!(peer_view(&s.app), (0., 190.));
+        s.app.sync_vertical_scroll = false;
+        s.app.sync_horizontal_scroll = true;
+        s.ctx.input.scroll = 40.;
+        s.ctx.input.scroll_x = 20.;
+        s.frame();
+        assert_eq!(peer_view(&s.app), (20., 190.));
+        s.app.sync_vertical_scroll = true;
+        let before = (s.app.tab().view.y, peer_view(&s.app).1);
+        s.click(r.x + r.w - 3., r.y + r.h * 0.56);
+        let after = (s.app.tab().view.y, peer_view(&s.app).1);
+        assert!(after.0 > before.0);
+        assert!(((after.0 - before.0) - (after.1 - before.1)).abs() < 0.1);
+        s.ctx.input.pointer = Some((r.x + 140., r.y + 70.));
+        s.ctx.input.scroll = -1_000_000.;
+        s.frame();
+        let expected = (after.1 - after.0).max(0.);
+        assert_eq!(s.app.tab().view.y, 0.);
+        assert!((peer_view(&s.app).1 - expected).abs() < 0.1);
+        s.settle();
+        assert!((peer_view(&s.app).1 - expected).abs() < 0.1);
+        assert_eq!(s.app.doc().text(), input);
+        if cloned {
+            assert!(s.app.close_clone_view());
+            assert!(!s.app.enabled(Cmd::SyncHorizontalScroll));
+            s.app.clone_to_other_view();
+            assert!(s.app.checked(Cmd::SyncHorizontalScroll));
+        }
+    }
+}

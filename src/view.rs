@@ -399,6 +399,28 @@ impl Editor {
             self.current
         }
     }
+    /// Transfer the actual displacement once, preserving the other pane's
+    /// relative offset and never feeding its boundary clamp back to the source.
+    fn sync_view_displacement(&mut self, source: usize, dx: f32, dy: f32) {
+        let dx = if self.sync_horizontal_scroll { dx } else { 0. };
+        let dy = if self.sync_vertical_scroll { dy } else { 0. };
+        if self.secondary.is_none() || (dx == 0. && dy == 0.) {
+            return;
+        }
+        let peer = 1 - source;
+        let index = self.pane_index(peer);
+        let clone = self.clone_visible() && (peer == 1) != self.right;
+        let tab = &mut self.tabs[index];
+        let view = if clone {
+            &mut tab.clone_view.as_mut().expect("visible clone").view
+        } else {
+            &mut tab.view
+        };
+        view.x += dx;
+        view.y += dy;
+        view.clamp(&tab.doc);
+    }
+
     pub fn document_area(&mut self, ui: &mut Ui<'_>, pane: usize, w: Sizing) {
         let index = self.pane_index(pane);
         let name = &self.tabs[index].name;
@@ -424,6 +446,7 @@ impl Editor {
                     .measure(&tab.doc, prefs, &mut side.folded, resp.rect(), ui);
                 tab.doc.exchange_view_caret(&mut side.caret);
                 if available && resp.hovered() && !ui.input().command {
+                    let before = (side.view.x, side.view.y);
                     if ui.input().shift {
                         side.view.x += ui.input().scroll;
                     } else {
@@ -431,6 +454,8 @@ impl Editor {
                     }
                     side.view.x += ui.input().scroll_x;
                     side.view.clamp(&tab.doc);
+                    let delta = (side.view.x - before.0, side.view.y - before.1);
+                    self.sync_view_displacement(pane, delta.0, delta.1);
                 }
                 return;
             }
@@ -460,7 +485,11 @@ impl Editor {
                 self.apply_settings();
             }
             if resp.hovered() || self.tabs[index].view.drag.is_some() {
+                let before = (self.tabs[index].view.x, self.tabs[index].view.y);
                 self.pointer(ui, index, &resp);
+                let after = &self.tabs[index].view;
+                let delta = (after.x - before.0, after.y - before.1);
+                self.sync_view_displacement(pane, delta.0, delta.1);
             }
             if index == self.current && resp.focused() {
                 self.input(ui, &resp);

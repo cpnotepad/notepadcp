@@ -120,6 +120,8 @@ commands! {
  Symbols=>("函数列表","Function List","",""),
  Split=>("移动到另一视图","Move to Other View","","split"),
  CloneView=>("克隆到另一视图","Clone to Other View","",""),
+ SyncVerticalScroll=>("同步垂直滚动","Synchronize Vertical Scrolling","",""),
+ SyncHorizontalScroll=>("同步水平滚动","Synchronize Horizontal Scrolling","",""),
  SwitchView=>("切换视图","Switch to Other View","f8",""),
  FoldAll=>("折叠所有层级","Fold All","alt-0",""),
  UnfoldAll=>("展开所有层级","Unfold All","alt-shift-0",""),
@@ -190,7 +192,7 @@ impl Editor {
             CloseRight => self.has_flow_targets(crate::files::Flow::CloseRight),
             CloseUnchanged => self.has_flow_targets(crate::files::Flow::CloseUnchanged),
             Next | Previous => self.tabs.len() > 1,
-            SwitchView => self.secondary.is_some(),
+            SwitchView | SyncVerticalScroll | SyncHorizontalScroll => self.secondary.is_some(),
             CloneView => !self.clone_visible(),
             Reopen => self.reopen_path().is_some(),
             Record => !self.recording,
@@ -211,6 +213,8 @@ impl Editor {
     pub fn checked(&self, c: Cmd) -> bool {
         match c {
             ReadOnly => self.tab().read_only,
+            SyncVerticalScroll => self.secondary.is_some() && self.sync_vertical_scroll,
+            SyncHorizontalScroll => self.secondary.is_some() && self.sync_horizontal_scroll,
             Pin => self.tab().pinned,
             Fullscreen => self.fullscreen,
             AlwaysTop => self.always_top,
@@ -440,7 +444,10 @@ impl Editor {
                     &[Whitespace, Guides, Numbers],
                 );
                 self.group(ui, "缩放", "Zoom", &[ZoomIn, ZoomOut, ZoomReset]);
-                self.items(ui, &[Wrap, SwitchView]);
+                self.items(
+                    ui,
+                    &[Wrap, SwitchView, SyncVerticalScroll, SyncHorizontalScroll],
+                );
                 self.group(
                     ui,
                     "移动或克隆当前文档",

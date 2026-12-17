@@ -207,6 +207,8 @@ impl Editor {
             Split => self.move_to_other_view(),
             CloneView => self.clone_to_other_view(),
             SwitchView => self.switch_editing_view(),
+            SyncVerticalScroll => self.sync_vertical_scroll = !self.sync_vertical_scroll,
+            SyncHorizontalScroll => self.sync_horizontal_scroll = !self.sync_horizontal_scroll,
             FoldAll | Fold | UnfoldAll => {
                 let tab = self.tab_mut();
                 let regions = editing::folded_regions(&tab.doc);
