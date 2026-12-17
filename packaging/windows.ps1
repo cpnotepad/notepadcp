@@ -320,6 +320,17 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     $oldWindow = [IntPtr]::Zero
     try {
         $oldWindow = Wait-NotepadCPWindow $editor
+        # A direct installer launch has no WAITPID. Check that the probe
+        # refuses explicitly without closing the editor or staging any files.
+        $beforeManual = Get-NotepadCPInstallationState $root $key
+        $manual = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
+        try {
+            if (-not $manual.WaitForExit(12000)) { throw 'Silent direct setup did not return while the editor remained open.' }
+            if ($manual.ExitCode -ne 1 -or $editor.HasExited -or
+                (Get-NotepadCPInstallationState $root $key) -cne $beforeManual) {
+                throw "Direct setup failed to safely refuse a running installed editor (exit $($manual.ExitCode))."
+            }
+        } finally { $manual.Dispose() }
         $updater = Start-Process -FilePath $Setup -ArgumentList "/S /WAITPID=$($editor.Id)" -PassThru
         try {
             # .onInit creates this named mutex before verifying the running
@@ -404,7 +415,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     if (@(Compare-Object $expectedRemaining $remaining).Count -ne 0) {
         throw 'Normal uninstall left owned payload files or removed unrelated paths.'
     }
-    Write-Host 'Windows installer smoke passed (install, same-version reinstall, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, exact ownership refusal, uninstall and preservation).'
+    Write-Host 'Windows installer smoke passed (install, same-version reinstall, live editor direct setup refusal, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, exact ownership refusal, uninstall and preservation).'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

@@ -3,6 +3,8 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
+!include "Sections.nsh"
 
 !ifndef PAYLOAD
   !error "Define PAYLOAD as an absolute path to the staged portable files."
@@ -11,7 +13,7 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.3.1"
+  !define VERSION "0.3.2"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"
@@ -26,21 +28,28 @@ Unicode true
 !endif
 
 Name "NotepadCP ${VERSION}"
+Caption "$(SetupCaption)"
+BrandingText " "
+SetFont "Segoe UI" 9
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\NotepadCP"
 SetCompressor /SOLID lzma
-ShowInstDetails show
+ShowInstDetails nevershow
 ShowUninstDetails show
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "${PAYLOAD}${NCP_SOURCE_SEP}LICENSE"
-!insertmacro MUI_PAGE_COMPONENTS
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "${__FILEDIR__}${NCP_SOURCE_SEP}setup-progress-header.bmp"
+Page custom SetupHome SetupHomeLeave
+!define MUI_PAGE_HEADER_TEXT "$(SetupProgressTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(SetupProgressSubtitle)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupProgress
 !insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
+Page custom SetupComplete
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -50,6 +59,49 @@ LangString CoreName ${LANG_ENGLISH} "NotepadCP (required)"
 LangString CoreName ${LANG_SIMPCHINESE} "NotepadCP（必选）"
 LangString ShortcutName ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString ShortcutName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+
+LangString EditorBusyPrompt ${LANG_ENGLISH} "The installed NotepadCP is still open or its program file is in use.$\r$\n$\r$\nSave your work and close all windows of that copy. Then choose Retry, or choose Cancel to stop setup. Setup will not close the editor for you."
+LangString EditorBusyPrompt ${LANG_SIMPCHINESE} "已安装的 NotepadCP 仍在运行，或程序文件正被占用。$\r$\n$\r$\n请先保存工作并关闭该副本的所有窗口，然后点击「重试」，或点击「取消」退出安装。安装器不会替你关闭编辑器。"
+LangString EditorCheckPrompt ${LANG_ENGLISH} "Setup could not verify that the installed NotepadCP is closed. No files were changed.$\r$\n$\r$\nClose the editor and retry, or cancel setup."
+LangString EditorCheckPrompt ${LANG_SIMPCHINESE} "安装器无法确认已安装的 NotepadCP 已关闭。未修改任何安装文件。$\r$\n$\r$\n请关闭编辑器后重试，或取消安装。"
+
+LangString SetupCaption ${LANG_ENGLISH} "NotepadCP Setup"
+LangString SetupCaption ${LANG_SIMPCHINESE} "安装 NotepadCP"
+LangString SetupSubtitleText ${LANG_ENGLISH} "Version ${VERSION}  ·  Windows x64"
+LangString SetupSubtitleText ${LANG_SIMPCHINESE} "版本 ${VERSION}  ·  Windows x64"
+LangString SetupInstallLabel ${LANG_ENGLISH} "Install now"
+LangString SetupInstallLabel ${LANG_SIMPCHINESE} "立即安装"
+LangString SetupOptionsLabel ${LANG_ENGLISH} "Options  +"
+LangString SetupOptionsLabel ${LANG_SIMPCHINESE} "自定义选项  +"
+LangString SetupOptionsHide ${LANG_ENGLISH} "Options  −"
+LangString SetupOptionsHide ${LANG_SIMPCHINESE} "收起选项  −"
+LangString SetupPathLabel ${LANG_ENGLISH} "Installation folder (current Windows user)"
+LangString SetupPathLabel ${LANG_SIMPCHINESE} "安装位置（当前 Windows 用户）"
+LangString SetupFooterText ${LANG_ENGLISH} "MIT licensed · No admin rights required"
+LangString SetupFooterText ${LANG_SIMPCHINESE} "MIT 许可 · 无需管理员权限"
+LangString SetupProgressTitle ${LANG_ENGLISH} "Installing NotepadCP"
+LangString SetupProgressTitle ${LANG_SIMPCHINESE} "正在安装 NotepadCP"
+LangString SetupProgressSubtitle ${LANG_ENGLISH} "Preparing the application for this Windows user."
+LangString SetupProgressSubtitle ${LANG_SIMPCHINESE} "正在为当前 Windows 用户安装程序。"
+LangString SetupSuccessTitle ${LANG_ENGLISH} "NotepadCP is ready"
+LangString SetupSuccessTitle ${LANG_SIMPCHINESE} "NotepadCP 安装完成"
+LangString SetupDoneLabel ${LANG_ENGLISH} "Done"
+LangString SetupDoneLabel ${LANG_SIMPCHINESE} "完成"
+
+Var SetupDialog
+Var SetupLogo
+Var SetupFont
+Var SetupButtonFont
+Var SetupSubtitle
+Var SetupInstall
+Var SetupInstallCompact
+Var SetupOptionsButton
+Var SetupOptionsOpen
+Var SetupPathLabelHwnd
+Var SetupPath
+Var SetupShortcut
+Var SetupFooter
+Var SetupSucceeded
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
 Var IconSectionFlags
@@ -64,6 +116,7 @@ Var WaitPid
 Var PidHandle
 Var ExistingInstall
 Var FreshDestination
+Var EditorIssue
 
 !macro SafeDirectory PATH FAILURE
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
@@ -159,6 +212,8 @@ FunctionEnd
 
 Section "$(CoreName)" SEC_MAIN
   SectionIn RO
+  ; The welcome-page check may be stale if the editor was reopened.
+  Call EnsureEditorClosed
   StrCpy $Committed 0
   StrCpy $PendingRestore 0
   StrCpy $StageDir ""
@@ -324,6 +379,7 @@ Section "$(CoreName)" SEC_MAIN
     SetErrorLevel 2
     Abort
   main_done:
+    StrCpy $SetupSucceeded 1
 SectionEnd
 
 Section /o "$(ShortcutName)" SEC_DESKTOP
@@ -387,6 +443,7 @@ Function .onInit
     SectionSetFlags ${SEC_DESKTOP} $IconSectionFlags
   ready:
     Call WaitForEditor
+    Call EnsureEditorClosed
     Return
   unrelated:
     MessageBox MB_ICONSTOP|MB_OK "The target folder is not a recognized NotepadCP installation. Existing files were not changed." /SD IDOK
@@ -396,6 +453,68 @@ Function .onInit
     MessageBox MB_ICONSTOP|MB_OK "Another NotepadCP setup is running. Try again when it finishes." /SD IDOK
     SetErrorLevel 1
     Abort
+FunctionEnd
+
+; Ask Restart Manager only about the binary at the fixed installation path.
+; This does not enumerate by process name, so portable/other copies are not
+; mistaken for the editor we are replacing. Never shut down or restart anything.
+Function ProbeEditorUse
+  StrCpy $EditorIssue ""
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\NotepadCP.exe") i.r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    StrCmp $1 2 probe_done
+    StrCmp $1 3 probe_done probe_unknown
+  ${EndIf}
+  IntOp $0 $0 & 0x410
+  StrCmp $0 0 0 probe_unknown
+  ; RmStartSession writes CCH_RM_SESSION_KEY + 1 WCHARs.
+  System::Alloc 66
+  Pop $0
+  StrCmp $0 0 probe_unknown
+  System::Call '"$SYSDIR\Rstrtmgr.dll"::RmStartSession(*i .r1, i 0, p r0) i.r2'
+  System::Free $0
+  StrCmp $2 0 0 probe_unknown
+  ; RmRegisterResources expects LPCWSTR[]. Keep both allocations alive across
+  ; calls, rather than borrowing a System::Call string's temporary address.
+  System::Call '*(&w${NSIS_MAX_STRLEN} "$INSTDIR\NotepadCP.exe") p.r3'
+  StrCmp $3 0 probe_end_unknown
+  System::Call '*(p r3) p.r4'
+  StrCmp $4 0 probe_free_string
+  System::Call '"$SYSDIR\Rstrtmgr.dll"::RmRegisterResources(i r1, i 1, p r4, i 0, p 0, i 0, p 0) i.r2'
+  System::Free $4
+  System::Free $3
+  StrCmp $2 0 0 probe_end_unknown
+  ; A zero-capacity query returns ERROR_MORE_DATA (234) if any process uses it.
+  System::Call '"$SYSDIR\Rstrtmgr.dll"::RmGetList(i r1, *i .r4, *i 0, p 0, *i .r5) i.r2'
+  System::Call '"$SYSDIR\Rstrtmgr.dll"::RmEndSession(i r1) i'
+  StrCmp $2 234 probe_busy
+  StrCmp $2 0 0 probe_unknown
+  StrCmp $4 0 probe_done probe_busy
+  probe_free_string:
+    System::Free $3
+  probe_end_unknown:
+    System::Call '"$SYSDIR\Rstrtmgr.dll"::RmEndSession(i r1) i'
+  probe_unknown:
+    StrCpy $EditorIssue "$(EditorCheckPrompt)"
+    Return
+  probe_busy:
+    StrCpy $EditorIssue "$(EditorBusyPrompt)"
+  probe_done:
+FunctionEnd
+
+Function EnsureEditorClosed
+  editor_retry:
+    Call ProbeEditorUse
+    StrCmp $EditorIssue "" editor_ready
+    IfSilent editor_cancel
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$EditorIssue" IDRETRY editor_retry
+  editor_cancel:
+    ; No install state exists yet. Quit the installer immediately on Cancel.
+    SetErrorLevel 1
+    Quit
+  editor_ready:
+    ClearErrors
 FunctionEnd
 
 Function WaitForEditor
@@ -529,3 +648,5 @@ Section "Uninstall"
     Abort
   uninstall_done:
 SectionEnd
+
+!include "${__FILEDIR__}${NCP_SOURCE_SEP}setup-ui.nsh"
