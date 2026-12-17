@@ -142,7 +142,42 @@ impl Editor {
                                 check!(tab_double_close, "双击关闭标签", "Double-click closes tab");
                             }
                             3 => {
-                                number!(font_size, 8.0..=48.0, "编辑字号", "Editor font size");
+                                ui.text(t("编辑器等宽字体", "Editor monospace font"))
+                                    .muted();
+                                let choices = std::iter::once((
+                                    String::new(),
+                                    t("系统等宽字体", "System monospace"),
+                                ))
+                                .chain(
+                                    crate::appearance_io::EDITOR_FAMILIES
+                                        .iter()
+                                        .map(|&name| (name.to_string(), name)),
+                                )
+                                .collect::<Vec<_>>();
+                                changed |=
+                                    ui.select(&mut self.prefs.editor_family, &choices).changed();
+                                ui.text(t(
+                                    "字体不存在时使用系统等宽字体。",
+                                    "Missing fonts use the system monospace fallback.",
+                                ))
+                                .text_sm()
+                                .muted();
+                                ui.text(t("编辑字号", "Editor font size")).muted();
+                                if ui
+                                    .number_input(&mut self.prefs.font_size, 8.0..=48.0)
+                                    .w(100)
+                                    .small()
+                                    .changed()
+                                {
+                                    self.prefs.font_size_custom = true;
+                                    changed = true;
+                                }
+                                number!(
+                                    line_gap,
+                                    0usize..=12,
+                                    "行间距（像素）",
+                                    "Line spacing (px)"
+                                );
                                 number!(tab, 1usize..=16, "制表宽度", "Tab width");
                                 check!(spaces, "按 Tab 插入空格", "Insert spaces for Tab");
                                 check!(autoindent, "自动缩进", "Auto-indent");

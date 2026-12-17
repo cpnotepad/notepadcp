@@ -82,7 +82,7 @@ impl Editor {
             CopyName => ui.copy_text(&self.tab().name),
             CopyFolder => {
                 if let Some(path) = self.doc().path().and_then(|p| p.parent()) {
-                    ui.copy_text(path.display());
+                    ui.copy_text(crate::appearance_io::display_path(path));
                 }
             }
             Paste => {
@@ -168,9 +168,18 @@ impl Editor {
                     Whitespace => p.whitespace = !p.whitespace,
                     Guides => p.indent_guides = !p.indent_guides,
                     Numbers => p.numbers = !p.numbers,
-                    ZoomIn => p.font_size = (p.font_size + 1.).min(48.),
-                    ZoomOut => p.font_size = (p.font_size - 1.).max(8.),
-                    ZoomReset => p.font_size = 15.,
+                    ZoomIn => {
+                        p.font_size = (p.font_size + 1.).min(48.);
+                        p.font_size_custom = true;
+                    }
+                    ZoomOut => {
+                        p.font_size = (p.font_size - 1.).max(8.);
+                        p.font_size_custom = true;
+                    }
+                    ZoomReset => {
+                        p.font_size = crate::appearance_io::DEFAULT_EDITOR_PX;
+                        p.font_size_custom = false;
+                    }
                     Toolbar => p.toolbar = !p.toolbar,
                     StatusBar => p.status = !p.status,
                     _ => unreachable!(),

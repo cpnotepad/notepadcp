@@ -277,7 +277,7 @@ impl Editor {
                     .children(|ui| {
                         for p in self.prefs.recent.clone() {
                             let label = if self.prefs.recent_full_path {
-                                p.display().to_string()
+                                crate::appearance_io::display_path(&p)
                             } else {
                                 p.file_name()
                                     .unwrap_or(p.as_os_str())

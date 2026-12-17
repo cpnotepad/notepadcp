@@ -3,6 +3,7 @@
 
 mod actions;
 mod app;
+mod appearance_io;
 mod chrome;
 mod column;
 mod completion;
@@ -30,6 +31,7 @@ fn main() -> Result<(), cpui::Error> {
         .size(1140, 760)
         .min_size(640, 390)
         .centered()
+        .fonts(appearance_io::editor_fonts())
         .icon(Bitmap::from_png(include_bytes!("../assets/app.png")).expect("bundled icon"));
     let mut clean = false;
     let mut line = None;

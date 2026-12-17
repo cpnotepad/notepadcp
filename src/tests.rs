@@ -45,7 +45,8 @@ impl Desktop {
         let app = Editor::open(root.path().join("config"), true, vec![]);
         let mut ctx = Context::new(app.skin().ui);
         ctx.set_window_focused(true);
-        let surface = Offscreen::new(w, h, 1.).expect("CPUI software renderer");
+        let surface = Offscreen::with_fonts(w, h, 1., &crate::appearance_io::editor_fonts())
+            .expect("CPUI software renderer");
         let mut s = Self {
             app,
             ctx,
@@ -215,7 +216,7 @@ fn frame_sizes_themes_dialogs_and_tabs() {
     s.key(Key::Escape);
     s.settle();
     s.app.start_search(SearchMode::Hidden);
-    s.app.secondary = Some(2);
+    s.app.secondary = Some(1);
     s.app.right = false;
     s.app.side = Side::None;
     s.snapshot("split");
@@ -350,7 +351,13 @@ fn restore_closed_files_lifo_not_last_save() {
     s.open("first.txt", "one");
     s.open("second.txt", "two");
     s.open("third.txt", "three");
-    s.app.activate(1);
+    let first = s
+        .app
+        .tabs
+        .iter()
+        .position(|tab| tab.name == "first.txt")
+        .unwrap();
+    s.app.activate(first);
     s.shortcut("mod-w");
     s.shortcut("mod-w");
     assert_eq!(s.app.doc().text(), "three");
@@ -710,4 +717,88 @@ fn toolbar_scale_and_hidden_tab_controls_apply_to_real_surface() {
     s.app.prefs.bookmark_margin = false;
     s.app.prefs.fold_margin = false;
     s.snapshot("preference-ruler");
+}
+
+#[test]
+fn opening_first_file_replaces_only_the_pristine_placeholder_and_sets_friendly_title() {
+    let mut s = Desktop::new(1000., 620.);
+    let placeholder = s.app.tab().id;
+    assert!(!s.app.open_path(&s.root.path().join("not-present.txt")));
+    assert_eq!(s.app.tab().id, placeholder);
+    assert_eq!(s.app.tabs.len(), 1);
+
+    s.app.pick(Picker::Open);
+    let (id, _) = s.frame().file_dialog.unwrap();
+    s.ctx.input.file_dialog = Some((id, vec![]));
+    s.settle();
+    assert_eq!(s.app.tab().id, placeholder);
+    s.open("first file.rs", "let first = true;");
+    assert_eq!(s.app.tabs.len(), 1);
+    assert_ne!(s.app.tab().id, placeholder);
+    let active = s.app.doc().path().unwrap();
+    let path = crate::appearance_io::display_path(active);
+    assert_eq!(s.app.title, format!("{path} - NotepadCP"));
+    assert!(!s.app.title.starts_with(r"\?"));
+    s.app.prefs.show_full_title = false;
+    s.settle();
+    assert_eq!(s.app.title, "first file.rs - NotepadCP");
+
+    let mut dirty = Desktop::new(950., 598.);
+    dirty.text("keep this");
+    let id = dirty.app.tab().id;
+    dirty.open("second.txt", "opened");
+    assert!(
+        dirty
+            .app
+            .tabs
+            .iter()
+            .any(|tab| tab.id == id && tab.doc.text() == "keep this")
+    );
+    let mut extra = Desktop::new(950., 598.);
+    extra.shortcut("mod-n");
+    extra.open("first.txt", "open");
+    assert_eq!(extra.app.tabs.len(), 3);
+    let mut pinned = Desktop::new(950., 598.);
+    pinned.app.tab_mut().pinned = true;
+    pinned.open("first.txt", "open");
+    assert_eq!(pinned.app.tabs.len(), 2);
+    assert!(pinned.app.tabs[0].pinned);
+}
+
+#[test]
+fn classic_default_editor_type_is_compact_and_explicit_font_and_line_gap_persist() {
+    let mut s = Desktop::new(1200., 740.);
+    s.samples();
+    assert_eq!(s.app.prefs.font_size, 13.);
+    assert!(!s.app.prefs.font_size_custom);
+    let compact = s.app.tab().view.line_height();
+    s.snapshot("classic-13px");
+    s.app.prefs.font_size = 15.;
+    s.app.prefs.font_size_custom = true;
+    s.app.apply_settings();
+    s.settle();
+    assert!(s.app.tab().view.line_height() > compact);
+    s.snapshot("classic-15px-comparison");
+    s.app.prefs.line_gap = 7;
+    s.app.prefs.editor_family = "Consolas".into();
+    s.app.apply_settings();
+    s.settle();
+    assert!(s.app.tab().view.line_height() >= 22.);
+    s.app.save_settings();
+    let next = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert_eq!(next.prefs.font_size, 15.);
+    assert!(next.prefs.font_size_custom);
+    assert_eq!(next.prefs.line_gap, 7);
+    assert_eq!(next.prefs.editor_family, "Consolas");
+    s.shortcut("mod-0");
+    assert_eq!(s.app.prefs.font_size, 13.);
+    assert!(!s.app.prefs.font_size_custom);
+    let legacy = s.root.path().join("legacy");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(
+        legacy.join("preferences.json"),
+        r#"{"theme":"classic","font_size":15.0}"#,
+    )
+    .unwrap();
+    assert_eq!(Editor::open(legacy, true, vec![]).prefs.font_size, 13.);
 }

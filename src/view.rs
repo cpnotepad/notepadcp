@@ -219,12 +219,16 @@ impl View {
     ) {
         let metrics = ui
             .font_system()
-            .metrics(Font::mono(prefs.font_size))
+            .metrics(crate::appearance_io::editor_font(
+                &prefs.editor_family,
+                prefs.font_size,
+            ))
             .on_pixel_grid(ui.scale_factor());
         self.cell = metrics.cell.max(2.);
-        self.height = (metrics.ascent + metrics.descent + 3.)
+        let gap = prefs.line_gap as f32;
+        self.height = (metrics.ascent + metrics.descent + gap)
             .ceil()
-            .max(prefs.font_size + 4.);
+            .max(prefs.font_size + gap);
         self.baseline = ((self.height + metrics.ascent - metrics.descent) / 2.).round();
         self.gutter = if prefs.numbers {
             (doc.line_count().to_string().len().max(3) as f32 * self.cell + 9.).ceil()
@@ -428,6 +432,7 @@ impl Editor {
             }
             if let Some(pinch) = ui.pinch_on(&resp) {
                 self.prefs.font_size = (self.prefs.font_size * pinch.factor).clamp(8., 48.);
+                self.prefs.font_size_custom = true;
                 self.apply_settings();
             }
             if resp.hovered() || self.tabs[index].view.drag.is_some() {
@@ -830,8 +835,12 @@ impl Editor {
         let v = &tab.view;
         let d = &tab.doc;
         let theme = self.current_palette();
-        let font = Font::mono(self.prefs.font_size);
-        let line_font = Font::mono((self.prefs.font_size - 1.).max(8.));
+        let font =
+            crate::appearance_io::editor_font(&self.prefs.editor_family, self.prefs.font_size);
+        let line_font = crate::appearance_io::editor_font(
+            &self.prefs.editor_family,
+            (self.prefs.font_size - 1.).max(8.),
+        );
         let left = area.x + v.gutter;
         let text_start = left + PAD - v.x;
         let body = Rect::new(

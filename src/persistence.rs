@@ -47,6 +47,9 @@ pub struct Preferences {
     pub theme_choices: Option<crate::theme::ThemeChoices>,
     pub english: bool,
     pub font_size: f32,
+    pub font_size_custom: bool,
+    pub editor_family: String,
+    pub line_gap: usize,
     pub tab: usize,
     pub spaces: bool,
     pub autoindent: bool,
@@ -103,7 +106,10 @@ impl Default for Preferences {
             theme: String::new(),
             theme_choices: None,
             english: false,
-            font_size: 15.,
+            font_size: crate::appearance_io::DEFAULT_EDITOR_PX,
+            font_size_custom: false,
+            editor_family: String::new(),
+            line_gap: 2,
             tab: 4,
             spaces: false,
             autoindent: true,
@@ -167,6 +173,19 @@ impl Preferences {
             .unwrap_or_default();
         prefs.tab = prefs.tab.clamp(1, 16);
         prefs.font_size = prefs.font_size.clamp(8., 48.);
+        if prefs.theme_choices.is_none() && !prefs.font_size_custom {
+            // Legacy preference files stored the same 15px for both untouched
+            // and explicitly chosen 15px. Other legacy sizes stay as chosen.
+            if prefs.font_size == 15. {
+                prefs.font_size = crate::appearance_io::DEFAULT_EDITOR_PX;
+            } else if prefs.font_size != crate::appearance_io::DEFAULT_EDITOR_PX {
+                prefs.font_size_custom = true;
+            }
+        }
+        prefs.line_gap = prefs.line_gap.min(12);
+        if !crate::appearance_io::EDITOR_FAMILIES.contains(&prefs.editor_family.as_str()) {
+            prefs.editor_family.clear();
+        }
         prefs.validate_extra();
         prefs.session.truncate(100);
         prefs.macros.truncate(100);

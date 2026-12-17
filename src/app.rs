@@ -128,7 +128,7 @@ impl Tab {
     pub fn caption(&self) -> String {
         self.doc
             .path()
-            .map(|s| s.display().to_string())
+            .map(crate::appearance_io::display_path)
             .unwrap_or_else(|| self.name.clone())
     }
     pub fn reveal(&mut self) {
@@ -442,6 +442,18 @@ impl Editor {
         self.focus_editor = true;
     }
     pub fn add_doc(&mut self, doc: Document, path: &Path) {
+        // Let the first successfully opened document take the place of the
+        // startup sheet. Never discard a modified, named, pinned or extra tab.
+        if self.tabs.len() == 1 && !self.tabs[0].pinned && !self.can_close_tab(0) {
+            self.tabs.clear();
+            self.current = 0;
+            self.secondary = None;
+            self.right = false;
+            self.first_tab = 0;
+            self.context_tab = 0;
+            self.drag_tab = None;
+            self.current_scroll = 0;
+        }
         let name = path
             .file_name()
             .unwrap_or_default()
