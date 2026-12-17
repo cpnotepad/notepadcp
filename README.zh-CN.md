@@ -12,4 +12,4 @@
 
 [使用指南](docs/USAGE.zh-CN.md) · [插件模板](https://github.com/notepadcp/plugin-template) · [功能对照](docs/compatibility.md) · [Windows 更新](docs/windows-updates.md) · [构建与验证](docs/BUILD.md)
 
-按 [GPL-3.0-only](LICENSE) 分发。NotepadCP 是独立项目，不加载 Notepad++ 原生 DLL。
+自有部分采用 [MIT 许可](LICENSE)，[第三方组件](licenses/THIRD-PARTY-NOTICES.txt) 保留原许可。NotepadCP 是独立项目，不加载 Notepad++ 原生 DLL。

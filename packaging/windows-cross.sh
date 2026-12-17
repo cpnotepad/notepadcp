@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="ncp-") as temp:
     for item in ["LICENSE", "README.md", "README.zh-CN.md",
                  "docs/BUILD.md","docs/USAGE.md","docs/USAGE.zh-CN.md",
                  "docs/plugins.md", "docs/plugin-porting.md",
-                 "docs/compatibility.md","docs/preferences-matrix.md","docs/windows-updates.md"]:
+                 "docs/compatibility.md","docs/preferences-matrix.md","docs/windows-updates.md","docs/licensing.md"]:
         (payload / item).parent.mkdir(exist_ok=True)
         shutil.copy2(item, payload / item)
     for directory in ("licenses", "plugins"):

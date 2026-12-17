@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Versioned plugins: declarative v1; import-free, bounded Wasm commands in v2.
 mod commands;
 mod theme;

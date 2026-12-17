@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Authenticated Windows x64 release discovery and staging; never executes an artifact.
 #![forbid(unsafe_code)]
 use ed25519_dalek::{Signature, VerifyingKey};

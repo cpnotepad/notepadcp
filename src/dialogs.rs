@@ -252,9 +252,9 @@ impl Editor {
                     ui.heading("NotepadCP");
                     ui.text(format!("{}  ·  {}", env!("CARGO_PKG_VERSION"), tr("原生文本编辑器", "Native text editor"))).muted();
                     ui.separator();
-                    ui.text("GNU General Public License v3.0 only");
+                    ui.text(tr("MIT 许可", "MIT License"));
                     ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
-                    ui.text(tr("第三方声明见 licenses/CPUI-NOTICE。", "See licenses/CPUI-NOTICE for third-party credits.")).muted();
+                    ui.text(tr("许可见 LICENSE；第三方声明见 licenses/THIRD-PARTY-NOTICES.txt。", "See LICENSE and licenses/THIRD-PARTY-NOTICES.txt.")).muted();
                     if let Some(action) = self.update_panel(ui) {
                         Action::Update(action)
                     } else {

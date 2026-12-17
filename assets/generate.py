@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Generate original NotepadCP assets. Requires Inkscape and Pillow."""
 from pathlib import Path
 from subprocess import run

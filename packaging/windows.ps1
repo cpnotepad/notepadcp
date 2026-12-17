@@ -79,6 +79,15 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned) {
             throw "Installer pass $pass did not install the expected application."
         }
+        foreach ($notice in @('LICENSE','licenses\Apache-2.0.txt','licenses\CPUI-NOTICE','licenses\THIRD-PARTY-NOTICES.txt','docs\licensing.md')) {
+            $stagedNotice = Join-Path (Split-Path -Parent $Expected) $notice
+            $installedNotice = Join-Path $root $notice
+            if (-not (Test-Path -LiteralPath $installedNotice -PathType Leaf) -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $installedNotice).Hash -ne
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $stagedNotice).Hash) {
+                throw "Installer pass $pass did not preserve the license file $notice."
+            }
+        }
         if ($pass -eq 1) {
             [IO.File]::WriteAllText($sentinel, 'unrelated-file')
         } elseif ([IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
@@ -216,7 +225,7 @@ try {
         throw 'Missing required bundled text-tools plugin manifest.'
     }
     New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
-    foreach ($doc in @('BUILD.md','USAGE.md','USAGE.zh-CN.md','plugins.md','plugin-porting.md','compatibility.md','preferences-matrix.md','windows-updates.md')) {
+    foreach ($doc in @('BUILD.md','USAGE.md','USAGE.zh-CN.md','plugins.md','plugin-porting.md','compatibility.md','preferences-matrix.md','windows-updates.md','licensing.md')) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $repo 'docs') $doc) -Destination (Join-Path $stage 'docs')
     }
     if (-not $SkipGuiSmoke) { Test-NotepadCPGui (Join-Path $stage 'NotepadCP.exe') $work }

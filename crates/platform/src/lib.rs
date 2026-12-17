@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Host actions that are invoked solely from explicit, user-confirmed UI commands.
 use std::{
     ffi::{OsStr, OsString},

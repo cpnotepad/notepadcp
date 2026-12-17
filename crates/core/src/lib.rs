@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Platform-independent plain-text document, editing history and file I/O.
 //! Coordinates are zero-based. Text offsets are UTF-8 bytes, not characters.
 mod disk;

@@ -12,4 +12,4 @@ A native, cross-platform text editor inspired by Notepad++. Built in Rust with [
 
 [User guide](docs/USAGE.md) · [Plugin template](https://github.com/notepadcp/plugin-template) · [Compatibility](docs/compatibility.md) · [Windows updates](docs/windows-updates.md) · [Build and verification](docs/BUILD.md)
 
-[GPL-3.0-only](LICENSE). NotepadCP is independent of Notepad++. It does not load Notepad++ DLLs.
+[MIT](LICENSE) for NotepadCP's own work. [Third-party notices](licenses/THIRD-PARTY-NOTICES.txt). NotepadCP is independent and does not load Notepad++ DLLs.

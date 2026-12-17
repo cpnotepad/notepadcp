@@ -1,3 +1,4 @@
+; SPDX-License-Identifier: MIT
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -141,6 +142,7 @@ Function ClearTransaction
   !insertmacro ClearItem "docs\" "plugin-porting.md" "plugin-porting.md"
   !insertmacro ClearItem "docs\" "preferences-matrix.md" "preferences-matrix.md"
   !insertmacro ClearItem "docs\" "windows-updates.md" "windows-updates.md"
+  !insertmacro ClearItem "docs\" "licensing.md" "licensing.md"
   !insertmacro ClearItem "" "Uninstall.exe" "Uninstall.exe"
   !insertmacro ClearItem "" ".notepadcp-package" ".notepadcp-package"
   RMDir "$StageDir\new\docs"
@@ -202,6 +204,7 @@ Section "$(CoreName)" SEC_MAIN
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}plugin-porting.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}preferences-matrix.md"
   File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}windows-updates.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}licensing.md"
 
   SetOutPath "$StageDir\new"
   WriteUninstaller "$StageDir\new\Uninstall.exe"
@@ -230,6 +233,7 @@ Section "$(CoreName)" SEC_MAIN
   !insertmacro BackupItem "docs\" "plugin-porting.md"
   !insertmacro BackupItem "docs\" "preferences-matrix.md"
   !insertmacro BackupItem "docs\" "windows-updates.md"
+  !insertmacro BackupItem "docs\" "licensing.md"
   !insertmacro BackupItem "" "Uninstall.exe"
   !insertmacro BackupItem "" ".notepadcp-package"
   StrCmp $ExistingInstall 1 +2
@@ -258,8 +262,9 @@ Section "$(CoreName)" SEC_MAIN
   !insertmacro PromoteItem 17 "docs\" "plugin-porting.md" "plugin-porting.md"
   !insertmacro PromoteItem 18 "docs\" "preferences-matrix.md" "preferences-matrix.md"
   !insertmacro PromoteItem 19 "docs\" "windows-updates.md" "windows-updates.md"
-  !insertmacro PromoteItem 20 "" "Uninstall.exe" "Uninstall.exe"
-  !insertmacro PromoteItem 21 "" ".notepadcp-package" ".notepadcp-package"
+  !insertmacro PromoteItem 20 "docs\" "licensing.md" "licensing.md"
+  !insertmacro PromoteItem 21 "" "Uninstall.exe" "Uninstall.exe"
+  !insertmacro PromoteItem 22 "" ".notepadcp-package" ".notepadcp-package"
   SetOutPath "$INSTDIR"
   Call ClearTransaction
   ClearErrors
@@ -281,8 +286,9 @@ Section "$(CoreName)" SEC_MAIN
 
   transaction_failed:
     SetOutPath "$LOCALAPPDATA"
-  !insertmacro UndoItem 21 "" ".notepadcp-package"
-  !insertmacro UndoItem 20 "" "Uninstall.exe"
+  !insertmacro UndoItem 22 "" ".notepadcp-package"
+  !insertmacro UndoItem 21 "" "Uninstall.exe"
+  !insertmacro UndoItem 20 "docs\" "licensing.md"
   !insertmacro UndoItem 19 "docs\" "windows-updates.md"
   !insertmacro UndoItem 18 "docs\" "preferences-matrix.md"
   !insertmacro UndoItem 17 "docs\" "plugin-porting.md"
@@ -507,6 +513,7 @@ Section "Uninstall"
   Delete "$INSTDIR\docs\plugin-porting.md"
   Delete "$INSTDIR\docs\preferences-matrix.md"
   Delete "$INSTDIR\docs\windows-updates.md"
+  Delete "$INSTDIR\docs\licensing.md"
   ; Deliberately nonrecursive: custom plugins, settings and unrelated files survive.
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR\plugins"

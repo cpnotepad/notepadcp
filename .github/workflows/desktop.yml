@@ -29,6 +29,7 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --no-self-update && rustup default stable
+      - run: python3 scripts/check_project_licensing.py --self-test
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --workspace
       - run: cargo build --locked --bin NotepadCP
@@ -63,6 +64,10 @@ jobs:
           $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
           ./packaging/windows.ps1 -SmokeInstaller
           if (-not (Get-ChildItem dist/*-setup.exe -File)) { throw 'NSIS setup package missing' }
+          $portable = @(Get-ChildItem dist/*-windows-x64.zip -File)
+          if ($portable.Count -ne 1) { throw 'Expected exactly one portable ZIP.' }
+          python scripts/check_project_licensing.py --portable "$($portable[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { throw 'License or third-party attribution check failed.' }
           git archive --format=zip --prefix=NotepadCP/ -o dist/NotepadCP-source.zip HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Could not archive source' }
           $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath dist/NotepadCP-source.zip).Hash.ToLowerInvariant()
