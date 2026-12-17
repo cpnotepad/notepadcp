@@ -119,6 +119,7 @@ commands! {
  Documents=>("文档列表","Document List","",""),
  Symbols=>("函数列表","Function List","",""),
  Split=>("移动到另一视图","Move to Other View","","split"),
+ CloneView=>("克隆到另一视图","Clone to Other View","",""),
  SwitchView=>("切换视图","Switch to Other View","f8",""),
  FoldAll=>("折叠所有层级","Fold All","alt-0",""),
  UnfoldAll=>("展开所有层级","Unfold All","alt-shift-0",""),
@@ -190,6 +191,7 @@ impl Editor {
             CloseUnchanged => self.has_flow_targets(crate::files::Flow::CloseUnchanged),
             Next | Previous => self.tabs.len() > 1,
             SwitchView => self.secondary.is_some(),
+            CloneView => !self.clone_visible(),
             Reopen => self.reopen_path().is_some(),
             Record => !self.recording,
             Stop => self.recording,
@@ -219,7 +221,6 @@ impl Editor {
             Workspace => self.side == Side::Folder,
             Documents => self.side == Side::Documents,
             Symbols => self.side == Side::Symbols,
-            Split => self.secondary.is_some(),
             Record => self.recording,
             Toolbar => self.prefs.toolbar,
             StatusBar => self.prefs.status,
@@ -439,7 +440,13 @@ impl Editor {
                     &[Whitespace, Guides, Numbers],
                 );
                 self.group(ui, "缩放", "Zoom", &[ZoomIn, ZoomOut, ZoomReset]);
-                self.items(ui, &[Wrap, Split, SwitchView]);
+                self.items(ui, &[Wrap, SwitchView]);
+                self.group(
+                    ui,
+                    "移动或克隆当前文档",
+                    "Move/Clone Current Document",
+                    &[Split, CloneView],
+                );
                 ui.menu_separator();
                 self.items(ui, &[Workspace, Documents, Symbols, Summary]);
                 ui.menu_separator();

@@ -215,6 +215,25 @@ impl Document {
     pub fn anchor(&self) -> usize {
         self.meta.caret.anchor
     }
+    pub fn view_position(&self, at: usize) -> usize {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+    /// Exchange transient editor-view coordinates without touching the undo history.
+    /// An inactive view may have positions from an older revision.
+    pub fn exchange_view_caret(&mut self, state: &mut (usize, usize, Option<usize>)) {
+        let previous = (self.anchor(), self.cursor(), self.vertical_col);
+        let fit = |at| self.view_position(at);
+        self.meta.caret = Caret {
+            anchor: fit(state.0),
+            cursor: fit(state.1),
+        };
+        self.vertical_col = state.2;
+        *state = previous;
+    }
     pub fn selection(&self) -> Range<usize> {
         self.anchor().min(self.cursor())..self.anchor().max(self.cursor())
     }

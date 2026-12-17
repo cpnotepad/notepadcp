@@ -8,6 +8,7 @@ mod chrome;
 mod column;
 mod completion;
 mod dialogs;
+mod dual_view;
 mod editing;
 mod extensions;
 mod files;

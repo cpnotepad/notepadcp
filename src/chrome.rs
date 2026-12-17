@@ -376,7 +376,9 @@ impl Editor {
             ui.menu_separator();
             self.items(ui, &[Cmd::Save, Cmd::SaveAs, Cmd::Reload, Cmd::ReadOnly]);
             ui.menu_separator();
-            self.items(ui, &[Cmd::CopyPath, Cmd::CopyName, Cmd::Split]);
+            self.items(ui, &[Cmd::CopyPath, Cmd::CopyName]);
+            ui.submenu(self.tr("移动文档", "Move Document"))
+                .children(|ui| self.items(ui, &[Cmd::Split, Cmd::CloneView]));
         });
     }
     pub fn paint_tabs(&mut self, f: &mut Frame<'_>, area: Rect) {

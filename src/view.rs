@@ -410,8 +410,32 @@ impl Editor {
             .aria_role(cpui::accesskit::Role::MultilineTextInput)
             .aria_label(name)
             .response();
-        let current = index == self.current;
         let available = self.modal == Modal::None && self.picker.is_none() && !self.closing;
+        if self.clone_visible() && (pane == 1) != self.right {
+            if available && ((ui.input().pressed && resp.hovered()) || resp.secondary_clicked()) {
+                self.switch_editing_view();
+            } else {
+                let prefs = &self.prefs;
+                let tab = &mut self.tabs[index];
+                let side = tab.clone_view.as_mut().expect("visible clone");
+                side.view.focused = false;
+                tab.doc.exchange_view_caret(&mut side.caret);
+                side.view
+                    .measure(&tab.doc, prefs, &mut side.folded, resp.rect(), ui);
+                tab.doc.exchange_view_caret(&mut side.caret);
+                if available && resp.hovered() && !ui.input().command {
+                    if ui.input().shift {
+                        side.view.x += ui.input().scroll;
+                    } else {
+                        side.view.y += ui.input().scroll;
+                    }
+                    side.view.x += ui.input().scroll_x;
+                    side.view.clamp(&tab.doc);
+                }
+                return;
+            }
+        }
+        let current = index == self.current;
         if available && current && self.focus_editor {
             ui.focus(&resp);
             self.focus_editor = false;
@@ -830,9 +854,15 @@ impl Editor {
         let Some(tab) = self.tabs.get(self.pane_index(pane)) else {
             return;
         };
-        let active = tab.id == self.tab().id;
+        let sibling = if self.clone_visible() && (pane == 1) != self.right {
+            tab.clone_view.as_ref()
+        } else {
+            None
+        };
+        let active = tab.id == self.tab().id && sibling.is_none();
         let sk = self.skin();
-        let v = &tab.view;
+        let v = sibling.map_or(&tab.view, |side| &side.view);
+        let folded = sibling.map_or(&tab.folded, |side| &side.folded);
         let d = &tab.doc;
         let theme = self.current_palette();
         let font =
@@ -850,10 +880,12 @@ impl Editor {
             (area.h - BAR).max(0.),
         );
         let gutter = Rect::new(area.x, area.y, v.gutter, body.h);
-        let cursor = d.cursor();
+        let (anchor, cursor) = sibling.map_or((d.anchor(), d.cursor()), |side| {
+            (d.view_position(side.caret.0), d.view_position(side.caret.1))
+        });
         let cursor_line = d.line_index(cursor);
-        let selected = d.selection();
-        let multi = tab.multi.active(d);
+        let selected = anchor.min(cursor)..anchor.max(cursor);
+        let multi = sibling.is_none() && tab.multi.active(d);
         let marked = if self.search.marked_tab == Some((tab.id, d.revision())) {
             self.search.marked.as_slice()
         } else {
@@ -948,7 +980,7 @@ impl Editor {
                         f.rounded(Rect::new(x, top, 11., 11.), 1., sk.margin);
                         f.rounded(Rect::new(x + 1., top + 1., 9., 9.), 1., sk.gutter);
                         f.rect(Rect::new(x + 2., top + 5., 7., 1.), sk.margin);
-                        if tab.folded.contains(&r.line) {
+                        if folded.contains(&r.line) {
                             f.rect(Rect::new(x + 5., top + 2., 1., 7.), sk.margin);
                         }
                     }
@@ -1142,7 +1174,7 @@ impl Editor {
                             );
                         }
                     }
-                    if tab.folded.contains(&r.line) && r.end == d.line_end(r.line) {
+                    if folded.contains(&r.line) && r.end == d.line_end(r.line) {
                         let tag = format!(
                             "  ···  {}",
                             v.regions.get(&r.line).copied().unwrap_or(r.line) - r.line

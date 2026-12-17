@@ -494,6 +494,9 @@ impl Editor {
         if flow == Flow::Idle || self.flow != Flow::Idle || self.picker.is_some() {
             return;
         }
+        if flow == Flow::Close && self.close_clone_view() {
+            return;
+        }
         let targets = self.flow_ids(flow);
         if targets.is_empty() && flow != Flow::Exit {
             return;
@@ -598,7 +601,7 @@ impl Editor {
                     .unwrap_or_else(|| old.min(self.tabs.len() - 1));
                 self.secondary = secondary
                     .and_then(|id| self.tabs.iter().position(|t| t.id == id))
-                    .filter(|&i| i != self.current);
+                    .filter(|&i| i != self.current || self.tabs[i].clone_view.is_some());
                 if self.secondary.is_none() {
                     self.right = false;
                 }

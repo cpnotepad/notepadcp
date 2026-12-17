@@ -204,27 +204,9 @@ impl Editor {
                     target
                 };
             }
-            Split => {
-                if self.secondary.is_some() {
-                    self.secondary = None;
-                    self.right = false;
-                } else {
-                    if self.tabs.len() == 1 {
-                        self.new_tab();
-                    }
-                    self.secondary = Some(if self.current == 0 {
-                        1
-                    } else {
-                        self.current - 1
-                    });
-                    self.right = true;
-                }
-            }
-            SwitchView => {
-                if let Some(i) = self.secondary {
-                    self.activate(i);
-                }
-            }
+            Split => self.move_to_other_view(),
+            CloneView => self.clone_to_other_view(),
+            SwitchView => self.switch_editing_view(),
             FoldAll | Fold | UnfoldAll => {
                 let tab = self.tab_mut();
                 let regions = editing::folded_regions(&tab.doc);

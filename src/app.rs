@@ -96,6 +96,7 @@ pub struct Tab {
     pub lease: Option<std::fs::File>,
     pub backed_up: Option<u64>,
     pub folded: BTreeSet<usize>,
+    pub clone_view: Option<crate::dual_view::CloneView>,
 }
 impl Tab {
     pub fn new(id: u64, doc: Document, name: String) -> Self {
@@ -114,6 +115,7 @@ impl Tab {
             lease: None,
             backed_up: None,
             folded: BTreeSet::new(),
+            clone_view: None,
         }
     }
     pub fn dirty(&self) -> bool {
@@ -407,16 +409,25 @@ impl Editor {
         if index != self.current {
             self.completion = None;
         }
-        if self.secondary == Some(index) {
+        if index != self.current && self.clone_visible() {
+            self.secondary = None;
+            self.right = false;
+        }
+        if index != self.current && self.secondary == Some(index) {
             self.secondary = Some(self.current);
             self.right = !self.right;
         }
         self.current = index;
+        if self.tabs[index].clone_view.is_some() && self.secondary != Some(index) {
+            self.secondary = Some(index);
+            self.right = false;
+        }
         self.focus_editor = true;
     }
     pub fn can_close_tab(&self, index: usize) -> bool {
         self.tabs.get(index).is_some_and(|t| {
-            self.tabs.len() > 1
+            t.clone_view.is_some()
+                || self.tabs.len() > 1
                 || t.doc.path().is_some()
                 || t.dirty()
                 || !t.doc.text().is_empty()
@@ -451,6 +462,10 @@ impl Editor {
         doc.set_insert_spaces(self.prefs.spaces);
         doc.set_auto_indent(self.prefs.autoindent);
         self.next_id += 1;
+        if self.clone_visible() {
+            self.secondary = None;
+            self.right = false;
+        }
         self.tabs.push(Tab::new(self.next_id, doc, name));
         self.current = self.tabs.len() - 1;
         self.focus_editor = true;

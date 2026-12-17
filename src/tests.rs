@@ -1164,3 +1164,80 @@ fn install_confirmation_and_dirty_exit_cancellation_keep_draft_and_disarm_setup(
         "saved"
     );
 }
+
+#[test]
+fn clone_shares_dirty_buffer_and_undo_but_restores_view_selection() {
+    let mut s = Desktop::new(1060., 660.);
+    s.text(&"first\n第二行\n".repeat(95));
+    let len = s.app.doc().text().len();
+    s.app.doc_mut().set_selection(0, 5).unwrap();
+    s.app.tab_mut().view.y = 20.;
+    let id = s.app.tab().id;
+
+    s.app.clone_to_other_view();
+    s.settle();
+    assert!(s.app.clone_visible());
+    assert_eq!(s.app.tabs.len(), 1);
+    assert_eq!(s.app.tab().id, id);
+    s.app.doc_mut().set_selection(len, len).unwrap();
+    s.app.tab_mut().view.y = 480.;
+
+    s.shortcut("f8");
+    assert_eq!(s.app.doc().selection(), 0..5);
+    assert!(s.app.tab().view.y < 480.);
+    s.shortcut("f8");
+    assert_eq!(s.app.doc().cursor(), len);
+    assert!(s.app.tab().view.y >= 480.);
+    s.text("!");
+    s.shortcut("f8");
+    assert!(s.app.doc().text().ends_with('!'));
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text().len(), len);
+
+    s.shortcut("mod-w");
+    assert!(!s.app.clone_visible());
+    assert_eq!(s.app.tab().id, id);
+    assert!(s.app.doc().is_dirty());
+    assert_eq!(s.app.modal, Modal::None);
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+}
+
+#[test]
+fn move_changes_view_without_copying_or_discarding_the_buffer() {
+    let mut s = Desktop::new(1060., 660.);
+    s.text("unsaved");
+    let id = s.app.tab().id;
+    s.app.move_to_other_view();
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.doc().text(), "unsaved");
+    assert!(s.app.right);
+    assert!(!s.app.clone_visible());
+    s.app.move_to_other_view();
+    assert!(!s.app.right);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.doc().text(), "unsaved");
+}
+
+#[test]
+fn cloned_file_save_updates_both_views_and_writes_only_one_file() {
+    let mut s = Desktop::new(1060., 660.);
+    let path = s.root.path().join("shared.txt");
+    fs::write(&path, "start").unwrap();
+    assert!(s.app.open_path(&path));
+    s.app.clone_to_other_view();
+    s.settle();
+    s.app.doc_mut().set_selection(5, 5).unwrap();
+    s.text("新");
+    assert!(s.app.doc().is_dirty());
+    s.shortcut("f8");
+    assert!(s.app.doc().is_dirty());
+    s.shortcut("mod-s");
+    assert!(!s.app.doc().is_dirty());
+    s.shortcut("f8");
+    assert!(!s.app.doc().is_dirty());
+    assert_eq!(fs::read_to_string(path).unwrap(), "start新");
+    assert_eq!(s.app.tabs.len(), 1);
+}
