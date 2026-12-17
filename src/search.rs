@@ -2,6 +2,7 @@
 use crate::{
     app::{Editor, SearchMode},
     files::Picker,
+    search_dialect::{self, Dialect},
     workspace::{self, Hit},
 };
 use cpui::{Key, Ui};
@@ -155,6 +156,57 @@ fn bounded_in(
 }
 
 impl Editor {
+    pub fn search_dialect(&self) -> Dialect {
+        if self.search.options.regex {
+            Dialect::Regex
+        } else if self.search.extended {
+            Dialect::Extended
+        } else {
+            Dialect::Normal
+        }
+    }
+
+    pub fn set_search_dialect(&mut self, dialect: Dialect) {
+        self.search.options.regex = dialect == Dialect::Regex;
+        self.search.extended = dialect == Dialect::Extended;
+        self.prefs.search_dialect = dialect;
+        self.search.feedback.clear();
+        self.changed_settings = true;
+    }
+
+    fn set_literal_search(&mut self, value: &str) -> bool {
+        let mut dialect = self.search_dialect();
+        if dialect == Dialect::Normal && value.contains(['\r', '\n']) {
+            dialect = Dialect::Extended;
+        }
+        let field = search_dialect::encode_literal(value, dialect);
+        if field.len() > QUERY_MAX {
+            return false;
+        }
+        if self.search_dialect() != dialect {
+            self.set_search_dialect(dialect);
+        }
+        self.search.value = field;
+        true
+    }
+
+    fn extended_operand(&mut self, value: &str, is_replacement: bool) -> Option<String> {
+        match search_dialect::decode(value) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                let report = match (self.prefs.english, is_replacement) {
+                    (true, true) => format!("Invalid replacement escape: {err}"),
+                    (true, false) => format!("Invalid search escape: {err}"),
+                    (false, true) => "替换内容的转义格式无效，文档未修改".into(),
+                    (false, false) => "查找内容的转义格式无效".into(),
+                };
+                self.search.feedback = report.clone();
+                self.notify(report);
+                None
+            }
+        }
+    }
+
     pub fn start_search(&mut self, mode: SearchMode) {
         self.search.mode = mode;
         self.search.feedback.clear();
@@ -165,15 +217,9 @@ impl Editor {
             return;
         }
         let selection = self.doc().selected_text();
-        if !selection.is_empty()
-            && selection.len() <= QUERY_MAX
-            && !selection.contains(['\r', '\n'])
-        {
-            self.search.value = if self.search.options.regex {
-                regex::escape(selection)
-            } else {
-                selection.to_owned()
-            };
+        if !selection.is_empty() && selection.len() <= QUERY_MAX {
+            let selection = selection.to_owned();
+            self.set_literal_search(&selection);
         }
         self.search.focus = true;
         self.focus_editor = false;
@@ -218,12 +264,15 @@ impl Editor {
             self.find_next(backwards);
             return;
         }
-        self.search.value = if self.search.options.regex {
-            regex::escape(value)
+        let value = value.to_owned();
+        if self.set_literal_search(&value) {
+            self.find_next(backwards);
         } else {
-            value.to_owned()
-        };
-        self.find_next(backwards);
+            self.notify(self.tr(
+                "选中文字太长，无法查找",
+                "The selected text is too long to search",
+            ));
+        }
     }
     fn checked_query(&mut self, local: bool) -> Option<(String, SearchOptions, Regex)> {
         if self.search.value.is_empty() {
@@ -241,8 +290,20 @@ impl Editor {
             ));
             return None;
         }
-        let query = self.search.value.clone();
-        let options = self.search.options;
+        let raw = self.search.value.clone();
+        let mut options = self.search.options;
+        let query = match self.search_dialect() {
+            Dialect::Normal => raw,
+            Dialect::Extended => self.extended_operand(&raw, false)?,
+            Dialect::Regex => {
+                options.whole_word = false;
+                if self.search.dot_all {
+                    format!("(?s){raw}")
+                } else {
+                    raw
+                }
+            }
+        };
         match regex_for(&query, options) {
             Ok(r) => Some((query, options, r)),
             Err(e) => {
@@ -520,15 +581,43 @@ impl Editor {
                             &mut self.search.options.case_sensitive,
                             t("区分大小写", "Match case"),
                         );
-                        ui.checkbox(
-                            &mut self.search.options.whole_word,
-                            t("全词匹配", "Whole word"),
-                        );
-                        ui.checkbox(&mut self.search.options.regex, t("正则表达式", "Regex"))
-                            .tooltip(t(
-                                "替换支持 $1 或 ${name} 捕获组",
-                                "Replacement supports $1 or ${name} capture groups",
-                            ));
+                        if self.search_dialect() != Dialect::Regex {
+                            ui.checkbox(
+                                &mut self.search.options.whole_word,
+                                t("全词匹配", "Whole word"),
+                            );
+                        }
+                        let mut dialect = self.search_dialect();
+                        if ui
+                            .select(
+                                &mut dialect,
+                                &[
+                                    (Dialect::Normal, t("普通", "Normal")),
+                                    (Dialect::Extended, t("扩展", "Extended")),
+                                    (Dialect::Regex, t("正则表达式", "Regular expression")),
+                                ],
+                            )
+                            .small()
+                            .w(126.)
+                            .changed()
+                        {
+                            self.set_search_dialect(dialect);
+                        }
+                        if dialect == Dialect::Regex
+                            && ui
+                                .checkbox(
+                                    &mut self.search.dot_all,
+                                    t(". 匹配换行符", ". matches newline"),
+                                )
+                                .changed()
+                        {
+                            self.prefs.search_dot_all = self.search.dot_all;
+                            self.search.feedback.clear();
+                            self.changed_settings = true;
+                        }
+                        if dialect == Dialect::Extended {
+                            ui.text(r"\n \r \t \0 \xNN \uNNNN").text_sm().muted();
+                        }
                         if matches!(mode, SearchMode::Find | SearchMode::Replace) {
                             ui.checkbox(&mut self.search.options.wrap, t("循环查找", "Wrap"));
                         }
@@ -564,9 +653,13 @@ impl Editor {
         });
         if let Some(mode) = change_mode {
             // Switching modes preserves what the user is already typing.
+            let dialect = self.search_dialect();
             let query = std::mem::take(&mut self.search.value);
             self.start_search(mode);
             self.search.value = query;
+            if self.search_dialect() != dialect {
+                self.set_search_dialect(dialect);
+            }
         } else if let Some(action) = command {
             match action {
                 Command::Next => self.find_next(false),
@@ -783,6 +876,14 @@ impl Editor {
             self.notify(self.tr("替换内容过长", "Replacement is too long"));
             return;
         }
+        let replacement = if self.search_dialect() == Dialect::Extended {
+            let Some(value) = self.extended_operand(&replacement, true) else {
+                return;
+            };
+            value
+        } else {
+            replacement
+        };
         if all && self.search.selection_scope.is_some() {
             self.replace_in_selection(&re, &replacement, options);
             return;
@@ -962,10 +1063,10 @@ impl Editor {
         }
     }
 
-    fn run_folder_search(&mut self) {
-        if self.checked_query(false).is_none() {
+    pub(crate) fn run_folder_search(&mut self) {
+        let Some((query, options, _)) = self.checked_query(false) else {
             return;
-        }
+        };
         if self.search.files.trim().is_empty() {
             self.notify(self.tr("请选择搜索文件夹", "Choose a folder to search"));
             self.pick(Picker::SearchRoot);
@@ -974,13 +1075,13 @@ impl Editor {
         let root = PathBuf::from(&self.search.files);
         self.search.job = Some(workspace::search(
             root,
-            self.search.value.clone(),
+            query,
             if self.prefs.file_filter.trim() == "*.*" {
                 "*".to_owned()
             } else {
                 self.prefs.file_filter.clone()
             },
-            self.search.options,
+            options,
             self.search.recursive,
         ));
         self.search.results = true;

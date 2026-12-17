@@ -19,6 +19,7 @@ mod persistence;
 mod pin_and_close;
 mod preferences;
 mod search;
+mod search_dialect;
 mod session;
 mod theme;
 mod updates;

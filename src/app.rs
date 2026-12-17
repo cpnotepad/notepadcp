@@ -67,6 +67,8 @@ pub enum SearchMode {
 #[derive(Default)]
 pub struct Search {
     pub bookmark_matches: bool,
+    pub extended: bool,
+    pub dot_all: bool,
     pub feedback: String,
     pub selection_scope: Option<crate::search::SelectionScope>,
     pub result_page: usize,
@@ -254,11 +256,13 @@ impl Editor {
         let now = Instant::now();
         let search = Search {
             recursive: prefs.search_recursive,
+            extended: prefs.search_dialect == crate::search_dialect::Dialect::Extended,
+            dot_all: prefs.search_dot_all,
             options: SearchOptions {
                 whole_word: prefs.search_word,
                 case_sensitive: prefs.search_case,
                 wrap: prefs.search_wrap,
-                ..Default::default()
+                regex: prefs.search_dialect == crate::search_dialect::Dialect::Regex,
             },
             ..Default::default()
         };

@@ -1395,3 +1395,92 @@ fn synchronized_wheel_preserves_offsets_for_clone_and_distinct_buffers() {
         }
     }
 }
+
+#[test]
+fn extended_search_and_replace_preserve_controls_unicode_and_literal_dollars() {
+    use crate::search_dialect::Dialect;
+    let mut s = Desktop::new(830., 610.);
+    let source = "alpha\r\n中\tfirst\r\n中\tlast";
+    s.app.doc_mut().insert(source);
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.app.start_search(SearchMode::Replace);
+    s.app.set_search_dialect(Dialect::Extended);
+    s.app.search.value = r"\r\n\u4e2d\t".into();
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('2'));
+    s.app.find_next(false);
+    assert_eq!(s.app.doc().selected_text(), "\r\n中\t");
+    s.app.search.replacement = r"\n\u4e01\\$1".into();
+    s.app.replace_query(true);
+    assert_eq!(s.app.doc().text(), "alpha\n丁\\$1first\n丁\\$1last");
+    assert!(s.app.doc_mut().undo());
+    assert_eq!(s.app.doc().text(), source);
+    let revision = s.app.doc().revision();
+    s.app.search.replacement = r"\d283".into();
+    s.app.replace_query(true);
+    assert_eq!(s.app.doc().revision(), revision);
+    assert_eq!(s.app.doc().text(), source);
+    assert!(s.app.search.feedback.contains("转义"));
+    s.settle();
+    s.snapshot("find-extended-escape-feedback");
+    assert!(s.app.save_settings());
+    assert_eq!(
+        Editor::open(s.app.dir.clone(), true, vec![]).search_dialect(),
+        Dialect::Extended
+    );
+}
+
+#[test]
+fn regex_dot_all_and_literal_selection_use_the_visible_dialect() {
+    use crate::search_dialect::Dialect;
+    let mut s = Desktop::new(810., 580.);
+    let source = "first\r\nraw\\n\r\nlast";
+    s.app.doc_mut().insert(source);
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.app.start_search(SearchMode::Find);
+    s.app.set_search_dialect(Dialect::Regex);
+    s.app.search.value = "first.*last".into();
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('0'));
+    s.app.search.dot_all = true;
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('1'));
+    s.app.search.value = "(?-s)first.*last".into();
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('0'));
+
+    s.app.set_search_dialect(Dialect::Normal);
+    s.app
+        .doc_mut()
+        .set_selection(0, "first\r\nraw\\n".len())
+        .unwrap();
+    s.app.start_search(SearchMode::Find);
+    assert_eq!(s.app.search_dialect(), Dialect::Extended);
+    assert_eq!(s.app.search.value, r"first\r\nraw\\n");
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('1'));
+}
+
+#[test]
+fn file_search_worker_receives_the_decoded_dialect_not_raw_ui_input() {
+    use crate::search_dialect::Dialect;
+    let mut s = Desktop::new(830., 545.);
+    let path = s.root.path().join("scope.txt");
+    let original = b"one\r\nline and one\\r\\nline";
+    fs::write(&path, original).unwrap();
+    s.app.start_search(SearchMode::Files);
+    s.app.search.files = s.root.path().to_string_lossy().into_owned();
+    s.app.set_search_dialect(Dialect::Extended);
+    s.app.search.value = r"one\r\nline".into();
+    s.app.run_folder_search();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while s.app.search.job.is_some() && std::time::Instant::now() < until {
+        s.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(s.app.search.job.is_none());
+    let hit = &s.app.search.hits[0];
+    assert_eq!(s.app.search.hits.len(), 1);
+    assert_eq!(&original[hit.range.clone()], b"one\r\nline");
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
