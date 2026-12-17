@@ -59,6 +59,7 @@ pub struct Checkpoint {
     pub sequence: u64,
     pub sha256: [u8; 32],
     pub version: Version,
+    pub artifact_bytes: [[u8; 32]; 2],
 }
 #[derive(Debug)]
 pub struct Check {
@@ -256,10 +257,19 @@ impl UpdateChannel {
             sequence: m.sequence,
             sha256: Sha256::digest(&payload).into(),
             version: m.version.clone(),
+            artifact_bytes: [&m.installer, &m.portable].map(|a| {
+                let mut bytes = Sha256::new();
+                bytes.update(a.size.to_le_bytes());
+                // Hash syntax and size have already been checked by validate_manifest.
+                bytes.update(a.sha256.as_bytes());
+                bytes.finalize().into()
+            }),
         };
         if last_seen.is_some_and(|p| {
             p.sequence > checkpoint.sequence
                 || p.version.cmp_precedence(&checkpoint.version).is_gt()
+                || (p.version == checkpoint.version
+                    && p.artifact_bytes != checkpoint.artifact_bytes)
                 || (p.sequence == checkpoint.sequence && p != &checkpoint)
         }) {
             return Err(Error::Invalid("update metadata rollback or sequence reuse"));
@@ -582,6 +592,9 @@ mod tests {
         assert!(check(&Mock::feed(envelope(&modified)), Some(&initial.checkpoint)).is_err());
         modified["sequence"] = json!(8);
         assert!(check(&Mock::feed(envelope(&modified)), Some(&initial.checkpoint)).is_ok());
+        let mut swapped = modified.clone();
+        swapped["portable"]["sha256"] = json!(hex::encode([221; 32]));
+        assert!(check(&Mock::feed(envelope(&swapped)), Some(&initial.checkpoint)).is_err());
         modified["version"] = json!("1.2.2");
         modified["installer"]["url"] =
             json!(format!("{ORIGIN}/NotepadCP-1.2.2-windows-x64-setup.exe"));

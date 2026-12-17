@@ -54,8 +54,8 @@ The app re-checks metadata age, the current checkpoint, and the exact file
 before invoking verified setup by full path without a shell. It holds a
 Windows read handle denying write and deletion during handoff. The portable
 file is verified again before its folder is opened. Failed staging or launch
-does not change installed files. See the [installer transaction notes](installer-transaction.md)
-for staged replacement and rollback scope. Ed25519 manifests do not replace
+does not change installed files. The source archive includes
+`docs/installer-transaction.md` for staged replacement and rollback scope. Ed25519 manifests do not replace
 Windows Authenticode.
 
 ## Signing and recovery
@@ -69,7 +69,7 @@ strictly increasing for every new payload. Each payload binds platform,
 version, validity and both direct HTTPS URLs with lengths and SHA-256 hashes.
 Current metadata validity is seven days from signing, with a 14-day verifier
 maximum. Republishing identical signed bytes before expiry is permitted;
-renewing timestamps requires a new sequence. Artifacts should be immutable.
+renewing timestamps requires a new sequence and must not replace artifacts for an existing version.
 A live distribution must renew its signed metadata before expiry, even if
 no new binary was published. This repository does not deploy such a feed.
 
