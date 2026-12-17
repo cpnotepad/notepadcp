@@ -27,6 +27,9 @@ tempfile = "3"
 [dev-dependencies]
 png = "0.17"
 
+[target.'cfg(windows)'.dependencies]
+notepadcp-updater = { path = "crates/updater", features = ["network"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
@@ -37,4 +40,4 @@ codegen-units = 8
 
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform", "crates/plugins", "crates/plugin-sdk"]
+members = ["crates/core", "crates/platform", "crates/plugins", "crates/plugin-sdk", "crates/updater"]
