@@ -38,4 +38,3 @@ their migration to MIT in subsequent template revisions does not withdraw CC0.
 New, project-owned official-site code will use MIT when the site is created;
 third-party assets and brand rights remain separate. This document does not
 publish a site or change repository visibility.
-

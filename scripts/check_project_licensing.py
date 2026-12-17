@@ -130,4 +130,3 @@ if __name__ == "__main__":
     if args.self_test:
         fixture_test(ROOT)
     print("First-party MIT and preserved third-party notices verified.")
-
