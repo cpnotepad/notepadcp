@@ -74,8 +74,24 @@ fn command_is_registered_and_runs_in_isolated_fresh_memory() {
     assert_eq!(plugins.run_command("test-wasm.add", "🙂").unwrap(), "🙂A");
     assert!(plugins.set_enabled("test-wasm", false));
     assert!(plugins.run_command("test-wasm.add", "untouched").is_err());
+    let fingerprint = plugins
+        .plugins()
+        .find(|p| p.id == "test-wasm")
+        .unwrap()
+        .fingerprint;
     let mut reloaded = PluginManager::new();
     assert!(reloaded.load_dir(&installed).is_empty());
+    let blocked = reloaded.plugins().find(|p| p.id == "test-wasm").unwrap();
+    assert!(blocked.needs_approval);
+    assert!(!blocked.enabled);
+    assert_eq!(blocked.api_version, 2);
+    assert_eq!(blocked.command_count, 1);
+    assert!(!reloaded.commands().any(|c| c.id == "test-wasm.add"));
+    assert!(!reloaded.set_enabled("test-wasm", true));
+    assert!(reloaded.run_command("test-wasm.add", "").is_err());
+    assert!(reloaded.approve_existing("test-wasm", &fingerprint));
+    assert!(reloaded.run_command("test-wasm.add", "").is_err());
+    assert!(reloaded.set_enabled("test-wasm", true));
     assert_eq!(reloaded.run_command("test-wasm.add", "").unwrap(), "A");
     reloaded.uninstall("test-wasm").unwrap();
     assert!(!reloaded.commands().any(|cmd| cmd.id == "test-wasm.add"));
@@ -136,4 +152,49 @@ fn built_rust_sdk_example_runs_non_ascii_utf8_unchanged() {
             .unwrap(),
         "HELLO 世界 🙂"
     );
+}
+
+#[test]
+fn approval_matches_exact_bytes_and_install_uses_reviewed_snapshot() {
+    let wasm = wat::parse_str(format!(
+        "(module {BUFFER} (func (export \"command\") (param i32) (result i32) local.get 0))"
+    ))
+    .unwrap();
+    let tmp = Sandbox::new();
+    let path = tmp.source(&wasm, 2);
+    let original = fs::read(&path).unwrap();
+    let mut dropped = PluginManager::new();
+    assert!(dropped.load_dir(&tmp.0).is_empty());
+    assert!(dropped
+        .plugins()
+        .any(|p| p.id == "test-wasm" && p.needs_approval));
+    assert!(!dropped.set_enabled("test-wasm", true));
+    assert!(dropped.run_command("test-wasm.add", "manual").is_err());
+    let mut manager = PluginManager::new();
+    let prepared = manager.prepare_install(&path).unwrap();
+    let info = prepared.info().clone();
+    assert!(info.needs_approval);
+    assert!(!manager.commands().any(|c| c.id == "test-wasm.add"));
+    let mut changed = original.clone();
+    changed.push(b' ');
+    fs::write(&path, &changed).unwrap();
+    let install = tmp.0.join("installed");
+    manager.install_prepared(prepared, &install).unwrap();
+    let on_disk = install.join("plugin-test-wasm.json");
+    assert_eq!(fs::read(&on_disk).unwrap(), original);
+    assert_eq!(
+        manager.run_command("test-wasm.add", "original").unwrap(),
+        "original"
+    );
+
+    fs::write(&on_disk, changed).unwrap();
+    let mut reloaded = PluginManager::new();
+    assert!(reloaded.load_dir(&install).is_empty());
+    assert!(!reloaded.approve_existing("test-wasm", &info.fingerprint));
+    assert!(!reloaded.set_enabled("test-wasm", true));
+    let changed = reloaded.plugins().find(|p| p.id == "test-wasm").unwrap();
+    assert!(changed.needs_approval);
+    assert_ne!(changed.fingerprint, info.fingerprint);
+    assert!(reloaded.approve_existing("test-wasm", &changed.fingerprint));
+    assert!(reloaded.set_enabled("test-wasm", true));
 }

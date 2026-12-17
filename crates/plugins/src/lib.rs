@@ -214,6 +214,8 @@ impl Manifest {
 struct Entry {
     manifest: Manifest,
     enabled: bool,
+    approved: bool,
+    fingerprint: String,
     file: Option<PathBuf>,
 }
 #[derive(Clone, Debug)]
@@ -224,6 +226,46 @@ pub struct PluginInfo {
     pub permissions: BTreeSet<String>,
     pub enabled: bool,
     pub builtin: bool,
+    pub api_version: u32,
+    pub fingerprint: String,
+    pub command_count: usize,
+    pub needs_approval: bool,
+}
+/// Opaque snapshot of a validated manifest and the exact bytes shown for review.
+pub struct PluginInstall {
+    manifest: Manifest,
+    bytes: Vec<u8>,
+    info: PluginInfo,
+}
+impl PluginInstall {
+    pub fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+}
+impl PluginInfo {
+    fn from_manifest(
+        manifest: &Manifest,
+        fingerprint: String,
+        enabled: bool,
+        builtin: bool,
+        approved: bool,
+    ) -> Self {
+        Self {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            permissions: manifest.permissions.clone(),
+            enabled,
+            builtin,
+            api_version: manifest.api_version,
+            fingerprint,
+            command_count: manifest.commands.len(),
+            needs_approval: manifest.api_version == 2 && !approved,
+        }
+    }
+}
+fn fingerprint(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
 }
 pub struct LanguageInfo<'a> {
     pub id: &'a str,
@@ -249,6 +291,8 @@ impl PluginManager {
                 Entry {
                     manifest,
                     enabled: true,
+                    approved: true,
+                    fingerprint: fingerprint(text.as_bytes()),
                     file: None,
                 },
             );
@@ -256,14 +300,27 @@ impl PluginManager {
         Self { plugins }
     }
     pub fn plugins(&self) -> impl Iterator<Item = PluginInfo> + '_ {
-        self.plugins.values().map(|e| PluginInfo {
-            id: e.manifest.id.clone(),
-            name: e.manifest.name.clone(),
-            version: e.manifest.version.clone(),
-            permissions: e.manifest.permissions.clone(),
-            enabled: e.enabled,
-            builtin: e.file.is_none(),
+        self.plugins.values().map(|e| {
+            PluginInfo::from_manifest(
+                &e.manifest,
+                e.fingerprint.clone(),
+                e.enabled,
+                e.file.is_none(),
+                e.approved,
+            )
         })
+    }
+    /// Mark an existing Wasm plugin approved only if its loaded bytes match the
+    /// caller's trusted stored review record. This does not enable the plugin.
+    pub fn approve_existing(&mut self, id: &str, fingerprint: &str) -> bool {
+        let Some(e) = self.plugins.get_mut(id) else {
+            return false;
+        };
+        if e.manifest.api_version != 2 || e.fingerprint != fingerprint {
+            return false;
+        }
+        e.approved = true;
+        true
     }
     pub fn themes(&self) -> impl Iterator<Item = &Theme> {
         self.plugins
@@ -314,6 +371,9 @@ impl PluginManager {
             return false;
         }
         if let Some(e) = self.plugins.get_mut(id) {
+            if enabled && !e.approved {
+                return false;
+            }
             e.enabled = enabled;
             true
         } else {
@@ -427,11 +487,14 @@ impl PluginManager {
                 }
                 let manifest = Manifest::parse(&bytes)?;
                 self.check_add(&manifest)?;
+                let approved = manifest.api_version == 1;
                 self.plugins.insert(
                     manifest.id.clone(),
                     Entry {
                         manifest,
-                        enabled: true,
+                        enabled: approved,
+                        approved,
+                        fingerprint: fingerprint(&bytes),
                         file: Some(path.clone()),
                     },
                 );
@@ -443,11 +506,33 @@ impl PluginManager {
         }
         errors
     }
-    /// Validate and copy a selected JSON manifest into the user plugin directory.
-    /// Existing files are never overwritten.
-    pub fn install(&mut self, source: &Path, dir: &Path) -> Result<String, PluginError> {
+    /// Validate a manifest for the caller's review without writing or activating it.
+    pub fn prepare_install(&self, source: &Path) -> Result<PluginInstall, PluginError> {
         let bytes = read_manifest(source)?;
         let manifest = Manifest::parse(&bytes)?;
+        self.check_add(&manifest)?;
+        let approved = manifest.api_version == 1;
+        let info =
+            PluginInfo::from_manifest(&manifest, fingerprint(&bytes), false, false, approved);
+        Ok(PluginInstall {
+            manifest,
+            bytes,
+            info,
+        })
+    }
+
+    /// Commit exactly the previously reviewed bytes. Call only after the user's
+    /// explicit approval for this review. Existing files are never overwritten.
+    pub fn install_prepared(
+        &mut self,
+        reviewed: PluginInstall,
+        dir: &Path,
+    ) -> Result<String, PluginError> {
+        let PluginInstall {
+            manifest,
+            bytes,
+            info,
+        } = reviewed;
         self.check_add(&manifest)?;
         fs::create_dir_all(dir)?;
         let name = manifest.id.clone();
@@ -467,11 +552,19 @@ impl PluginManager {
             Entry {
                 manifest,
                 enabled: true,
+                approved: true,
+                fingerprint: info.fingerprint,
                 file: Some(path),
             },
         );
         Ok(name)
     }
+    /// Convenience for trusted callers only; GUI callers must prepare and review.
+    pub fn install(&mut self, source: &Path, dir: &Path) -> Result<String, PluginError> {
+        let reviewed = self.prepare_install(source)?;
+        self.install_prepared(reviewed, dir)
+    }
+
     /// Remove an installed manifest; built-ins are protected from removal.
     pub fn uninstall(&mut self, id: &str) -> Result<(), PluginError> {
         let path = self

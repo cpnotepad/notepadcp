@@ -72,7 +72,11 @@ The host accepts only import-free modules without a start function. Limits:
 interpreter work, not milliseconds. The module receives no filesystem, network,
 clock, other buffers, system APIs, host calls or persistent storage. Malformed
 manifests, imports, start functions, and invalid export types are rejected
-at install. Traps, exhaustion, invalid memory ranges and invalid UTF-8 result
+at install. Loading a file from the plugin folder does not authorize its code.
+A stored review authorizes the exact BLAKE3 fingerprint, not merely a plugin
+ID or version. Changed bytes, including changed formatting, require a new
+review before that version can run. Traps, exhaustion, invalid memory ranges
+and invalid UTF-8 result
 in an error without replacement. A user must explicitly invoke each command.
 
 Run `cargo test --locked -p notepadcp-plugins --test portable` for the Rust
