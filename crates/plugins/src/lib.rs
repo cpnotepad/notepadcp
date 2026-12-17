@@ -1,5 +1,6 @@
-//! Data-only plugin API. Manifests never execute code or resolve resource paths.
+//! Versioned plugins: declarative v1; import-free, bounded Wasm commands in v2.
 mod commands;
+mod portable;
 pub use commands::CommandInfo;
 use commands::TextCommand;
 use serde::Deserialize;
@@ -108,6 +109,10 @@ struct Manifest {
     languages: Vec<Language>,
     #[serde(default)]
     commands: Vec<TextCommand>,
+    #[serde(default)]
+    wasm_hex: Option<String>,
+    #[serde(skip)]
+    portable: Option<portable::Portable>,
 }
 
 fn id(s: &str) -> bool {
@@ -132,8 +137,10 @@ impl Manifest {
         }
         let mut m: Self =
             serde_json::from_slice(bytes).map_err(|e| error(format!("invalid manifest: {e}")))?;
-        if m.api_version != 1 || !id(&m.id) || !label(&m.name) || !label(&m.version) {
-            return Err(error("expected API version 1, valid id, name and version"));
+        if !matches!(m.api_version, 1 | 2) || !id(&m.id) || !label(&m.name) || !label(&m.version) {
+            return Err(error(
+                "expected API version 1 or 2, valid id, name and version",
+            ));
         }
         let required: BTreeSet<String> = [
             (!m.themes.is_empty()).then_some("themes"),
@@ -217,6 +224,25 @@ impl Manifest {
             }
             command.validate()?;
         }
+        let any_wasm = m.commands.iter().any(|c| c.wasm_export().is_some());
+        if m.api_version == 1 {
+            if m.wasm_hex.is_some() || any_wasm {
+                return Err(error("Wasm requires plugin API version 2"));
+            }
+        } else {
+            if !any_wasm
+                || m.commands.iter().any(|c| c.wasm_export().is_none())
+                || !m.themes.is_empty()
+                || !m.languages.is_empty()
+            {
+                return Err(error("API version 2 requires only Wasm commands"));
+            }
+            let hex = m.wasm_hex.take().ok_or_else(|| error("missing wasm_hex"))?;
+            m.portable = Some(portable::Portable::new(
+                &hex,
+                m.commands.iter().filter_map(TextCommand::wasm_export),
+            )?);
+        }
         Ok(m)
     }
 }
@@ -299,10 +325,22 @@ impl PluginManager {
     /// Applies a command to the caller-supplied selection only and returns one replacement.
     /// No installation, file/network access, or subprocess is performed.
     pub fn run_command(&self, id: &str, selection: &str) -> Result<String, PluginError> {
-        self.enabled_commands()
-            .find(|command| command.id == id)
-            .ok_or_else(|| error("unknown or disabled plugin command"))?
-            .run(selection)
+        let (manifest, command) = self
+            .plugins
+            .values()
+            .filter(|p| p.enabled)
+            .find_map(|p| {
+                p.manifest
+                    .commands
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| (&p.manifest, c))
+            })
+            .ok_or_else(|| error("unknown or disabled plugin command"))?;
+        match (&manifest.portable, command.wasm_export()) {
+            (Some(module), Some(export)) => module.run(export, selection),
+            _ => command.run(selection),
+        }
     }
     pub fn theme(&self, id: &str) -> Option<&Theme> {
         self.themes().find(|t| t.id == id)

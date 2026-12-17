@@ -46,12 +46,21 @@ enum Action {
     DedupeLines,
     JsonPretty,
     JsonCompact,
+    Wasm {
+        export: String,
+    },
 }
 const fn one() -> u32 {
     1
 }
 
 impl TextCommand {
+    pub(super) fn wasm_export(&self) -> Option<&str> {
+        match &self.action {
+            Action::Wasm { export } => Some(export),
+            _ => None,
+        }
+    }
     pub(super) fn validate(&self) -> Result<(), PluginError> {
         match &self.action {
             Action::Wrap { before, after } if before.len() + after.len() > MAX_AFFIX => {
@@ -82,6 +91,7 @@ impl TextCommand {
             Action::DedupeLines => line_action(input, LineAction::Dedupe)?,
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
+            Action::Wasm { .. } => return Err(error("missing Wasm runtime")),
         };
         if result.len() > MAX_COMMAND_OUTPUT {
             return Err(error("command result exceeds 1 MiB"));

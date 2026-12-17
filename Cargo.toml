@@ -37,4 +37,4 @@ codegen-units = 8
 
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform", "crates/plugins"]
+members = ["crates/core", "crates/platform", "crates/plugins", "crates/plugin-sdk"]

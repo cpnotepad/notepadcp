@@ -1,0 +1,11 @@
+[package]
+name = "notepadcp-plugin-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[example]]
+name = "sample_upper"
+path = "examples/sample_upper.rs"
+crate-type = ["cdylib"]
