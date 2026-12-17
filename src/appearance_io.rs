@@ -40,6 +40,16 @@ fn windows_friendly(text: &str) -> String {
 
 pub fn editor_fonts() -> FontSet {
     let mut fonts = FontSet::default();
+    #[cfg(target_os = "linux")]
+    {
+        // Honor the configured sans-serif first. Some fontconfig setups pick a
+        // webfont CPUI cannot rasterize; try installed proportional faces
+        // before its generic fallback reaches the editor's monospace family.
+        fonts.ui.extend(
+            ["sans-serif", "Noto Sans", "Liberation Sans", "DejaVu Sans"]
+                .map(|family| FontSpec::Name(family.into())),
+        );
+    }
     #[cfg(windows)]
     fonts.mono.push(FontSpec::Name("Consolas".into()));
     for &family in EDITOR_FAMILIES {
@@ -70,6 +80,20 @@ mod tests {
         );
         assert_eq!(windows_friendly(r"\\?\Volume{1}\x"), r"\\?\Volume{1}\x");
         assert_eq!(windows_friendly(r"C:\fixture.txt"), r"C:\fixture.txt");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usable_linux_sans_fallback_keeps_preferences_proportional_and_editor_mono() {
+        let set = editor_fonts();
+        if !set.ui.iter().skip(1).any(|font| font.check().is_ok()) {
+            // A minimal system may install a monospace face only.
+            return;
+        }
+        let fonts = cpui::FontSystem::new(&set).unwrap();
+        let ui = Font::ui(15.);
+        let editor = editor_font("", 15.);
+        assert!(fonts.measure(ui, "WWW") > fonts.measure(ui, "iii") * 1.5);
+        assert_eq!(fonts.measure(editor, "WWW"), fonts.measure(editor, "iii"));
     }
     #[test]
     fn installed_font_choices_match_editor_stack() {

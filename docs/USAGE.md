@@ -89,7 +89,7 @@ Choose Normal, Extended or Regular Expression in the search bar. Extended recogn
 
 ## Appearance and new documents
 
-Open **Settings → Preferences** for theme, interface language, tab bar, typing, fonts, margins, new-file defaults, folders, recent files, backup and more. **Themes** provides a fixed light/dark choice or follows the system, with independent light and dark families. The editor defaults to a compact 13 px monospace font; Windows prefers Consolas. A missing named font falls back to the platform monospace stack. You can set font size and line spacing independently. In **Editing 2**, choose a bar or block caret, a current-line fill or frame, and whether right-clicking outside a selection keeps it. The IME still uses a position marker during composition.
+Open **Settings → Preferences** for appearance, editor and file options. Type a setting name or keyword to filter the sidebar, then choose a category or press Enter for the first match. **Back** or **Esc** returns to the current document without changing its text. **Themes** provides a fixed light/dark choice or follows the system, with independent light and dark families. The editor defaults to a compact 13 px monospace font; Windows prefers Consolas. A missing named font falls back to the platform monospace stack. You can set font size and line spacing independently. In **Editing 2**, choose a bar or block caret, a current-line fill or frame, and whether right-clicking outside a selection keeps it. The IME still uses a position marker during composition.
 
 When opening an old document, NotepadCP recognizes Unicode BOMs, then tries UTF-8, then Windows-1252. If text looks wrong, first use **Encoding** to reopen with the source encoding. Changing the destination encoding instead cannot repair incorrectly decoded characters.
 
@@ -114,6 +114,8 @@ doesn't change the underlying paths.
 In **Settings → Preferences → Miscellaneous**, choose whether to check the active file, all open files, or none. When a local file changes, keep your open copy or reload from disk. Silent reload is optional and never replaces unsaved edits. You can also move the visible caret to the end on reload. Large, remote or unsupported files still use manual **File → Reload**.
 
 ## Local extensions and settings
+
+Open **? → About NotepadCP** for the GitHub source and plugin template links. The links open in your default browser only when selected.
 
 Use **Plugins → Plugins Admin → Install JSON manifest**. One plugin can provide themes, syntax rules and text commands. A plugin with Wasm activates only after review of its exact bytes; a command receives the selection only when you invoke it. Earlier preview manifests need to be rebuilt using the current template. They are not modified. See [plugin format](plugins.md) and [porting guide](plugin-porting.md).
 

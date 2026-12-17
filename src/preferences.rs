@@ -372,18 +372,25 @@ impl Editor {
                         ui.column().w_fill().bg(colors.surface).bordered().rounded(9).p(14).gap(10).children(|ui| {
                         macro_rules! check {
                             ($field:ident,$zh:literal,$en:literal) => {
-                                changed |=
-                                    ui.checkbox(&mut self.prefs.$field, t($zh, $en)).changed();
+                                changed |= preference_switch(
+                                    ui,
+                                    &mut self.prefs.$field,
+                                    t($zh, $en),
+                                    None,
+                                );
                             };
                         }
                         macro_rules! number {
                             ($field:ident,$range:expr,$zh:literal,$en:literal) => {
-                                ui.text(t($zh, $en)).muted();
-                                changed |= ui
-                                    .number_input(&mut self.prefs.$field, $range)
-                                    .w(100)
-                                    .small()
-                                    .changed();
+                                let label = t($zh, $en);
+                                changed |= ui.row().w_fill().items_center().gap(9).children(|ui| {
+                                    ui.text(label).w_fill().line_clamp(2);
+                                    ui.number_input(&mut self.prefs.$field, $range)
+                                        .w(100)
+                                        .small()
+                                        .aria_label(label)
+                                        .changed()
+                                });
                             };
                         }
                         match self.preference_page {
@@ -973,14 +980,21 @@ impl Editor {
         }
         changed
     }
-
-    // Replace only this method with the theme branch's implementation when integrating.
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use notepadcp_core::Eol;
+    #[test]
+    fn preference_search_matches_localized_controls_without_empty_false_results() {
+        assert_eq!(preference_matches("  WRAPPED line indentation "), vec![4]);
+        assert!(preference_matches("换行符").contains(&4));
+        assert_eq!(preference_matches("tab label length"), vec![2]);
+        assert_eq!(preference_matches("草稿"), vec![10]);
+        assert_eq!(preference_matches("github template"), vec![15]);
+        assert!(preference_matches("this setting does not exist").is_empty());
+    }
     #[test]
     fn saved_defaults_apply_only_to_new_documents() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1129,7 +1143,7 @@ const SECTIONS: &[Section] = &[
         "General",
         "配置应用界面、标题栏和更新。",
         "Manage the app interface, window title and updates.",
-        "语言 状态栏 菜单栏 更新 language status menu toolbar title update",
+        "语言 状态栏 菜单栏 更新 完整路径 快捷按钮 language status menu toolbar title full path quick actions update",
         Settings
     ),
     section!(
@@ -1147,7 +1161,7 @@ const SECTIONS: &[Section] = &[
         "Toolbar & tabs",
         "自定义工具栏及文档标签的布局和行为。",
         "Customize the toolbar and document tabs.",
-        "关闭 纵向 多行 钉 固定 紧凑 标签 锁定 tab pin close toolbar icon compact",
+        "关闭 纵向 多行 钉 固定 紧凑 标签 锁定 标签名 长度 tab label length pin close toolbar icon compact wrap indicator drag inactive",
         PanelBottom
     ),
     section!(
@@ -1165,7 +1179,7 @@ const SECTIONS: &[Section] = &[
         "Editing 2",
         "设置光标、当前行、换行与滚动。",
         "Configure caret, current-line, wrapping and scrolling behavior.",
-        "cursor caret wrap selection scroll right click 光标 插入 行 换行 选区 滚动",
+        "cursor caret wrap wrapped indentation line ending marker style blink copy cut frame selection scroll right click 光标 插入 当前行 行尾 换行符 自动换行缩进 选区 滚动 闪烁 边框 复制 剪切",
         FileCode
     ),
     section!(
@@ -1174,7 +1188,7 @@ const SECTIONS: &[Section] = &[
         "Margins & marks",
         "控制行号、书签、折叠和参考线。",
         "Choose visible line numbers, margins, bookmarks and guides.",
-        "bookmark fold numbers ruler whitespace 书签 折叠 行号 标尺 空白",
+        "bookmark fold numbers ruler whitespace spaces tabs indentation guides edge column 书签 折叠 行号 标尺 空白 空格 制表符 缩进参考线",
         Bookmark
     ),
     section!(
@@ -1201,7 +1215,7 @@ const SECTIONS: &[Section] = &[
         "Recent files",
         "设置最近文档列表和显示方式。",
         "Manage the size and display of your recent file list.",
-        "history clear recent clear 历史 清除 最近",
+        "history clear recent submenu inline full path label length 历史 清除 最近 子菜单 文件名 路径 长度",
         History
     ),
     section!(
