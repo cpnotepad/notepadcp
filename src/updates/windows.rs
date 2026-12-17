@@ -57,7 +57,7 @@ fn package_kind() -> ArtifactKind {
 }
 
 enum Outcome {
-    Checked(Result<Check, Error>),
+    Checked(Result<Box<Check>, Error>),
     Staged(Result<Download, Error>),
 }
 
@@ -152,12 +152,9 @@ impl Client {
         self.prepared = None;
         self.spawn(false, move || {
             let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
-            Outcome::Checked(check_in(
-                &dir,
-                &channel,
-                &HttpsTransport::default(),
-                &current,
-            ))
+            Outcome::Checked(
+                check_in(&dir, &channel, &HttpsTransport::default(), &current).map(Box::new),
+            )
         });
     }
 
@@ -199,7 +196,8 @@ impl Client {
             };
             self.job = None;
             match result {
-                Outcome::Checked(Ok(Check { checkpoint, offer })) => {
+                Outcome::Checked(Ok(checked)) => {
+                    let Check { checkpoint, offer } = *checked;
                     self.approved = offer.map(|offer| Approved {
                         offer: Arc::new(offer),
                         checkpoint,

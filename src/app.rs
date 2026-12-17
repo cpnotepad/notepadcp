@@ -13,8 +13,11 @@ use std::{
     collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+
+static NEXT_SESSION_KEY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Side {
@@ -276,12 +279,13 @@ impl Editor {
             next_backup: now + Duration::from_secs(4),
             changed_settings: false,
             session_key: format!(
-                "{}-{}",
+                "{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis()
+                    .as_millis(),
+                NEXT_SESSION_KEY.fetch_add(1, Ordering::Relaxed)
             ),
             completion: None,
             preference_page: 0,

@@ -325,3 +325,78 @@ pub fn recovered(dir: &Path) -> Vec<(PathBuf, Backup, fs::File)> {
     }
     restored
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn recovery_lease_across_editor_processes() {
+        const DIR: &str = "NOTEPADCP_TEST_RECOVERY_LEASE_FIXTURE";
+        const EXPECT: &str = "NOTEPADCP_TEST_EXPECT_RECOVERED";
+        const CONTENT: &str = "synthetic live draft only";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let folder = PathBuf::from(dir);
+            assert!(folder.is_absolute());
+            assert!(
+                folder
+                    .join("recovery/recovery-lease-fixture.json")
+                    .is_file()
+            );
+            let copies = recovered(&folder);
+            let want = std::env::var(EXPECT).unwrap();
+            if want == "detached" {
+                assert_eq!(copies.len(), 1);
+                assert_eq!(copies[0].1.text, CONTENT);
+            } else {
+                assert_eq!(want, "held");
+                assert!(
+                    copies.is_empty(),
+                    "another process must not claim a live draft"
+                );
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("recovery/recovery-lease-fixture.json");
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        let claim = lease(&target).unwrap();
+        write(
+            &target,
+            &serde_json::to_vec(&Backup {
+                path: None,
+                marks: vec![],
+                name: "synthetic".into(),
+                text: CONTENT.into(),
+                cursor: 0,
+                encoding: "UTF-8".into(),
+                eol: "\n".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let run = |expected| {
+            let wave = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "persistence::tests::recovery_lease_across_editor_processes",
+                    "--test-threads=1",
+                ])
+                .env(DIR, dir.path())
+                .env(EXPECT, expected)
+                .output()
+                .unwrap();
+            assert!(
+                wave.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&wave.stdout),
+                String::from_utf8_lossy(&wave.stderr)
+            );
+            assert!(String::from_utf8_lossy(&wave.stdout).contains("1 passed"));
+        };
+        run("held");
+        drop(claim);
+        run("detached");
+    }
+}

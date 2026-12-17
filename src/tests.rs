@@ -314,16 +314,25 @@ fn backup_restores_detached_without_altering_file() {
     let mut s = Desktop::new(860., 530.);
     s.app.no_session = false;
     s.open("keep.txt", "old");
+    // Do not depend on whether a slow runner gets past the preferences debounce.
+    // A recently saved file session legitimately reopens the old disk contents.
+    assert!(s.app.save_settings());
     s.shortcut("mod-a");
     s.text("new");
     s.app.backup_dirty();
     let path = s.app.doc().path().unwrap().to_owned();
     let dir = s.app.dir.clone();
+    let snapshot = s.app.tab().snapshot.as_ref().expect("draft backup created");
+    assert!(snapshot.is_file());
+    assert!(s.app.tab().lease.is_some());
+    assert!(crate::persistence::recovered(&dir).is_empty());
     let other = Editor::open(dir.clone(), false, vec![]);
-    assert!(
-        other.doc().text().is_empty(),
-        "live session drafts must not leak across windows"
-    );
+    assert_eq!(other.tabs.len(), 1);
+    assert_eq!(other.doc().path(), Some(path.as_path()));
+    assert_eq!(other.doc().text(), "old");
+    assert!(!other.doc().is_dirty());
+    assert!(other.doc().recovery_source().is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
     drop(s.app);
     let restored = Editor::open(dir, false, vec![]);
     assert_eq!(restored.doc().text(), "new");
