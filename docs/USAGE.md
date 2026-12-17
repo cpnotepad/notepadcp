@@ -8,6 +8,10 @@ On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The 
 
 Open or drop files into the window; drop a directory to open a folder workspace. Opening the first file replaces the one untouched, unnamed placeholder tab without removing other or modified tabs. Click the pin beside a tab title, or right-click a tab to Pin/Unpin. Close All also closes pinned tabs; choose Close All but Pinned to keep them. The toolbar window-pin button toggles Always on Top, independently of tab pins. File → Load/Save Session keeps file paths and editor positions, not the unsaved contents. Check the listed paths before loading a session.
 
+Use **View → Move/Clone to Other View**, or drag a tab to the other bar. A clone shares edits and Undo with its source, but the two views have separate selections and scrolling. **File → Save a Copy As** leaves your current document and save point in place. Rename moves the existing file and leaves unsaved edits in the editor.
+
+To switch from Notepad++, save a session there, choose it in **File → Load Session**, and review the listed paths. NotepadCP opens named local files and recreates supported tabs and split views. It doesn't read Notepad++ backup files, load network paths or replace your current tabs. Saving from NotepadCP still writes JSON.
+
 | Action | Windows / Linux |
 |---|---|
 | Switch documents | Ctrl+Tab / Ctrl+Shift+Tab |
@@ -23,9 +27,13 @@ Open or drop files into the window; drop a directory to open a folder workspace.
 
 Use Settings → Shortcut Mapper for the current bindings. Keyboard shortcuts adapt to platform conventions and can be reassigned except for reserved editing/OS keys.
 
+## Search and replace
+
+Choose Normal, Extended or Regular Expression in the search bar. Extended recognizes typed escapes such as literal line breaks; in regular-expression mode you can let a dot match newlines. **Replace All in All Opened Documents** previews matches across writable open tabs and asks before editing. It changes open buffers only, applies once to a cloned file, and can be undone per document. It doesn't save files for you.
+
 ## Appearance and new documents
 
-Open **Settings → Preferences** for theme, interface language, tab bar, typing, fonts, margins, new-file defaults, folders, recent files, backup and more. **Themes** provides a fixed light/dark choice or follows the system, with independent light and dark families. The editor defaults to a compact 13 px monospace font; Windows prefers Consolas. A missing named font falls back to the platform monospace stack. You can set font size and line spacing independently.
+Open **Settings → Preferences** for theme, interface language, tab bar, typing, fonts, margins, new-file defaults, folders, recent files, backup and more. **Themes** provides a fixed light/dark choice or follows the system, with independent light and dark families. The editor defaults to a compact 13 px monospace font; Windows prefers Consolas. A missing named font falls back to the platform monospace stack. You can set font size and line spacing independently. In **Editing 2**, choose a bar or block caret, a current-line fill or frame, and whether right-clicking outside a selection keeps it. The IME still uses a position marker during composition.
 
 When opening an old document, NotepadCP recognizes Unicode BOMs, then tries UTF-8, then Windows-1252. If text looks wrong, first use **Encoding** to reopen with the source encoding. Changing the destination encoding instead cannot repair incorrectly decoded characters.
 
