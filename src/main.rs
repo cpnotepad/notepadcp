@@ -7,6 +7,7 @@ mod app;
 mod appearance_io;
 mod auto_pairs;
 mod chrome;
+mod chrome_preferences;
 mod column;
 mod completion;
 mod dialogs;

@@ -69,7 +69,7 @@ pub(crate) fn safe_shortcut(input: &str) -> Option<Shortcut> {
     {
         return None;
     }
-    if ["mod-shift-z", "mod-f4", "alt-f4", "mod-alt-shift-s"]
+    if ["mod-shift-z", "mod-f4", "alt-f4", "mod-alt-shift-s", "f10"]
         .into_iter()
         .any(|s| Shortcut::parse(s) == Some(shortcut))
     {

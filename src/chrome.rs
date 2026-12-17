@@ -2,6 +2,7 @@
 //! workspace, split editor panes and a live, interactive status bar.
 use crate::{
     app::{Editor, Modal, Side},
+    chrome_preferences::{active_indicator, inactive_bg, readable_tab_text},
     files::Picker,
     menu::{Cmd, TOOLBAR, language_label},
     tab_bar::{NAV_WIDTH, TabGeometry, TabHit},
@@ -179,17 +180,9 @@ impl Editor {
     }
     pub fn toolbar(&mut self, ui: &mut Ui<'_>) {
         let skin = self.skin();
-        let h = match self.prefs.toolbar_size {
-            1 => 22.,
-            2 => 36.,
-            _ => {
-                if skin.classic {
-                    24.
-                } else {
-                    29.
-                }
-            }
-        };
+        let appearance = self.chrome_appearance();
+        let h = appearance.toolbar_size.height(skin.classic);
+        let icons = appearance.toolbar_icons.set(skin);
         let mut t = skin.ui;
         t.control_height_sm = h;
         let w = ui.window_size().0;
@@ -214,7 +207,7 @@ impl Editor {
                                 overflow.push(cmd);
                                 continue;
                             }
-                            let Some(icon) = self.icons.get(cmd.icon(), skin.set) else {
+                            let Some(icon) = self.icons.get(cmd.icon(), icons) else {
                                 continue;
                             };
                             let label = cmd.label(self.prefs.english);
@@ -257,11 +250,15 @@ impl Editor {
         });
     }
     fn tab_font(&self) -> Font {
-        Font::ui(if self.prefs.compact_tabs { 12. } else { 13. })
+        Font::ui(if self.chrome_appearance().compact_tabs {
+            12.
+        } else {
+            13.
+        })
     }
 
     fn tab_label_offset(&self) -> f32 {
-        if self.prefs.tab_alt_icons && self.prefs.tab_pin_controls {
+        if self.chrome_appearance().alternate_tab_icons && self.prefs.tab_pin_controls {
             43.
         } else {
             26.
@@ -286,7 +283,7 @@ impl Editor {
 
     fn render_tabs(&mut self, ui: &mut Ui<'_>, pane: Option<usize>, available_width: f32) {
         let skin = self.skin();
-        let height = if self.prefs.compact_tabs {
+        let height = if self.chrome_appearance().compact_tabs {
             26.
         } else if skin.classic {
             29.
@@ -587,6 +584,7 @@ impl Editor {
     fn paint_tab_strip(&self, f: &mut Frame<'_>, area: Rect, pane: Option<usize>) {
         let sk = self.skin();
         let strip = self.tab_strip(pane);
+        let appearance = self.chrome_appearance();
         let active = pane.map_or(Some(self.current), |side| self.displayed_in_pane(side));
         let row_height = strip.geometry.row_height;
         f.rect(area, sk.track);
@@ -613,8 +611,13 @@ impl Editor {
             let r = Rect::new(x, ty, width, y + row_height - ty);
             let active_bg = sk.modern.map_or(sk.paper, |p| p.tab_on);
             let hover_bg = sk.modern.map_or(sk.surface, |p| p.tab_hover);
-            let inactive_bg = if self.prefs.tab_inactive_background {
-                sk.modern.map_or(sk.track, |p| p.tab_off)
+            let custom_inactive = if !selected && !hovered && appearance.tint_inactive_tabs {
+                appearance.inactive_tab_color.map(Color::hex)
+            } else {
+                None
+            };
+            let inactive_bg = if appearance.tint_inactive_tabs {
+                custom_inactive.unwrap_or_else(|| inactive_bg(sk))
             } else {
                 active_bg
             };
@@ -637,14 +640,10 @@ impl Editor {
             if !sk.classic && (selected || hovered) {
                 f.rect(Rect::new(x, ty + r.h - 6., width, 6.), background);
             }
-            if selected && self.prefs.tab_active_indicator {
-                let col = if let Some(p) = sk.modern {
-                    p.tab_break
-                } else if sk.classic {
-                    Color::hex(0xf59b31)
-                } else {
-                    sk.accent
-                };
+            if selected && appearance.active_tab_indicator {
+                let col = appearance
+                    .active_indicator_color
+                    .map_or_else(|| active_indicator(sk), Color::hex);
                 f.rect(
                     Rect::new(x + 1., ty, width - 2., if sk.classic { 3. } else { 2. }),
                     col,
@@ -675,19 +674,26 @@ impl Editor {
                     r,
                 );
             }
-            if self.prefs.tab_alt_icons {
+            if appearance.alternate_tab_icons {
                 let glyph_x = if self.prefs.tab_pin_controls {
                     x + 25.
                 } else {
                     x + 7.
                 };
-                self.paint_alternate_tab_status(f, (glyph_x, mid - 7.5), r, id, sk);
+                self.paint_alternate_tab_status(
+                    f,
+                    (glyph_x, mid - 7.5),
+                    r,
+                    id,
+                    sk,
+                    custom_inactive,
+                );
             } else if !controls.pin && (id != "tab-saved" || !sk.dark) {
                 self.icons
                     .draw(f, id, sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
             }
             let shortened = self.display_tab_label(&tab.name);
-            let name = if tab.dirty() && controls.pin && !self.prefs.tab_alt_icons {
+            let name = if tab.dirty() && controls.pin && !appearance.alternate_tab_icons {
                 format!("*{shortened}").into()
             } else {
                 shortened
@@ -699,24 +705,23 @@ impl Editor {
                 &name,
                 width - start - if self.prefs.tab_close_button { 23. } else { 4. },
             );
-            f.text(
-                font,
-                (x + start, mid + 4.),
-                &label,
-                sk.modern
-                    .map_or(if selected { sk.ink } else { sk.muted }, |p| {
-                        if tab.dirty() {
-                            p.changed
-                        } else if selected {
-                            p.tab_text_on
-                        } else if hovered {
-                            p.tab_text_hover
-                        } else {
-                            p.tab_text_off
-                        }
-                    }),
-                r,
-            );
+            let foreground = sk
+                .modern
+                .map_or(if selected { sk.ink } else { sk.muted }, |p| {
+                    if tab.dirty() {
+                        p.changed
+                    } else if selected {
+                        p.tab_text_on
+                    } else if hovered {
+                        p.tab_text_hover
+                    } else {
+                        p.tab_text_off
+                    }
+                });
+            let foreground = custom_inactive.map_or(foreground, |background| {
+                readable_tab_text(foreground, background)
+            });
+            f.text(font, (x + start, mid + 4.), &label, foreground, r);
             if controls.close && width >= 48. {
                 if strip.hover == Some((i, true)) {
                     f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
@@ -766,10 +771,12 @@ impl Editor {
         clip: Rect,
         status: &str,
         skin: Skin,
+        custom_inactive: Option<Color>,
     ) {
         let (x, y) = at;
         let line = |a, b, c, d| Stroke::Line(x + a, y + b, x + c, y + d);
-        let color = if skin.classic { skin.ink } else { skin.muted };
+        let standard = if skin.classic { skin.ink } else { skin.muted };
+        let color = custom_inactive.map_or(standard, |bg| readable_tab_text(standard, bg));
         match status {
             "tab-saved" => {
                 if !skin.dark {

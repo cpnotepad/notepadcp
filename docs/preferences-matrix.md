@@ -4,12 +4,12 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 
 | Official section | Implemented | Deferred or distinct |
 |---|---|---|
-| General | Interface language, status bar, full path in title | More translations, document list options, menu hiding and Windows-specific options |
-| Toolbar | Visibility and theme default, compact or large size | Custom button sets and ordering |
-| Tab Bar | Top, bottom and rotated left rails; wrapping; independent split-view bars; small tabs; alternate status symbols; active indicator and inactive tint; pin and close visibility; drag lock, keyboard reordering, label limits, and optional last-document exit | Wrapping is capped to retain an editor viewport; tab preferences are currently shared across light/dark appearances |
+| General | Interface language, status bar, full path in title, menu visibility with F10 temporary reveal, optional menu-bar quick actions | More translations, bare Alt menu reveal, document list options and Windows-specific options |
+| Toolbar | Visibility with independent light/dark size and original classic/outline icon choice | Filled icon set, custom icon colors, button sets and ordering |
+| Tab Bar | Top, bottom and rotated left rails; wrapping; independent split-view bars; small tabs; alternate status symbols; active indicator and inactive tint; pin and close visibility; drag lock, keyboard reordering, label limits, and optional last-document exit | Wrapping is capped to retain an editor viewport. Appearance controls are independently saved per light/dark mode; placement and behavior are shared |
 | Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
 | Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row | Wrap indent modes and copy/cut without a selection |
-| Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
+| Dark Mode | System-following or explicit mode; independent light/dark theme families and toolbar/tab appearance | Notepad++ color presets and Win32 rendering options are not exact equivalents |
 | Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
 | New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |
 | Default Directory | Current document/workspace, last successful open/save folder or existing configured absolute path | No working-directory side effects |

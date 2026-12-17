@@ -135,6 +135,7 @@ commands! {
  ThemeClassicDark=>("经典 · 深色","Classic · Dark","",""),
  ThemeModernLight=>("现代 · 浅色","Modern · Light","",""),
  ThemeModern=>("现代 · 深色","Modern · Dark","",""),
+ MenuBar=>("显示菜单栏","Show Menu Bar","",""),
  Toolbar=>("显示工具栏","Show Toolbar","",""),
  StatusBar=>("显示状态栏","Show Status Bar","",""),
  Shortcuts=>("快捷键管理…","Shortcut Mapper…","",""),
@@ -242,6 +243,7 @@ impl Editor {
             Documents => self.side == Side::Documents,
             Symbols => self.side == Side::Symbols,
             Record => self.recording,
+            MenuBar => self.prefs.menu_bar,
             Toolbar => self.prefs.toolbar,
             StatusBar => self.prefs.status,
             ThemeSystem => self.theme_choices().mode == crate::theme::Mode::System,
@@ -576,7 +578,7 @@ impl Editor {
                         }
                     }
                 });
-                self.items(ui, &[Toolbar, StatusBar]);
+                self.items(ui, &[MenuBar, Toolbar, StatusBar]);
             }
             7 => {
                 self.items(ui, &[Summary, CopyPath, CopyFolder, InsertStamp]);
@@ -648,7 +650,12 @@ impl Editor {
                 "插件", "窗口", "?",
             ]
         };
-        let max = ui.window_size().0 - 55.;
+        let max = ui.window_size().0
+            - if self.prefs.menu_quick_actions {
+                105.
+            } else {
+                40.
+            };
         let font = cpui::Font::ui(ui.theme().font_size);
         let mut width = 0.;
         let mut split = names.len();
@@ -670,7 +677,97 @@ impl Editor {
                     }
                 });
             }
+            if self.prefs.menu_quick_actions {
+                self.menu_quick_actions(ui);
+            }
         });
+    }
+
+    fn menu_quick_actions(&mut self, ui: &mut Ui<'_>) {
+        ui.spacer();
+        if ui
+            .button("+")
+            .small()
+            .w(22.)
+            .ghost()
+            .aria_label(self.tr("新建文档", "New Document"))
+            .tab_stop(false)
+            .tooltip(self.tr("新建文档", "New Document"))
+            .clicked()
+        {
+            self.command(ui, New);
+        }
+        let dropdown = ui
+            .button("▾")
+            .small()
+            .w(22.)
+            .ghost()
+            .aria_label(self.tr("列出已打开文档", "List Open Documents"))
+            .tab_stop(false)
+            .tooltip(self.tr("列出已打开文档", "List Open Documents"))
+            .response();
+        ui.dropdown_menu(&dropdown).children(|ui| {
+            let pane = self.active_tab_bar_pane();
+            let members = pane.map_or_else(
+                || (0..self.tabs.len()).collect(),
+                |side| self.pane_members(side),
+            );
+            for i in members.iter().copied().take(22) {
+                let tab = &self.tabs[i];
+                let label = if tab.dirty() {
+                    format!("*{}", tab.name)
+                } else {
+                    tab.name.clone()
+                };
+                if ui.menu_item(label).checked(i == self.current).clicked() {
+                    if let Some(side) = pane {
+                        self.activate_in_pane(i, side);
+                    } else {
+                        self.activate(i);
+                    }
+                    self.editor_focus();
+                }
+            }
+            if members.len() > 22 {
+                ui.menu_separator();
+                self.items(ui, &[Documents]);
+            }
+        });
+        if ui
+            .button("×")
+            .small()
+            .w(22.)
+            .ghost()
+            .aria_label(self.tr("关闭当前文档", "Close Current Document"))
+            .tab_stop(false)
+            .tooltip(self.tr("关闭当前文档", "Close Current Document"))
+            .disabled(!self.enabled(Close))
+            .clicked()
+        {
+            self.command(ui, Close);
+        }
+    }
+
+    /// CPUI exposes the F10 gesture but not a standalone Alt key release.
+    /// Don't claim an Alt combination, which may be text input on some layouts.
+    pub(crate) fn menu_visibility_input(&mut self, ui: &mut Ui<'_>) -> bool {
+        if self.prefs.menu_bar || self.fullscreen || !ui.window_focused() {
+            self.menu_revealed = false;
+            return false;
+        }
+        let f10 = Shortcut::parse("f10").is_some_and(|s| ui.input().shortcuts.contains(&s));
+        if f10 || ui.take_key(Key::F10) {
+            ui.take_key(Key::F10);
+            self.menu_revealed = !self.menu_revealed;
+            ui.request_repaint();
+            return true;
+        }
+        if self.menu_revealed && ui.take_key(Key::Escape) {
+            self.menu_revealed = false;
+            self.editor_focus();
+            return true;
+        }
+        false
     }
     pub fn shortcuts(&mut self, ui: &mut Ui<'_>) {
         if self.completion.is_none() && self.fullscreen && ui.key_pressed(Key::Escape) {

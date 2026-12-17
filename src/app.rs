@@ -222,6 +222,7 @@ pub struct Editor {
     pub message_until: Instant,
     pub close_request: bool,
     pub fullscreen: bool,
+    pub menu_revealed: bool,
     pub always_top: bool,
     pub context_tab: usize,
     pub drag_tab: Option<u64>,
@@ -237,6 +238,7 @@ pub struct Editor {
     pub closing: bool,
     pub panel_height: f32,
     pub preference_page: usize,
+    pub chrome_profile_editor: crate::chrome_preferences::EditProfile,
     pub indentation_language: String,
 }
 impl Editor {
@@ -303,6 +305,7 @@ impl Editor {
             ),
             completion: None,
             preference_page: 0,
+            chrome_profile_editor: Default::default(),
             indentation_language: String::new(),
             pending_replace_open: None,
             pending_session: None,
@@ -346,6 +349,7 @@ impl Editor {
             message_until: now,
             close_request: false,
             fullscreen: false,
+            menu_revealed: false,
             always_top,
             context_tab: 0,
             drag_tab: None,
@@ -632,6 +636,9 @@ impl App for Editor {
         if self.closing {
             return;
         }
+        if !ui.window_focused() || self.prefs.menu_bar || self.fullscreen {
+            self.menu_revealed = false;
+        }
         if self.modal == Modal::None && self.picker.is_none() {
             if !ui.dropped_files().is_empty() {
                 self.reset_document_switcher();
@@ -643,7 +650,7 @@ impl App for Editor {
                     self.open_path(&p);
                 }
             }
-            if !self.document_switcher_input(ui) {
+            if !self.document_switcher_input(ui) && !self.menu_visibility_input(ui) {
                 self.shortcuts(ui);
             }
         } else {
@@ -700,7 +707,9 @@ impl App for Editor {
             self.title = title;
         }
         if !self.fullscreen {
-            self.menus(ui);
+            if self.prefs.menu_bar || self.menu_revealed {
+                self.menus(ui);
+            }
             self.update_banner(ui);
             if self.prefs.toolbar {
                 self.toolbar(ui);

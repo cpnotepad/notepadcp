@@ -761,7 +761,7 @@ fn only_current_theme_preferences_and_paired_palettes_are_used() {
 fn toolbar_scale_and_hidden_tab_controls_apply_to_real_surface() {
     let mut s = Desktop::new(1024., 640.);
     let compact = s.app.tab().view.rect.y;
-    s.app.prefs.toolbar_size = 2;
+    s.app.prefs.chrome.light.toolbar_size = crate::chrome_preferences::ToolbarSize::Large;
     s.settle();
     assert!(s.app.tab().view.rect.y > compact);
     s.open("a.txt", "alpha");
@@ -2920,9 +2920,9 @@ fn tab_bar_controls_use_the_same_visibility_for_paint_and_hit_targets() {
     assert_eq!(s.app.tabs.len(), 2);
     assert_eq!(s.app.tab().name, "current.txt");
     assert!(!s.app.tab_buttons(1, true, true).close);
-    s.app.prefs.tab_alt_icons = true;
-    s.app.prefs.tab_active_indicator = false;
-    s.app.prefs.tab_inactive_background = false;
+    s.app.prefs.chrome.light.alternate_tab_icons = true;
+    s.app.prefs.chrome.light.active_tab_indicator = false;
+    s.app.prefs.chrome.light.tint_inactive_tabs = false;
     s.snapshot("tab-preferences-alternate-icons");
 }
 
@@ -3132,4 +3132,181 @@ fn split_vertical_wrap_uses_separate_pane_order_and_drag_targets() {
     assert!(s.app.right);
     assert_eq!(s.app.tab().id, id);
     assert_eq!(s.app.tabs.len(), 7);
+}
+
+#[test]
+fn separate_chrome_appearance_profiles_switch_live_without_editing_documents() {
+    use crate::chrome_preferences::{EditProfile, ToolbarIcons, ToolbarSize};
+    use crate::theme::Mode;
+
+    let mut s = Desktop::new(985., 685.);
+    s.open("main.rs", SOURCE);
+    s.open("notes.md", "Theme settings");
+    s.text(" stay local");
+    let caret = s.app.doc().cursor();
+    let text = s.app.doc().text().to_owned();
+    let id = s.app.tab().id;
+    s.app.prefs.chrome.light.toolbar_size = ToolbarSize::Large;
+    s.app.prefs.chrome.light.toolbar_icons = ToolbarIcons::Outline;
+    s.app.prefs.chrome.light.inactive_tab_color = Some(0xe5f0fe);
+    s.app.prefs.chrome.light.active_indicator_color = Some(0x1659bd);
+    s.app.prefs.chrome.dark.toolbar_size = ToolbarSize::Compact;
+    s.app.prefs.chrome.dark.toolbar_icons = ToolbarIcons::Classic;
+    s.app.prefs.chrome.dark.compact_tabs = true;
+    s.app.prefs.chrome.dark.alternate_tab_icons = true;
+    s.app.prefs.chrome.dark.inactive_tab_color = Some(0x30445b);
+    s.app.prefs.chrome.dark.active_indicator_color = Some(0x70b7ff);
+    s.app.select_mode(Mode::System);
+    s.ctx.set_system_dark(false);
+    s.settle();
+
+    let light = s.app.chrome_appearance();
+    assert_eq!(light, s.app.prefs.chrome.light);
+    assert_eq!(light.toolbar_icons.set(s.app.skin()), 2);
+    let light_top = s.app.tab().view.rect.y;
+    let light_h = s.app.tab_strip.geometry.row_height;
+    let probe = |s: &mut Desktop, rgb| {
+        s.ctx.input.pointer = None;
+        s.settle();
+        let strip = &s.app.tab_strip;
+        let hit = strip
+            .hits
+            .iter()
+            .find(|span| span.index == s.app.current)
+            .unwrap();
+        let ty = if s.app.skin().classic { 1. } else { 4. };
+        let row = (s.app.tab().view.rect.y - strip.thickness() + ty + 1.) as usize;
+        let top = s.surface.snapshot();
+        assert_eq!(
+            top.pixels[row * top.width as usize + (hit.x + 12.) as usize] & 0x00ffffff,
+            rgb,
+        );
+    };
+    probe(&mut s, 0x1659bd);
+    s.snapshot("chrome-profile-01-light");
+    s.ctx.set_system_dark(true);
+    s.settle();
+    let dark = s.app.chrome_appearance();
+    assert_eq!(dark, s.app.prefs.chrome.dark);
+    assert_eq!(dark.toolbar_icons.set(s.app.skin()), 3);
+    assert!(s.app.tab().view.rect.y < light_top);
+    assert!(s.app.tab_strip.geometry.row_height < light_h);
+    probe(&mut s, 0x70b7ff);
+    s.snapshot("chrome-profile-02-dark");
+
+    // Changing which profile the preferences editor refers to does not
+    // change system appearance or reset the selection in the open buffer.
+    s.app.preference_page = 2;
+    s.app.chrome_profile_editor = EditProfile::Light;
+    s.app.prompt(Modal::Settings);
+    s.settle();
+    assert!(s.app.dark_now);
+    assert_eq!(s.app.chrome_appearance(), dark);
+    s.key(Key::Escape);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.doc().cursor(), caret);
+    assert_eq!(s.app.doc().text(), text);
+    assert!(s.app.tab().dirty());
+    s.ctx.set_system_dark(false);
+    s.settle();
+    assert_eq!(s.app.chrome_appearance(), light);
+
+    assert!(s.app.save_settings());
+    let reopened = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert_eq!(reopened.prefs.chrome.light, light);
+    assert_eq!(reopened.prefs.chrome.dark, dark);
+    assert_eq!(reopened.theme_choices().mode, Mode::System);
+}
+
+#[test]
+fn temporary_menu_reveal_keeps_hidden_preference_and_the_original_document() {
+    let mut s = Desktop::new(920., 610.);
+    s.open("notes.txt", "keep the content");
+    s.app.prefs.menu_bar = false;
+    s.settle();
+    let tab_y = s.app.tab().view.rect.y;
+    let id = s.app.tab().id;
+    assert!(!s.app.menu_revealed);
+    assert!(!s.app.checked(Cmd::MenuBar));
+    assert!(crate::keymap::safe_shortcut("f10").is_none());
+
+    s.ctx.input.push_key(Key::F10);
+    s.shortcut("f10");
+    s.settle();
+    assert!(s.app.menu_revealed);
+    assert!(s.app.tab().view.rect.y > tab_y);
+    assert!(!s.app.prefs.menu_bar);
+    s.key(Key::Escape);
+    s.settle();
+    assert!(!s.app.menu_revealed);
+    assert_eq!(s.app.tab().view.rect.y, tab_y);
+
+    s.shortcut("f10");
+    s.settle();
+    assert!(s.app.menu_revealed);
+    s.ctx.set_window_focused(false);
+    s.settle();
+    assert!(!s.app.menu_revealed);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.doc().text(), "keep the content");
+    assert!(s.app.save_settings());
+    let restored = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(!restored.prefs.menu_bar);
+    assert!(!restored.menu_revealed);
+}
+
+#[test]
+fn menu_bar_quick_actions_create_choose_and_close_without_losing_unsaved_work() {
+    let mut s = Desktop::new(920., 610.);
+    s.app.prefs.english = true;
+    let clean = s.app.tab().id;
+    let untitled = s.app.untitled;
+    s.settle();
+    s.click(905., 12.);
+    assert_eq!(s.app.tab().id, clean);
+    assert_eq!(s.app.untitled, untitled);
+    s.click(857., 12.);
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_ne!(s.app.tab().id, clean);
+    s.click(905., 12.);
+    assert_eq!(s.app.tab().id, clean);
+    assert_eq!(s.app.tabs.len(), 1);
+
+    s.open("alpha.txt", "alpha");
+    s.open("bravo.txt", "bravo");
+    s.click(881., 12.);
+    let node = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find_map(|(id, n)| {
+            (n.role() == cpui::accesskit::Role::MenuItemCheckBox && n.label() == Some("alpha.txt"))
+                .then_some(id)
+        })
+        .expect("Open documents menu has the first file");
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    }));
+    s.settle();
+    assert_eq!(s.app.tab().name, "alpha.txt");
+    s.text("unsaved ");
+    s.click(905., 12.);
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert!(s.app.tab().dirty());
+    s.key(Key::Escape);
+    s.app.prefs.menu_quick_actions = false;
+    s.settle();
+    assert!(
+        !s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("List Open Documents") })
+    );
+    assert_eq!(s.app.tab().name, "alpha.txt");
+    assert!(s.app.doc().text().contains("unsaved"));
 }

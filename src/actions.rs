@@ -157,6 +157,11 @@ impl Editor {
                 self.fullscreen = !self.fullscreen;
                 ui.set_fullscreen(self.fullscreen);
             }
+            MenuBar => {
+                self.prefs.menu_bar = !self.prefs.menu_bar;
+                self.menu_revealed = false;
+                self.changed_settings = true;
+            }
             AlwaysTop => {
                 self.always_top = !self.always_top;
                 ui.set_always_on_top(self.always_top);

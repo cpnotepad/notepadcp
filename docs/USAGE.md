@@ -52,6 +52,20 @@ off pin controls doesn't remove existing pins. Closing the last real document
 can exit if enabled, but closing never creates a new tab when only the original
 untouched placeholder remains.
 
+### Menu and appearance profiles
+
+**Settings → Preferences → General** controls menu visibility and the
+**New / List Open Documents / Close** shortcuts at its right. Use **F10** to
+temporarily reveal a hidden menu. Escape dismisses that temporary menu without
+changing your saved setting. The document list follows the active split,
+and the close shortcut still protects the sole blank tab and unsaved changes.
+
+In **Toolbar & Tab Bar → Appearance per mode**, independently choose icon
+style, icon size, tab density, status symbols and tab colors for light and
+dark. Editing the other mode doesn't switch the current window. Toolbar and
+tab behavior is shared. Theme defaults remain intact unless you override them,
+and you can reset either profile on its own.
+
 ## Search and replace
 
 Choose Normal, Extended or Regular Expression in the search bar. Extended recognizes typed escapes such as literal line breaks; in regular-expression mode you can let a dot match newlines. **Replace All in All Opened Documents** previews matches across writable open tabs and asks before editing. It changes open buffers only, applies once to a cloned file, and can be undone per document. It doesn't save files for you.

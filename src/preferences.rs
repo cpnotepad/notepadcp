@@ -111,7 +111,8 @@ impl Preferences {
                 (lang, profile)
             })
             .collect();
-        self.toolbar_size = self.toolbar_size.min(2);
+        self.chrome.light.validate();
+        self.chrome.dark.validate();
         self.tab_max_label = self.tab_max_label.min(256);
         if self.ignored_update.len() > 64
             || !self
@@ -354,6 +355,16 @@ impl Editor {
                                         &[(false, "简体中文"), (true, "English")],
                                     )
                                     .changed();
+                                check!(
+                                    menu_bar,
+                                    "显示菜单栏（F10 暂时显示）",
+                                    "Show menu bar (F10 reveals it temporarily)"
+                                );
+                                check!(
+                                    menu_quick_actions,
+                                    "在菜单栏右侧显示快捷按钮",
+                                    "Show menu-bar quick actions"
+                                );
                                 check!(status, "显示状态栏", "Show status bar");
                                 check!(
                                     show_full_title,
@@ -371,19 +382,6 @@ impl Editor {
                             1 => self.theme_preferences(ui),
                             2 => {
                                 check!(toolbar, "显示工具栏", "Show toolbar");
-                                if self.prefs.toolbar {
-                                    ui.text(t("工具栏大小", "Toolbar size")).muted();
-                                    changed |= ui
-                                        .select(
-                                            &mut self.prefs.toolbar_size,
-                                            &[
-                                                (0, t("主题默认", "Theme default")),
-                                                (1, t("紧凑", "Compact")),
-                                                (2, t("大", "Large")),
-                                            ],
-                                        )
-                                        .changed();
-                                }
                                 ui.separator();
                                 ui.text(t("标签栏", "Tab Bar")).font_semibold();
                                 check!(show_tabs, "显示标签栏", "Show tab bar");
@@ -407,23 +405,7 @@ impl Editor {
                                     "Max. tab label length (0: no limit)"
                                 );
                                 ui.separator();
-                                ui.text(t("标签外观", "Tab Appearance")).font_semibold();
-                                check!(compact_tabs, "紧凑标签栏", "Compact tab bar");
-                                check!(
-                                    tab_alt_icons,
-                                    "使用勾号、铅笔和锁图标",
-                                    "Use check, pencil and lock icons"
-                                );
-                                check!(
-                                    tab_inactive_background,
-                                    "区分未选中标签的底色",
-                                    "Tint inactive tabs"
-                                );
-                                check!(
-                                    tab_active_indicator,
-                                    "为选中标签绘制彩色条",
-                                    "Draw an active tab indicator"
-                                );
+                                ui.text(t("标签控件", "Tab Controls")).font_semibold();
                                 check!(
                                     tab_close_button,
                                     "显示标签关闭按钮",
@@ -448,6 +430,8 @@ impl Editor {
                                         "Always show buttons on inactive tabs"
                                     );
                                 }
+                                ui.separator();
+                                surface_changed |= self.chrome_preferences(ui);
                             }
                             3 => {
                                 ui.text(t("编辑器等宽字体", "Editor monospace font"))
@@ -829,7 +813,7 @@ mod tests {
         app.prefs.search_recursive = false;
         app.prefs.backup_secs = 60;
         app.prefs.show_tabs = false;
-        app.prefs.compact_tabs = true;
+        app.prefs.chrome.light.compact_tabs = true;
         app.save_settings();
         assert_eq!(app.doc().encoding(), Encoding::Utf8);
         let restarted = Editor::open(dir, true, vec![]);
@@ -843,7 +827,7 @@ mod tests {
         assert!(!restarted.search.recursive);
         assert_eq!(restarted.prefs.backup_secs, 60);
         assert!(!restarted.prefs.show_tabs);
-        assert!(restarted.prefs.compact_tabs);
+        assert!(restarted.prefs.chrome.light.compact_tabs);
     }
     #[test]
     fn directory_fallback_and_recent_disable() {
