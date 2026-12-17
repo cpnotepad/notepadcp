@@ -2032,3 +2032,126 @@ fn indentation_settings_fit_compact_editor_and_preserve_selected_profile() {
     s.snapshot("indentation-inherited");
     assert!(!s.app.prefs.language_indentation.contains_key("text"));
 }
+
+fn click_replace_button(s: &mut Desktop, label: &str) {
+    let (node, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, item)| {
+            item.label() == Some(label) && item.role() == cpui::accesskit::Role::Button
+        })
+        .unwrap_or_else(|| panic!("missing replacement button {label}"));
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    }));
+    s.settle();
+}
+
+#[test]
+fn replace_all_open_buttons_confirm_read_only_and_clone_write_nothing_to_disk() {
+    let mut s = Desktop::new(1050., 660.);
+    s.app.prefs.english = true;
+    let path = s.root.path().join("saved.txt");
+    fs::write(&path, "item item").unwrap();
+    assert!(s.app.open_path(&path));
+    s.app.new_tab();
+    s.app.doc_mut().insert("item drafts");
+    s.app.clone_to_other_view();
+    s.app.new_tab();
+    s.app.doc_mut().insert("item protected");
+    s.app.tab_mut().read_only = true;
+    s.app.activate(1);
+    assert!(s.app.clone_visible());
+    s.app.start_search(SearchMode::Replace);
+    s.app.search.value = "(it)(em)".into();
+    s.app.search.replacement = "${2}${1}".into();
+    s.app.search.options.regex = true;
+    s.settle();
+    click_replace_button(&mut s, "Replace All in All Opened Documents…");
+    assert_eq!(s.app.modal, Modal::ConfirmReplaceOpen);
+    let plan = s.app.pending_replace_open.as_ref().unwrap();
+    assert_eq!(
+        (plan.matches, plan.document_count(), plan.skipped_read_only),
+        (3, 2, 1)
+    );
+    click_replace_button(&mut s, "Cancel");
+    assert!(s.app.pending_replace_open.is_none());
+    assert_eq!(s.app.tabs[0].doc.text(), "item item");
+    click_replace_button(&mut s, "Replace All in All Opened Documents…");
+    click_replace_button(&mut s, "Confirm Replace All");
+    assert_eq!(s.app.tabs[0].doc.text(), "emit emit");
+    assert_eq!(s.app.tabs[1].doc.text(), "emit drafts");
+    assert_eq!(s.app.tabs[2].doc.text(), "item protected");
+    assert_eq!(fs::read_to_string(path).unwrap(), "item item");
+    s.app.activate(0);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.search.mode, SearchMode::Hidden);
+    let editor = s.app.tab().view.rect;
+    s.click(editor.x + 100., editor.y + 30.);
+    assert!(s.app.doc().can_undo());
+    s.shortcut("mod-z");
+    assert_eq!(s.app.tabs[0].doc.text(), "item item");
+    assert_eq!(s.app.tabs[1].doc.text(), "emit drafts");
+}
+
+#[test]
+fn replace_open_preview_rejects_stale_or_unsafe_batches() {
+    for stale in ["text", "query", "read-only", "removed", "selection"] {
+        let mut s = Desktop::new(980., 640.);
+        s.app.doc_mut().insert("foo before");
+        s.app.new_tab();
+        s.app.doc_mut().insert("foo second");
+        s.app.search.value = "foo".into();
+        s.app.search.replacement = "bar".into();
+        s.app.plan_replace_open();
+        assert!(s.app.pending_replace_open.is_some());
+        match stale {
+            "text" => s.app.tabs[1].doc.insert("external"),
+            "query" => s.app.search.replacement = "new".into(),
+            "read-only" => s.app.tabs[1].read_only = true,
+            "removed" => {
+                s.app.tabs.pop();
+                s.app.current = 0;
+            }
+            _ => {
+                s.app.doc_mut().set_selection(0, 3).unwrap();
+                s.app.set_selection_scope(true);
+            }
+        }
+        s.app.commit_replace_open();
+        assert_eq!(s.app.tabs[0].doc.text(), "foo before");
+    }
+    let mut s = Desktop::new(980., 640.);
+    s.app.doc_mut().insert("foo");
+    s.app.search.value = "^".into();
+    s.app.search.options.regex = true;
+    s.app.plan_replace_open();
+    assert!(s.app.pending_replace_open.is_none());
+    s.app.search.value = "missing".into();
+    s.app.plan_replace_open();
+    assert!(s.app.pending_replace_open.is_none());
+    assert_eq!(s.app.doc().text(), "foo");
+
+    let mut good = notepadcp_core::Document::from_text("foo".to_owned());
+    let mut bad = notepadcp_core::Document::from_text("é".to_owned());
+    let good_edits = [(0..3, "bar".into())];
+    let bad_edits = [(1..2, "unsafe boundary".into())];
+    assert!(
+        notepadcp_core::Document::replace_document_group(
+            [
+                (&mut good, good_edits.as_slice()),
+                (&mut bad, bad_edits.as_slice())
+            ],
+            100
+        )
+        .is_err()
+    );
+    assert_eq!(good.text(), "foo");
+    assert!(!good.can_undo());
+}

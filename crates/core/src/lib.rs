@@ -106,6 +106,13 @@ struct Edit {
     before: Meta,
     after: Meta,
 }
+struct PreparedMany {
+    positions: Vec<usize>,
+    cursor: usize,
+    patch: Option<Patch>,
+    marks: Vec<usize>,
+}
+
 #[derive(Debug)]
 pub struct Document {
     text: String,
@@ -207,6 +214,9 @@ impl Document {
         }
     }
 
+    pub fn content_fingerprint(&self) -> [u8; 32] {
+        *blake3::hash(self.text.as_bytes()).as_bytes()
+    }
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -531,6 +541,32 @@ impl Document {
         primary: usize,
         max_bytes: usize,
     ) -> Result<Vec<usize>, CoreError> {
+        let prepared = self.prepare_many(edits, primary, max_bytes)?;
+        Ok(self.apply_prepared_many(prepared))
+    }
+
+    /// Prepare every distinct document before applying any changes.
+    pub fn replace_document_group<'a>(
+        documents: impl IntoIterator<Item = (&'a mut Self, &'a [(Range<usize>, String)])>,
+        max_bytes: usize,
+    ) -> Result<(), CoreError> {
+        let mut prepared = Vec::new();
+        for (doc, edits) in documents {
+            let item = doc.prepare_many(edits, edits.len().saturating_sub(1), max_bytes)?;
+            prepared.push((doc, item));
+        }
+        for (doc, item) in prepared {
+            doc.apply_prepared_many(item);
+        }
+        Ok(())
+    }
+
+    fn prepare_many(
+        &self,
+        edits: &[(Range<usize>, String)],
+        primary: usize,
+        max_bytes: usize,
+    ) -> Result<PreparedMany, CoreError> {
         if primary >= edits.len() || edits.len() > 2048 {
             return Err(CoreError::InvalidRange);
         }
@@ -562,10 +598,13 @@ impl Document {
         let cursor = positions[primary];
         let old = &self.text[first..last];
         if old == inserted {
-            self.set_selection(cursor, cursor)?;
-            return Ok(positions);
+            return Ok(PreparedMany {
+                positions,
+                cursor,
+                patch: None,
+                marks: vec![],
+            });
         }
-        let before = self.meta.clone();
         let marks = self
             .meta
             .bookmarks
@@ -589,14 +628,38 @@ impl Document {
             removed: old.into(),
             inserted,
         };
-        self.apply_patch(&patch, false);
-        self.meta.caret = Caret {
-            anchor: cursor,
+        Ok(PreparedMany {
+            positions,
             cursor,
-        };
-        self.meta.bookmarks = marks.into_iter().map(|p| self.line_index(p)).collect();
-        self.record(before, Some(patch));
-        Ok(positions)
+            patch: Some(patch),
+            marks,
+        })
+    }
+
+    fn apply_prepared_many(&mut self, edit: PreparedMany) -> Vec<usize> {
+        let PreparedMany {
+            positions,
+            cursor,
+            patch,
+            marks,
+        } = edit;
+        let before = self.meta.clone();
+        if let Some(patch) = patch {
+            self.apply_patch(&patch, false);
+            self.meta.bookmarks = marks.into_iter().map(|p| self.line_index(p)).collect();
+            self.meta.caret = Caret {
+                anchor: cursor,
+                cursor,
+            };
+            self.record(before, Some(patch));
+        } else {
+            self.meta.caret = Caret {
+                anchor: cursor,
+                cursor,
+            };
+            self.vertical_col = None;
+        }
+        positions
     }
     /// Atomically replace whole text lines without changing their line endings or
     /// relocating bookmarks. The new cursor offset is absolute, in UTF-8 bytes.

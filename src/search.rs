@@ -10,14 +10,14 @@ use notepadcp_core::SearchOptions;
 use regex::{Regex, RegexBuilder};
 use std::{collections::BTreeSet, ops::Range, path::PathBuf, sync::OnceLock};
 
-const QUERY_MAX: usize = 4096;
-const DOC_MAX: usize = 8 * 1024 * 1024;
+pub(crate) const QUERY_MAX: usize = 4096;
+pub(crate) const DOC_MAX: usize = 8 * 1024 * 1024;
 const LOCAL_MAX: usize = 5_000;
 const PAGE: usize = 100;
-const REPLACE_MAX: usize = 32 * 1024 * 1024;
-const OPEN_BYTES: usize = 64 * 1024 * 1024;
-const OPEN_DOCS: usize = 1000;
-const SCOPED_EDITS: usize = 2048;
+pub(crate) const REPLACE_MAX: usize = 32 * 1024 * 1024;
+pub(crate) const OPEN_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const OPEN_DOCS: usize = 1000;
+pub(crate) const SCOPED_EDITS: usize = 2048;
 
 #[derive(Clone)]
 pub struct SelectionScope {
@@ -80,6 +80,7 @@ enum Command {
     OpenTabs,
     ReplaceNext,
     ReplaceAll,
+    ReplaceOpen,
     Files,
     Mark,
     Clear,
@@ -93,7 +94,7 @@ fn word(c: char) -> bool {
     WORD.get_or_init(|| Regex::new(r"^\w$").unwrap())
         .is_match(c.encode_utf8(&mut [0; 4]))
 }
-fn allowed(text: &str, r: &Range<usize>, options: SearchOptions) -> bool {
+pub(crate) fn allowed(text: &str, r: &Range<usize>, options: SearchOptions) -> bool {
     !options.whole_word
         || (!text[..r.start].chars().next_back().is_some_and(word)
             && !text[r.end..].chars().next().is_some_and(word))
@@ -190,7 +191,7 @@ impl Editor {
         true
     }
 
-    fn extended_operand(&mut self, value: &str, is_replacement: bool) -> Option<String> {
+    pub(crate) fn extended_operand(&mut self, value: &str, is_replacement: bool) -> Option<String> {
         match search_dialect::decode(value) {
             Ok(value) => Some(value),
             Err(err) => {
@@ -274,7 +275,7 @@ impl Editor {
             ));
         }
     }
-    fn checked_query(&mut self, local: bool) -> Option<(String, SearchOptions, Regex)> {
+    pub(crate) fn checked_query(&mut self, local: bool) -> Option<(String, SearchOptions, Regex)> {
         if self.search.value.is_empty() {
             self.notify(self.tr("请输入查找内容", "Enter something to find"));
             return None;
@@ -511,6 +512,18 @@ impl Editor {
                                 command = Some(Command::ReplaceAll);
                             }
                         });
+                        if ui
+                            .button(t(
+                                "在所有已打开的文档中全部替换…",
+                                "Replace All in All Opened Documents…",
+                            ))
+                            .small()
+                            .outline()
+                            .disabled(!has_query || self.search.selection_scope.is_some())
+                            .clicked()
+                        {
+                            command = Some(Command::ReplaceOpen);
+                        }
                     }
                     if mode == SearchMode::Files {
                         ui.row().w_fill().gap(5).items_center().children(|ui| {
@@ -678,6 +691,7 @@ impl Editor {
                 }
                 Command::ReplaceNext => self.replace_query(false),
                 Command::ReplaceAll => self.replace_query(true),
+                Command::ReplaceOpen => self.plan_replace_open(),
                 Command::Files => {
                     self.run_folder_search();
                     ui.request_repaint();

@@ -20,6 +20,7 @@ mod pane_membership;
 mod persistence;
 mod pin_and_close;
 mod preferences;
+mod replace_open;
 mod search;
 mod search_dialect;
 mod session;

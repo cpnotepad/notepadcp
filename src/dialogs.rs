@@ -91,6 +91,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::None => ("", ""),
         Modal::Column => ("列编辑器", "Column Editor"),
         Modal::ConfirmClose => ("保存修改？", "Save changes?"),
+        Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
         Modal::SessionPlan => ("文件会话", "File Session"),
@@ -146,6 +147,16 @@ impl Editor {
         let result = ui.dialog(DIALOG).title(modal_title(english, mode)).children(|ui| {
             ui.column().gap(9).w_fill().children(|ui| match mode {
                 Modal::None => Action::Wait,
+                Modal::ConfirmReplaceOpen => {
+                    let Some(plan) = &self.pending_replace_open else { return Action::Cancel; };
+                    ui.text(if english {
+                        format!("{} matches in {} open documents · {} read-only documents skipped", plan.matches, plan.document_count(), plan.skipped_read_only)
+                    } else {
+                        format!("{} 个已打开文档中的 {} 处匹配 · 跳过 {} 个只读文档", plan.document_count(), plan.matches, plan.skipped_read_only)
+                    }).font_semibold();
+                    ui.text(tr("仅替换已打开的可写文档，不会保存文件。每个文档可单独撤销。", "Only writable open documents are changed. Nothing is saved to disk. Undo is available in each document.")).muted();
+                    footer(ui, cancel, tr("确认全部替换", "Confirm Replace All"), true, true)
+                }
                 Modal::ConfirmClose => {
                     ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
                     ui.text(tr("关闭前是否保存？不保存将丢失未保存的修改。", "Save before closing? Discarding loses unsaved changes.")).muted();
@@ -390,6 +401,9 @@ impl Editor {
             self.cancel_flow();
             return;
         }
+        if mode == Modal::ConfirmReplaceOpen {
+            self.pending_replace_open = None;
+        }
         if mode == Modal::SessionPlan {
             self.pending_session = None;
         }
@@ -482,6 +496,10 @@ impl Editor {
                             "Column limit exceeded. Document unchanged.",
                         ));
                     }
+                }
+                Modal::ConfirmReplaceOpen => {
+                    close(self, ui);
+                    self.commit_replace_open();
                 }
                 Modal::ConfirmClose => {
                     ui.close_dialog(DIALOG);
