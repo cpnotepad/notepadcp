@@ -1813,3 +1813,51 @@ fn rename_picker_keeps_dirty_readonly_tab_and_retargets_session_and_save_baselin
     assert_eq!(fs::read_to_string(&target).unwrap(), contents);
     assert!(!s.app.doc().is_dirty());
 }
+
+#[test]
+fn cloned_renamed_document_remains_one_undo_session_and_search_buffer() {
+    use crate::{files::Picker, session::Session};
+    let mut s = Desktop::new(1120., 650.);
+    s.open("project.txt", "unique project entry");
+    let doc = s.app.tab().id;
+    s.app.clone_to_other_view();
+    s.settle();
+    assert!(s.app.clone_visible());
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.text("draft: ");
+    s.app.search.value = "project".into();
+    s.app.open_results();
+    assert_eq!(s.app.search.hits.len(), 1);
+    assert_eq!(s.app.search.hits[0].buffer.unwrap().0, doc);
+    s.app.search.results = false;
+
+    let renamed = s.root.path().join("project-renamed.txt");
+    s.app.pick(Picker::Rename);
+    let (id, _) = s.frame().file_dialog.expect("native rename picker");
+    s.ctx.input.file_dialog = Some((id, vec![renamed.clone()]));
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 1);
+    assert!(s.app.clone_visible());
+    assert_eq!(s.app.tab().id, doc);
+    assert_eq!(
+        s.app.doc().path(),
+        Some(renamed.canonicalize().unwrap().as_path())
+    );
+    assert!(!s.root.path().join("project.txt").exists());
+    assert_eq!(
+        fs::read_to_string(&renamed).unwrap(),
+        "unique project entry"
+    );
+    assert_eq!(s.app.doc().text(), "draft: unique project entry");
+    s.shortcut("f8");
+    assert_eq!(s.app.tab().id, doc);
+    assert!(s.app.doc_mut().undo());
+    assert_eq!(s.app.doc().text(), "unique project entry");
+
+    // Only the shared document identity is persisted, both pane entries remain.
+    let data = Session::capture(&s.app);
+    assert!(data.panes.is_some());
+    assert_eq!(data.files.len(), 1);
+    assert_eq!(data.files[0].path, renamed.canonicalize().unwrap());
+    s.snapshot("shared-document-in-two-actual-tab-bars");
+}
