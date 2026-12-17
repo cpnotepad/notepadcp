@@ -11,7 +11,7 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.2.4"
+  !define VERSION "0.2.5"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"

@@ -248,7 +248,7 @@ impl Editor {
             Run => self.prompt(Modal::Run),
             Plugins => self.prompt(Modal::Plugins),
             Install => self.pick(Picker::Plugin),
-            Next | Previous => self.cycle_pane_tab(cmd == Next),
+            Next | Previous => self.switch_document_immediately(cmd == Next),
             Pin => self.toggle_tab_pin(self.current),
             About => self.prompt(Modal::About),
             CheckUpdate => self.update_action(ui, crate::updates::Action::Check),

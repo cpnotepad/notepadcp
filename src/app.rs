@@ -159,6 +159,7 @@ impl Tab {
 
 pub struct Editor {
     pub tabs: Vec<Tab>,
+    pub(crate) document_switcher: crate::document_switcher::Switcher,
     pub current: usize,
     pub next_id: u64,
     pub untitled: u64,
@@ -274,6 +275,7 @@ impl Editor {
         let always_top = prefs.window_pinned;
         let mut app = Self {
             tabs: vec![],
+            document_switcher: Default::default(),
             current: 0,
             next_id: 0,
             untitled: 0,
@@ -636,6 +638,9 @@ impl App for Editor {
             return;
         }
         if self.modal == Modal::None && self.picker.is_none() {
+            if !ui.dropped_files().is_empty() {
+                self.reset_document_switcher();
+            }
             for p in ui.dropped_files().to_vec() {
                 if p.is_dir() {
                     self.open_folder(&p)
@@ -643,7 +648,11 @@ impl App for Editor {
                     self.open_path(&p);
                 }
             }
-            self.shortcuts(ui);
+            if !self.document_switcher_input(ui) {
+                self.shortcuts(ui);
+            }
+        } else {
+            self.reset_document_switcher();
         }
         if self.closing {
             return;
@@ -721,6 +730,7 @@ impl App for Editor {
         if let Some(delay) = self.poll_file_status(now) {
             ui.request_repaint_after(delay);
         }
+        self.document_switcher_view(ui);
         self.dialogs(ui);
         if self.pending_picker || self.show_modal {
             ui.request_repaint();

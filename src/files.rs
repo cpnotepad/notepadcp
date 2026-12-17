@@ -732,6 +732,10 @@ impl Editor {
             let active = self.tab().id;
             let secondary = self.secondary.and_then(|i| self.tabs.get(i)).map(|t| t.id);
             let close: BTreeSet<_> = to_close.into_iter().collect();
+            let preferred = close
+                .contains(&active)
+                .then(|| self.document_after_close(&close))
+                .flatten();
             for idx in 0..self.tabs.len() {
                 if close.contains(&self.tabs[idx].id) {
                     if let Some(path) = self.tabs[idx].doc.path() {
@@ -766,6 +770,9 @@ impl Editor {
                 }
             }
             self.prune_pane_groups();
+            if let Some(target) = preferred {
+                self.activate_switcher_target(target);
+            }
             self.first_tab = self.first_tab.min(self.tabs.len() - 1);
             self.context_tab = self.context_tab.min(self.tabs.len() - 1);
             self.changed_settings = true;

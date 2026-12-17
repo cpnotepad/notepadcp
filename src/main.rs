@@ -10,6 +10,7 @@ mod chrome;
 mod column;
 mod completion;
 mod dialogs;
+mod document_switcher;
 mod dual_view;
 mod editing;
 mod extensions;

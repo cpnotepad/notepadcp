@@ -6,6 +6,21 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// Read only the Control modifier for an already-open, focused document
+/// switcher. CPUI exposes Command as the held shortcut modifier on macOS.
+#[cfg(target_os = "macos")]
+pub fn document_switcher_control_is_down() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceFlagsState(state: i32) -> u64;
+    }
+
+    const COMBINED_SESSION: i32 = 0;
+    const CONTROL: u64 = 1 << 18;
+    // A typed CoreGraphics query: no input hook or keyboard events are collected.
+    unsafe { CGEventSourceFlagsState(COMBINED_SESSION) & CONTROL != 0 }
+}
+
 /// Launches a directly selected executable, never through a shell or PATH lookup.
 /// Call only after the user confirms the executable and argument string in the Run UI.
 pub fn run(program: &str, args: &str, file: Option<&Path>) -> Result<(), String> {

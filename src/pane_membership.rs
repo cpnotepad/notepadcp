@@ -160,19 +160,6 @@ impl Editor {
         }
     }
 
-    pub fn cycle_pane_tab(&mut self, forward: bool) {
-        let ids = self.pane_members(usize::from(self.right));
-        let Some(at) = ids.iter().position(|&index| index == self.current) else {
-            return;
-        };
-        let index = if forward {
-            (at + 1) % ids.len()
-        } else {
-            (at + ids.len() - 1) % ids.len()
-        };
-        self.activate(ids[index]);
-    }
-
     pub fn group_tab_pins(&mut self) {
         if let Some(groups) = &mut self.pane_groups {
             for group in groups {

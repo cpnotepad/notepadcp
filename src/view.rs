@@ -497,7 +497,10 @@ impl Editor {
             .aria_role(cpui::accesskit::Role::MultilineTextInput)
             .aria_label(name)
             .response();
-        let available = self.modal == Modal::None && self.picker.is_none() && !self.closing;
+        let available = self.modal == Modal::None
+            && self.picker.is_none()
+            && !self.closing
+            && !self.document_switcher.blocks_editor();
         if self.clone_visible() && (pane == 1) != self.right {
             if available && ((ui.input().pressed && resp.hovered()) || resp.secondary_clicked()) {
                 self.switch_editing_view();
@@ -707,14 +710,16 @@ impl Editor {
             // Tab and Shift+Tab belong to indentation/completion, never the next toolbar button.
             if key == Key::Tab {
                 ui.take_key(Key::Tab);
+                if command {
+                    // Control+Tab is dispatched once, by the document switcher.
+                    continue;
+                }
             }
             if !command && !shift && self.completion_key(key) {
                 continue;
             }
-            if command && matches!(key, Key::Tab | Key::Up | Key::Down) {
-                if key == Key::Tab {
-                    self.command(ui, if shift { Cmd::Previous } else { Cmd::Next });
-                } else if shift {
+            if command && matches!(key, Key::Up | Key::Down) {
+                if shift {
                     self.command(
                         ui,
                         if key == Key::Up {

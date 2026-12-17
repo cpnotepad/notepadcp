@@ -389,24 +389,24 @@ fn native_open_failure_falls_back_to_manual_path() {
 
 #[test]
 fn restore_closed_files_lifo_not_last_save() {
-    let mut s = Desktop::new(860., 530.);
-    s.open("first.txt", "one");
-    s.open("second.txt", "two");
-    s.open("third.txt", "three");
-    let first = s
-        .app
-        .tabs
-        .iter()
-        .position(|tab| tab.name == "first.txt")
-        .unwrap();
-    s.app.activate(first);
-    s.shortcut("mod-w");
-    s.shortcut("mod-w");
-    assert_eq!(s.app.doc().text(), "three");
-    s.shortcut("mod-shift-t");
-    assert_eq!(s.app.doc().text(), "two");
-    s.shortcut("mod-shift-t");
-    assert_eq!(s.app.doc().text(), "one");
+    for mru in [true, false] {
+        let mut s = Desktop::new(860., 530.);
+        s.app.prefs.document_switcher_mru = mru;
+        s.open("first.txt", "one");
+        s.open("second.txt", "two");
+        s.open("third.txt", "three");
+        for name in ["first.txt", "second.txt"] {
+            let index = s.app.tabs.iter().position(|tab| tab.name == name).unwrap();
+            s.app.activate(index);
+            s.shortcut("mod-w");
+            assert!(!s.app.tabs.iter().any(|t| t.name == name));
+        }
+        assert_eq!(s.app.doc().text(), "three");
+        s.shortcut("mod-shift-t");
+        assert_eq!(s.app.doc().text(), "two");
+        s.shortcut("mod-shift-t");
+        assert_eq!(s.app.doc().text(), "one");
+    }
 }
 
 #[test]
@@ -2593,4 +2593,227 @@ fn paired_typing_tag_closure_undo_and_ime_use_the_real_editor_input_path() {
     assert_eq!(saved.standard, [true; 5]);
     assert_eq!(saved.custom[0], ["「", "」"]);
     assert!(saved.markup);
+}
+
+fn ctrl_tab(s: &mut Desktop, reverse: bool, held: bool) {
+    s.ctx.input.command = held;
+    s.ctx.input.shift = reverse;
+    // Native platforms supply a named key along with its shortcut.
+    s.ctx.input.push_key(Key::Tab);
+    s.ctx.input.push_shortcut(
+        Shortcut::parse(if reverse {
+            "ctrl-shift-tab"
+        } else {
+            "ctrl-tab"
+        })
+        .unwrap(),
+    );
+    s.settle();
+    s.ctx.input.shift = false;
+}
+
+#[test]
+fn document_switcher_mru_previews_then_commits_on_control_release() {
+    let mut s = Desktop::new(980., 640.);
+    s.open("one.txt", "one");
+    let one = s.app.tab().id;
+    s.open("two.txt", "two");
+    let two = s.app.tab().id;
+    s.open("three.txt", "three");
+    let three = s.app.tab().id;
+    s.app.activate(0);
+    s.settle();
+    s.app.activate(1);
+    s.settle();
+
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(one));
+    assert_eq!(s.app.tab().id, two);
+    s.snapshot("document-switcher-classic");
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(three));
+    ctrl_tab(&mut s, true, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(one));
+    assert_eq!(s.app.tab().id, two);
+    s.ctx.input.command = false;
+    s.settle();
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+    assert_eq!(s.app.tab().id, one);
+    assert_eq!(s.app.doc().text(), "one");
+    assert!(!s.app.doc().is_dirty());
+
+    ctrl_tab(&mut s, false, false);
+    assert_eq!(s.app.tab().id, two);
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+}
+
+#[test]
+fn document_switcher_cancel_is_not_a_close_or_an_editor_edit() {
+    let mut s = Desktop::new(910., 610.);
+    s.open("left.txt", "left");
+    s.open("right.txt", "right");
+    let current = s.app.tab().id;
+    s.app.doc_mut().insert("draft ");
+    let before = s.app.doc().text().to_owned();
+
+    ctrl_tab(&mut s, false, true);
+    assert!(s.app.document_switcher.preview_id().is_some());
+    s.ctx
+        .input
+        .push_shortcut(Shortcut::parse("ctrl-w").unwrap());
+    s.settle();
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_eq!(s.app.tab().id, current);
+    assert_eq!(s.app.doc().text(), before);
+
+    ctrl_tab(&mut s, false, true);
+    s.key(Key::Escape);
+    assert!(s.app.document_switcher.preview_id().is_none());
+    assert_eq!(s.app.doc().text(), before);
+
+    ctrl_tab(&mut s, false, true);
+    s.ctx.set_window_focused(false);
+    s.ctx.input.command = false;
+    s.settle();
+    assert!(s.app.document_switcher.preview_id().is_none());
+    s.ctx.set_window_focused(true);
+    s.settle();
+    assert_eq!(s.app.doc().text(), before);
+    assert_eq!(s.app.tab().id, current);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("right.txt")).unwrap(),
+        "right"
+    );
+}
+
+#[test]
+fn document_switcher_tab_order_includes_both_views_and_can_disable_the_popup() {
+    let mut s = Desktop::new(980., 640.);
+    s.open("one.txt", "one");
+    let one = s.app.tab().id;
+    s.open("two.txt", "two");
+    let two = s.app.tab().id;
+    s.open("three.txt", "three");
+    let three = s.app.tab().id;
+    s.app.move_to_other_view();
+    s.app.prefs.document_switcher_mru = false;
+    s.settle();
+    assert!(s.app.right);
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(one));
+    assert_eq!(s.app.tab().id, three);
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(two));
+    s.ctx.input.command = false;
+    s.settle();
+    assert!(!s.app.right);
+    assert_eq!(s.app.tab().id, two);
+
+    s.app.prefs.document_switcher_enabled = false;
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), None);
+    assert_eq!(s.app.tab().id, three);
+    assert!(s.app.right);
+    s.ctx.input.command = false;
+    s.settle();
+    assert_eq!(s.app.doc().text(), "three");
+
+    s.app.save_settings();
+    let app = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(!app.prefs.document_switcher_enabled);
+    assert!(!app.prefs.document_switcher_mru);
+}
+
+#[test]
+fn document_mru_close_uses_previous_document_without_touching_files() {
+    for mru in [true, false] {
+        let mut s = Desktop::new(930., 610.);
+        s.open("a.txt", "a");
+        let a = s.app.tab().id;
+        s.open("b.txt", "b");
+        s.open("c.txt", "c");
+        let c = s.app.tab().id;
+        s.app.activate(0);
+        s.settle();
+        s.app.activate(1);
+        s.settle();
+        s.app.prefs.document_switcher_mru = mru;
+        s.shortcut("mod-w");
+        s.settle();
+        assert_eq!(s.app.tab().id, if mru { a } else { c });
+        assert_eq!(s.app.tabs.len(), 2);
+        for title in ["a", "b", "c"] {
+            assert_eq!(
+                fs::read_to_string(s.root.path().join(format!("{title}.txt"))).unwrap(),
+                title
+            );
+        }
+    }
+}
+
+#[test]
+fn switcher_treats_clone_views_as_separate_presentations() {
+    let mut s = Desktop::new(980., 650.);
+    s.open("shared.txt", "abc xyz");
+    let original = s.app.tab().id;
+    s.app.doc_mut().set_selection(0, 3).unwrap();
+    s.app.clone_to_other_view();
+    s.app.doc_mut().set_selection(4, 7).unwrap();
+    s.app.prefs.document_switcher_mru = false;
+    s.settle();
+    assert!(s.app.right);
+    ctrl_tab(&mut s, false, true);
+    assert_eq!(s.app.document_switcher.preview_id(), Some(original));
+    assert_eq!(s.app.doc().selection(), 4..7);
+    s.ctx.input.command = false;
+    s.settle();
+    assert!(!s.app.right);
+    assert_eq!(s.app.tab().id, original);
+    assert_eq!(s.app.doc().selection(), 0..3);
+    assert_eq!(s.app.tabs.len(), 1);
+    assert!(!s.app.doc().is_dirty());
+}
+
+#[test]
+fn document_switcher_compact_popup_scrolls_and_accepts_an_accessible_click() {
+    let mut s = Desktop::new(642., 390.);
+    s.app.select_family("modern", true);
+    s.app.prefs.document_switcher_mru = false;
+    for i in 0..18 {
+        s.open(&format!("doc-{i:02}.txt"), "text");
+    }
+    let active = s.app.tab().id;
+    for _ in 0..11 {
+        ctrl_tab(&mut s, false, true);
+    }
+    assert_eq!(
+        s.app.document_switcher.preview_id(),
+        Some(s.app.tabs[10].id)
+    );
+    assert_eq!(s.app.tab().id, active);
+    s.snapshot("document-switcher-compact-dark");
+    let (row, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| {
+            node.role() == cpui::accesskit::Role::Button
+                && node
+                    .label()
+                    .is_some_and(|name| name.ends_with("doc-09.txt"))
+        })
+        .expect("bounded popup renders the preceding row");
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: row,
+        data: None,
+    }));
+    s.settle();
+    assert!(s.app.document_switcher.preview_id().is_none());
+    assert_eq!(s.app.tab().name, "doc-09.txt");
+    assert_eq!(s.app.tabs.len(), 18);
+    assert_eq!(s.app.doc().text(), "text");
 }

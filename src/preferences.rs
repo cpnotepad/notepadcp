@@ -306,6 +306,20 @@ impl Editor {
                         match self.preference_page {
                             14 => {
                                 use crate::file_watch::Mode;
+                                ui.text(t("文档切换器", "Document Switcher")).muted();
+                                check!(
+                                    document_switcher_enabled,
+                                    "用 Ctrl+Tab 显示文档切换器",
+                                    "Show switcher with Ctrl+Tab"
+                                );
+                                if self.prefs.document_switcher_enabled {
+                                    check!(
+                                        document_switcher_mru,
+                                        "按最近使用排序",
+                                        "Use most recently used order"
+                                    );
+                                }
+                                ui.separator();
                                 ui.text(t("文件状态自动检测", "File Status Auto-Detection"))
                                     .muted();
                                 changed |= ui

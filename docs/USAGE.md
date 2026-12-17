@@ -27,6 +27,15 @@ To switch from Notepad++, save a session there, choose it in **File → Load Ses
 
 Use Settings → Shortcut Mapper for the current bindings. Keyboard shortcuts adapt to platform conventions and can be reassigned except for reserved editing/OS keys.
 
+### Switch documents
+
+Hold **Ctrl** and press **Tab** to preview the next document; add **Shift** to
+go backwards. Release Ctrl, press Enter, or choose a visible row to activate it.
+**Ctrl+W** while the popup is open cancels without closing a tab; Escape also
+works when the OS passes it to the editor. In **Preferences → Miscellaneous**
+you can use tab order instead of most-recently-used order or turn the popup off.
+With MRU enabled, closing the active tab selects the next recently used document.
+
 ## Search and replace
 
 Choose Normal, Extended or Regular Expression in the search bar. Extended recognizes typed escapes such as literal line breaks; in regular-expression mode you can let a dot match newlines. **Replace All in All Opened Documents** previews matches across writable open tabs and asks before editing. It changes open buffers only, applies once to a cloned file, and can be undone per document. It doesn't save files for you.
