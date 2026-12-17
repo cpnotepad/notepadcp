@@ -359,3 +359,178 @@ fn restore_closed_files_lifo_not_last_save() {
     s.shortcut("mod-shift-t");
     assert_eq!(s.app.doc().text(), "one");
 }
+
+#[test]
+fn offline_completion_respects_undo_language_and_navigation() {
+    let mut s = Desktop::new(930., 520.);
+    s.open(
+        "chapter.rs",
+        "pub struct Chapter { pub title: String }\nstruct Chart;\n",
+    );
+    s.app.apply_edit(Edit::GoEndDoc);
+    s.text("Ch");
+    s.shortcut("mod-space");
+    s.settle();
+    assert_eq!(
+        s.app.completion.as_ref().unwrap().words,
+        ["Chapter", "Chart"]
+    );
+    s.key(Key::Down);
+    s.snapshot("completion");
+    s.key(Key::Tab);
+    assert!(s.app.doc().text().ends_with("Chart"));
+    s.shortcut("mod-z");
+    assert!(
+        s.app.doc().text().ends_with("Ch"),
+        "{} / focused {} / rev {}",
+        s.app.doc().text(),
+        s.app.tab().view.focused,
+        s.app.doc().revision()
+    );
+    s.shortcut("mod-a");
+    s.text("str");
+    s.text("u");
+    s.settle();
+    assert_eq!(s.app.completion.as_ref().unwrap().words, ["struct"]);
+    s.key(Key::Enter);
+    assert_eq!(s.app.doc().text(), "struct");
+    s.shortcut("mod-z");
+    s.shortcut("mod-space");
+    s.key(Key::Escape);
+    assert!(s.app.completion.is_none());
+    assert_eq!(s.app.doc().text(), "stru");
+    s.app.tab_mut().read_only = true;
+    s.shortcut("mod-space");
+    assert!(s.app.completion.is_none());
+}
+
+#[test]
+fn tab_indents_without_losing_keyboard_focus() {
+    let mut s = Desktop::new(840., 520.);
+    s.key(Key::Tab);
+    s.text("hello");
+    assert_eq!(s.app.doc().text(), "\thello");
+    s.shortcut("shift-tab");
+    s.text("!");
+    assert_eq!(s.app.doc().text(), "hello!");
+    s.shortcut("mod-n");
+    s.settle();
+    s.text("world");
+    s.shortcut("mod-tab");
+    s.settle();
+    s.text("?");
+    assert_eq!(s.app.doc().text(), "hello!?");
+    s.shortcut("mod-shift-tab");
+    s.settle();
+    assert_eq!(s.app.doc().text(), "world");
+}
+
+#[test]
+fn column_modal_and_repeatable_edit_use_the_same_range() {
+    let mut s = Desktop::new(700., 430.);
+    s.open("columns.txt", "alpha\nbeta\ngamma\n");
+    s.shortcut("alt-c");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::Column);
+    s.app.column.number = true;
+    s.snapshot("column-editor");
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.doc().text(), "alpha\nbeta\ngamma\n");
+    s.app.apply_edit(Edit::Column(s.app.column.clone()));
+    assert_eq!(s.app.doc().text(), "1alpha\n2beta\n3gamma\n");
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "alpha\nbeta\ngamma\n");
+}
+
+#[test]
+fn rectangular_selection_renders_copies_and_undoes_as_a_unit() {
+    let mut s = Desktop::new(940., 500.);
+    s.open("sample.txt", "aaa\nbbb\nccc");
+    s.shortcut("alt-shift-down");
+    s.shortcut("alt-shift-down");
+    s.shortcut("alt-shift-right");
+    s.shortcut("alt-shift-right");
+    s.settle();
+    assert_eq!(s.app.tab().multi.spans.len(), 3);
+    s.snapshot("rectangle");
+    let copied = s.shortcut("mod-c");
+    assert_eq!(copied.clipboard.as_deref(), Some("aa\nbb\ncc"));
+    s.text("文");
+    s.text("!");
+    assert_eq!(s.app.doc().text(), "文!a\n文!b\n文!c");
+    s.shortcut("mod-z");
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "aaa\nbbb\nccc");
+    s.shortcut("alt-shift-down");
+    s.key(Key::Escape);
+    s.text("!");
+    assert_eq!(s.app.doc().text().matches('!').count(), 1);
+}
+
+#[test]
+fn control_click_adds_carets() {
+    let mut s = Desktop::new(850., 500.);
+    s.open("sample.txt", "one\ntwo\nthree");
+    let r = s.app.tab().view.rect;
+    s.ctx.input.command = true;
+    s.click(r.x + 68., r.y + 29.);
+    s.click(r.x + 68., r.y + 52.);
+    s.ctx.input.command = false;
+    s.text("→");
+    assert_eq!(s.app.doc().text(), "→one\n→two\n→three");
+}
+
+#[test]
+fn custom_bindings_drive_the_real_editor_and_default_is_released() {
+    let mut s = Desktop::new(880., 580.);
+    s.app
+        .prefs
+        .shortcuts
+        .insert(Cmd::New.key().into(), "mod-shift-k".into());
+    s.shortcut("mod-n");
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 1);
+    s.shortcut("mod-shift-k");
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 2);
+    s.app.prompt(Modal::Shortcuts);
+    s.snapshot("keymap");
+}
+
+#[test]
+fn file_session_picker_requires_confirmation_and_cancel_preserves_buffers() {
+    let mut s = Desktop::new(640., 390.);
+    s.open("working.rs", "const A: i32 = 22;");
+    s.text("unsaved");
+    let path = s.root.path().join("named.session.json");
+    s.app.pick(Picker::SaveSession);
+    let (id, picker) = s.frame().file_dialog.unwrap();
+    assert_eq!(picker.kind, FileDialogKind::SaveFile);
+    s.ctx.input.file_dialog = Some((id, vec![path.clone()]));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::SessionPlan);
+    s.snapshot("session-save");
+    assert!(!path.exists());
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(s.app.pending_session.is_none());
+    assert!(!path.exists());
+    let saved = crate::session::Session::capture(&s.app);
+    saved.save(&path).unwrap();
+    let mut other = Desktop::new(860., 500.);
+    other.text("keep");
+    other.app.pick(Picker::LoadSession);
+    let (id, picker) = other.frame().file_dialog.unwrap();
+    assert_eq!(picker.kind, FileDialogKind::OpenFile);
+    other.ctx.input.file_dialog = Some((id, vec![path]));
+    other.settle();
+    assert_eq!(other.app.modal, Modal::SessionPlan);
+    assert_eq!(other.app.tabs.len(), 1);
+    other.key(Key::Escape);
+    other.settle();
+    assert!(other.app.pending_session.is_none());
+    assert_eq!(other.app.doc().text(), "keep");
+    assert!(other.app.doc().is_dirty());
+}

@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
+    Column(crate::column::Column),
     Insert(String),
     Backspace,
     Delete,
@@ -133,6 +134,9 @@ impl Edit {
             return;
         }
         match self {
+            Column(config) => {
+                config.apply(doc);
+            }
             Insert(s) => doc.insert(s),
             Backspace => doc.backspace(),
             Delete => doc.delete_forward(),

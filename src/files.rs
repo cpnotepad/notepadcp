@@ -1,7 +1,7 @@
 //! File pickers, conflict-safe saving, close transactions and session recovery.
 use crate::{
     app::{Editor, Modal, Side},
-    persistence::{self, Backup, OpenFile},
+    persistence::{self, Backup},
 };
 use cpui::{FileDialog, FileDialogOutcome, Ui};
 use notepadcp_core::{Document, Encoding};
@@ -29,6 +29,8 @@ pub enum Picker {
     SaveAs,
     Plugin,
     Program,
+    LoadSession,
+    SaveSession,
 }
 const DIALOG: &str = "notepadcp-file-dialog";
 const MAX_BACKUP: usize = 64 * 1024 * 1024;
@@ -48,6 +50,13 @@ impl Editor {
                 Picker::SaveAs => FileDialog::save_file()
                     .title(self.tr("另存为", "Save As"))
                     .file_name(self.tab().name.clone()),
+                Picker::LoadSession => FileDialog::open_file()
+                    .title(self.tr("载入会话", "Load Session"))
+                    .filter("JSON", &["json"]),
+                Picker::SaveSession => FileDialog::save_file()
+                    .title(self.tr("保存会话", "Save Session"))
+                    .filter("JSON", &["json"])
+                    .file_name("NotepadCP.session.json"),
                 Picker::Plugin => FileDialog::open_file()
                     .title(self.tr("选择插件描述文件", "Choose plugin manifest"))
                     .filter("JSON", &["json"]),
@@ -144,35 +153,14 @@ impl Editor {
 
     pub fn save_settings(&mut self) {
         if !self.no_session {
-            let mut seen = BTreeSet::new();
+            let session = crate::session::Session::capture(self);
             self.prefs.session = if self.prefs.remember {
-                self.tabs
-                    .iter()
-                    .filter_map(|t| {
-                        let path = t.doc.path()?.to_path_buf();
-                        if !seen.insert(path.clone()) {
-                            return None;
-                        }
-                        Some(OpenFile {
-                            path,
-                            cursor: t.doc.cursor(),
-                            line: t.doc.line_index(t.doc.cursor()),
-                            marks: t.doc.bookmarks().iter().copied().collect(),
-                            language: t.language.clone(),
-                            encoding: t.doc.encoding().label().into(),
-                            pinned: t.pinned,
-                        })
-                    })
-                    .take(100)
-                    .collect()
+                session.files
             } else {
                 vec![]
             };
             self.prefs.active = if self.prefs.remember {
-                self.tabs
-                    .get(self.current)
-                    .and_then(|t| t.doc.path())
-                    .map(Path::to_path_buf)
+                session.active
             } else {
                 None
             };
@@ -292,6 +280,22 @@ impl Editor {
                 self.open_path(&path);
             }
             Picker::Folder => self.open_folder(&path),
+            Picker::LoadSession => match crate::session::Session::read(&path) {
+                Ok(s) => {
+                    self.pending_session = Some((s, None));
+                    self.prompt(Modal::SessionPlan);
+                }
+                Err(e) => self.notify(e),
+            },
+            Picker::SaveSession => {
+                let s = crate::session::Session::capture(self);
+                if s.files.is_empty() {
+                    self.notify(self.tr("请先保存一个本地文件", "Save a local document first"));
+                } else {
+                    self.pending_session = Some((s, Some(path)));
+                    self.prompt(Modal::SessionPlan);
+                }
+            }
             Picker::SearchRoot => match fs::canonicalize(&path) {
                 Ok(p) if p.is_dir() => self.search.files = p.display().to_string(),
                 _ => self.notify(self.tr("请选择有效目录", "Choose a valid directory")),

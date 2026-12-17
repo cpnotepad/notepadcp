@@ -1,0 +1,31 @@
+1 ICON "assets/NotepadCP.ico"
+1 24 "assets/windows.manifest"
+
+1 VERSIONINFO
+FILEVERSION @VERSION_TUPLE@
+PRODUCTVERSION @VERSION_TUPLE@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "NotepadCP\0"
+      VALUE "FileDescription", "NotepadCP Text Editor\0"
+      VALUE "FileVersion", "@VERSION@\0"
+      VALUE "InternalName", "NotepadCP\0"
+      VALUE "LegalCopyright", "Copyright (C) 2026 NotepadCP contributors\0"
+      VALUE "OriginalFilename", "NotepadCP.exe\0"
+      VALUE "ProductName", "NotepadCP\0"
+      VALUE "ProductVersion", "@VERSION@\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

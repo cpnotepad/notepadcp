@@ -49,6 +49,7 @@ pub struct Preferences {
     pub tab: usize,
     pub spaces: bool,
     pub autoindent: bool,
+    pub autocomplete: bool,
     pub wrap: bool,
     pub whitespace: bool,
     pub indent_guides: bool,
@@ -64,6 +65,7 @@ pub struct Preferences {
     pub mark_current: bool,
     pub highlight_word: bool,
     pub new_crlf: bool,
+    pub shortcuts: std::collections::BTreeMap<String, String>,
     pub macros: Vec<(String, Vec<Edit>)>,
     pub file_filter: String,
 }
@@ -76,6 +78,7 @@ impl Default for Preferences {
             tab: 4,
             spaces: false,
             autoindent: true,
+            autocomplete: true,
             wrap: false,
             whitespace: false,
             indent_guides: true,
@@ -91,6 +94,7 @@ impl Default for Preferences {
             mark_current: true,
             highlight_word: true,
             new_crlf: cfg!(windows),
+            shortcuts: Default::default(),
             macros: vec![],
             file_filter: "*.*".into(),
         }
@@ -110,6 +114,7 @@ impl Preferences {
         prefs.recent.truncate(20);
         prefs.session.truncate(100);
         prefs.macros.truncate(100);
+        prefs.shortcuts = crate::keymap::validated(prefs.shortcuts);
         prefs
     }
     pub fn save(&self, dir: &Path) -> io::Result<()> {

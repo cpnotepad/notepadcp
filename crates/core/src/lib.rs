@@ -495,6 +495,121 @@ impl Document {
         self.record(before, Some(patch));
         Ok(())
     }
+    /// Apply disjoint, sorted UTF-8 ranges in one undo entry. Resulting positions
+    /// correspond one-to-one to input ranges, including empty replacements.
+    pub fn replace_many(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        primary: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<usize>, CoreError> {
+        if primary >= edits.len() || edits.len() > 2048 {
+            return Err(CoreError::InvalidRange);
+        }
+        let first = edits[0].0.start;
+        let last = edits.last().unwrap().0.end;
+        if last < first || last - first > max_bytes {
+            return Err(CoreError::InvalidRange);
+        }
+        let mut previous = first;
+        let mut inserted = String::new();
+        let mut positions = Vec::with_capacity(edits.len());
+        for (range, value) in edits {
+            if previous > range.start || self.text.get(range.clone()).is_none() {
+                return Err(CoreError::InvalidRange);
+            }
+            if inserted
+                .len()
+                .saturating_add(range.start - previous)
+                .saturating_add(value.len())
+                > max_bytes
+            {
+                return Err(CoreError::InvalidRange);
+            }
+            inserted.push_str(&self.text[previous..range.start]);
+            inserted.push_str(value);
+            positions.push(first + inserted.len());
+            previous = range.end;
+        }
+        let cursor = positions[primary];
+        let old = &self.text[first..last];
+        if old == inserted {
+            self.set_selection(cursor, cursor)?;
+            return Ok(positions);
+        }
+        let before = self.meta.clone();
+        let marks = self
+            .meta
+            .bookmarks
+            .iter()
+            .map(|&n| {
+                let p = self.line_start(n);
+                let i = edits.partition_point(|(r, _)| r.end <= p);
+                if i == 0 {
+                    p.min(first)
+                } else {
+                    let shifted = positions[i - 1] + (p - edits[i - 1].0.end);
+                    match edits.get(i) {
+                        Some((next, value)) if next.contains(&p) => positions[i] - value.len(),
+                        _ => shifted,
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let patch = Patch {
+            at: first,
+            removed: old.into(),
+            inserted,
+        };
+        self.apply_patch(&patch, false);
+        self.meta.caret = Caret {
+            anchor: cursor,
+            cursor,
+        };
+        self.meta.bookmarks = marks.into_iter().map(|p| self.line_index(p)).collect();
+        self.record(before, Some(patch));
+        Ok(positions)
+    }
+    /// Atomically replace whole text lines without changing their line endings or
+    /// relocating bookmarks. The new cursor offset is absolute, in UTF-8 bytes.
+    pub fn replace_line_block(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        cursor: usize,
+    ) -> Result<(), CoreError> {
+        let old = self
+            .text
+            .get(range.clone())
+            .ok_or(CoreError::InvalidRange)?;
+        let newline = |c: &u8| matches!(c, b'\r' | b'\n');
+        if range.start != self.line_start(self.line_index(range.start))
+            || range.end != self.line_end(self.line_index(range.end))
+            || !old.bytes().filter(newline).eq(text.bytes().filter(newline))
+            || starts(old).len() != starts(text).len()
+            || cursor < range.start
+            || !text.is_char_boundary(cursor - range.start)
+        {
+            return Err(CoreError::InvalidRange);
+        }
+        if old == text {
+            return self.set_selection(cursor, cursor);
+        }
+        let before = self.meta.clone();
+        let patch = Patch {
+            at: range.start,
+            removed: old.into(),
+            inserted: text.into(),
+        };
+        self.apply_patch(&patch, false);
+        self.meta.caret = Caret {
+            anchor: cursor,
+            cursor,
+        };
+        self.record(before, Some(patch));
+        Ok(())
+    }
+
     pub fn insert(&mut self, s: &str) {
         let mut r = self.selection();
         if self.overwrite && r.is_empty() && !s.contains(['\r', '\n']) {

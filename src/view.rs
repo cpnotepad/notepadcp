@@ -98,7 +98,7 @@ pub fn columns(text: &str, tab: usize) -> usize {
     text.graphemes(true)
         .fold(0, |col, s| col + width(s, col, tab))
 }
-fn hit(text: &str, column: f32, tab: usize) -> usize {
+pub(crate) fn hit(text: &str, column: f32, tab: usize) -> usize {
     if column <= 0. {
         return 0;
     }
@@ -327,7 +327,10 @@ impl View {
         self.x = self.x.clamp(0., self.max_x());
         self.y = self.y.clamp(0., self.max_y(doc));
     }
-    fn caret_xy(&self, doc: &Document) -> (f32, f32) {
+    pub fn line_height(&self) -> f32 {
+        self.height
+    }
+    pub fn caret_xy(&self, doc: &Document) -> (f32, f32) {
         let n = self.row_at(doc, doc.cursor());
         let row = self.row(doc, n);
         let pos = doc.cursor().clamp(row.start, row.end);
@@ -405,6 +408,9 @@ impl Editor {
             tab.view
                 .measure(&tab.doc, &self.prefs, &mut tab.folded, rect, ui);
             tab.view.focused = resp.focused() && available;
+            if current && !tab.view.focused {
+                self.completion = None;
+            }
         }
         if available {
             if (ui.input().pressed && resp.hovered()) || resp.secondary_clicked() {
@@ -470,16 +476,51 @@ impl Editor {
     fn input(&mut self, ui: &mut Ui<'_>, resp: &Response) {
         let shift = ui.input().shift;
         let command = ui.input().command;
+        // Key-down shortcuts carry Alt even on hosts that do not expose it for pointer events.
+        for (binding, dx, dy) in [
+            ("alt-shift-up", 0, -1),
+            ("alt-shift-down", 0, 1),
+            ("alt-shift-left", -1, 0),
+            ("alt-shift-right", 1, 0),
+        ] {
+            if cpui::Shortcut::parse(binding).is_some_and(|s| ui.input().shortcuts.contains(&s)) {
+                self.completion = None;
+                let tab = self.tab_mut();
+                tab.multi.step(&mut tab.doc, dx, dy);
+                tab.reveal();
+                return;
+            }
+        }
+        if self.tab().multi.active(self.doc()) && ui.take_key(Key::Escape) {
+            self.tab_mut().multi.clear();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if ui.input().shortcuts.contains(&cpui::Shortcut::command('y')) {
+            self.command(ui, Cmd::Redo);
+            return;
+        }
         if let Some(ime) = ui.ime_on(resp) {
             let text = ime.text();
             if !text.is_empty() {
                 if ime.pasted() {
                     self.insert_paste(text);
                 } else {
+                    let suggest = self.completion.is_some();
                     self.apply_edit(Edit::Insert(text.to_string()));
+                    if (suggest || self.prefs.autocomplete)
+                        && text.chars().count() == 1
+                        && text
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    {
+                        self.complete(false);
+                    }
                 }
             }
             if !ime.preedit().is_empty() {
+                self.completion = None;
                 return;
             }
         }
@@ -489,6 +530,14 @@ impl Editor {
         let keys = ui.input().keys.clone();
         for key in keys {
             if !ui.key_pressed_on(resp, key) {
+                continue;
+            }
+            // CPUI runs its default focus traversal after layout. This is an editor:
+            // Tab and Shift+Tab belong to indentation/completion, never the next toolbar button.
+            if key == Key::Tab {
+                ui.take_key(Key::Tab);
+            }
+            if !command && !shift && self.completion_key(key) {
                 continue;
             }
             if command && matches!(key, Key::Tab | Key::Up | Key::Down) {
@@ -595,6 +644,20 @@ impl Editor {
             return;
         };
         let area = resp.rect();
+        if index == self.current
+            && let Some(c) = &self.completion
+        {
+            if let Some(opt) = c.hit(&self.tabs[index], area, px, py) {
+                ui.set_cursor(CursorIcon::Pointer);
+                if ui.input().pressed {
+                    self.accept_completion(opt);
+                }
+                return;
+            }
+            if ui.input().pressed || ui.input().scroll != 0. || ui.input().scroll_x != 0. {
+                self.completion = None;
+            }
+        }
         let (x, y) = (px - area.x, py - area.y);
         let tab = &mut self.tabs[index];
         let d = &mut tab.doc;
@@ -619,6 +682,27 @@ impl Editor {
         v.clamp(d);
         let row = v.row_for_y(d, y);
         if (ui.input().pressed && resp.hovered()) || resp.secondary_clicked() {
+            self.completion = None;
+            if ui.input().command
+                && !resp.secondary_clicked()
+                && x >= v.gutter
+                && x < area.w - BAR
+                && y < area.h - BAR
+            {
+                let pos = v.at(d, row, x);
+                if ui.input().shift {
+                    tab.multi.to(d, pos);
+                } else {
+                    tab.multi.add(d, pos);
+                }
+                v.last_input = Instant::now();
+                v.drag = None;
+                ui.grab(resp);
+                return;
+            }
+            if x < area.w - BAR && y < area.h - BAR {
+                tab.multi.clear();
+            }
             if x >= area.w - BAR || y >= area.h - BAR {
                 let vert = x >= area.w - BAR;
                 let (start, len, distance) = v.thumb(d, vert);
@@ -706,7 +790,7 @@ impl Editor {
         if !ui.input().down || ui.input().released {
             v.drag = None;
         }
-        if x >= v.gutter && x < area.w - BAR && y < area.h - BAR {
+        if !ui.input().command && x >= v.gutter && x < area.w - BAR && y < area.h - BAR {
             match resp.clicks() {
                 2 => {
                     let r = d.word_range(v.at(d, row, x));
@@ -749,6 +833,7 @@ impl Editor {
         let cursor = d.cursor();
         let cursor_line = d.line_index(cursor);
         let selected = d.selection();
+        let multi = tab.multi.active(d);
         let marked = if self.search.marked_tab == Some((tab.id, d.revision())) {
             self.search.marked.as_slice()
         } else {
@@ -895,7 +980,7 @@ impl Editor {
                             occurrence_end = byte + word.len();
                         }
                         let bracket = v.brace.is_some_and(|(a, b)| a == byte || b == byte);
-                        if selected.contains(&byte) {
+                        if selected.contains(&byte) || (multi && tab.multi.contains(byte)) {
                             f.rect(cell, sk.selected);
                         } else if marked.get(mark).is_some_and(|m| m.contains(&byte)) {
                             f.rect(cell, sk.paper.mix(Color::hex(0xffad18), 0.42));
@@ -963,6 +1048,28 @@ impl Editor {
                             }
                         }
                         col += cells;
+                    }
+                    if multi && active && v.focused && v.caret_on {
+                        let begin = tab.multi.spans.partition_point(|s| s.range.end < r.start);
+                        for s in tab.multi.spans[begin..]
+                            .iter()
+                            .take_while(|s| s.range.end <= r.end)
+                        {
+                            let pos = s.range.end;
+                            if pos == cursor && s.pad == 0 {
+                                continue;
+                            }
+                            let at = columns(&d.text()[r.start..pos], d.tab_width()) + s.pad;
+                            f.rect(
+                                Rect::new(
+                                    text_start + v.cell * at as f32,
+                                    y + 1.,
+                                    1.5,
+                                    v.height - 2.,
+                                ),
+                                Color::hex(theme.caret),
+                            );
+                        }
                     }
                     let end = text_start + v.cell * col as f32;
                     if r.end == d.line_end(r.line) && r.line + 1 < d.line_count() {
@@ -1053,6 +1160,9 @@ impl Editor {
             Rect::new(area.x, area.y + body.h, area.w, 1.),
             edge.alpha(0.5),
         );
+        if active && let Some(c) = &self.completion {
+            c.draw(tab, sk, f, area);
+        }
     }
 }
 

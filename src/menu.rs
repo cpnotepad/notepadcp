@@ -14,6 +14,7 @@ macro_rules! commands {
    pub const ALL:&'static [Cmd]=&[$(Cmd::$id),*];
    pub fn info(self)->(&'static str,&'static str,&'static str,&'static str){match self{$(Self::$id=>($zh,$en,$key,$icon)),*}}
    pub fn label(self,english:bool)->&'static str{let (zh,en,_,_)=self.info();if english{en}else{zh}}
+   pub fn key(self)->&'static str{match self{$(Self::$id=>stringify!($id)),*}}
    pub fn icon(self)->&'static str{self.info().3}
    pub fn binding(self)->Option<Shortcut>{Shortcut::parse(self.info().2)}
   }
@@ -23,6 +24,8 @@ commands! {
  New=>("新建","New","mod-n","new"),
  Open=>("打开…","Open…","mod-o","open"),
  Folder=>("打开文件夹为工作区…","Open Folder as Workspace…","","folder"),
+ LoadSession=>("载入会话…","Load Session…","",""),
+ SaveSession=>("保存会话…","Save Session…","",""),
  Reload=>("从磁盘重新加载","Reload from Disk","",""),
  Save=>("保存","Save","mod-s","save"),
  SaveAs=>("另存为…","Save As…","mod-alt-s",""),
@@ -68,6 +71,8 @@ commands! {
  TabsToSpaces=>("制表符转空格","TAB to Space","",""),
  SpacesToTabs=>("空格转制表符","Space to TAB","",""),
  InsertStamp=>("插入日期和时间 (UTC)","Date and Time (UTC)","",""),
+ Column=>("列编辑器…","Column Editor…","alt-c",""),
+ Complete=>("自动补全","Auto-Completion","mod-space",""),
  ReadOnly=>("只读模式","Read Only","","readonly"),
  Find=>("查找…","Find…","mod-f","find"),
  Replace=>("替换…","Replace…","mod-h","replace"),
@@ -110,7 +115,7 @@ commands! {
  ThemeModern=>("现代","Modern","",""),
  Toolbar=>("显示工具栏","Show Toolbar","",""),
  StatusBar=>("显示状态栏","Show Status Bar","",""),
- Shortcuts=>("快捷键列表","Keyboard Shortcuts","",""),
+ Shortcuts=>("快捷键管理…","Shortcut Mapper…","",""),
  Record=>("开始录制","Start Recording","","record"),
  Stop=>("停止录制","Stop Recording","","stop"),
  Play=>("播放宏","Playback","mod-shift-p","play"),
@@ -156,6 +161,7 @@ impl Editor {
             Undo => doc.can_undo() && !t.read_only,
             Redo => doc.can_redo() && !t.read_only,
             Save => !t.read_only && (t.dirty() || doc.path().is_none()),
+            SaveSession => self.tabs.iter().any(|t| t.doc.path().is_some()),
             SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
             Reload | CopyPath | CopyFolder => doc.path().is_some(),
             CloseOthers => self.tabs.len() > 1,
@@ -169,12 +175,11 @@ impl Editor {
                 !doc.bookmarks().is_empty()
             }
             KeepBookmarked | DeleteBookmarked => !t.read_only && !doc.bookmarks().is_empty(),
-            Cut | Paste | Delete | Indent | Unindent | Duplicate | DeleteLine | MoveUp
-            | MoveDown | JoinLines | SortAsc | SortDesc | ReverseLines | RemoveDuplicates
-            | RemoveEmpty | Upper | Lower | TitleCase | SwapCase | ToggleComment | BlockComment
-            | TrimEnd | TrimStart | TrimBoth | TabsToSpaces | SpacesToTabs | InsertStamp => {
-                !t.read_only
-            }
+            Column | Complete | Cut | Paste | Delete | Indent | Unindent | Duplicate
+            | DeleteLine | MoveUp | MoveDown | JoinLines | SortAsc | SortDesc | ReverseLines
+            | RemoveDuplicates | RemoveEmpty | Upper | Lower | TitleCase | SwapCase
+            | ToggleComment | BlockComment | TrimEnd | TrimStart | TrimBoth | TabsToSpaces
+            | SpacesToTabs | InsertStamp => !t.read_only,
             _ => true,
         }
     }
@@ -212,7 +217,7 @@ impl Editor {
             } else {
                 item
             };
-            let item = if let Some(s) = c.binding() {
+            let item = if let Some(s) = self.binding(c) {
                 item.shortcut(s)
             } else {
                 item
@@ -235,6 +240,8 @@ impl Editor {
                 ui.menu_separator();
                 self.items(ui, &[Close, CloseAll, CloseOthers, Reopen]);
                 ui.menu_separator();
+                self.items(ui, &[LoadSession, SaveSession]);
+                ui.menu_separator();
                 self.items(ui, &[Print]);
                 ui.submenu(self.tr("最近打开", "Recent Files"))
                     .disabled(self.prefs.recent.is_empty())
@@ -256,7 +263,10 @@ impl Editor {
             1 => {
                 self.items(ui, &[Undo, Redo]);
                 ui.menu_separator();
-                self.items(ui, &[Cut, Copy, Paste, Delete, SelectAll, SelectLine]);
+                self.items(
+                    ui,
+                    &[Cut, Copy, Paste, Delete, SelectAll, SelectLine, Complete],
+                );
                 ui.menu_separator();
                 self.group(
                     ui,
@@ -265,6 +275,7 @@ impl Editor {
                     &[CopyPath, CopyName, CopyFolder],
                 );
                 self.group(ui, "缩进", "Indent", &[Indent, Unindent]);
+                self.items(ui, &[Column]);
                 self.group(
                     ui,
                     "转换大小写",
@@ -540,13 +551,13 @@ impl Editor {
         });
     }
     pub fn shortcuts(&mut self, ui: &mut Ui<'_>) {
-        if self.fullscreen && ui.key_pressed(Key::Escape) {
+        if self.completion.is_none() && self.fullscreen && ui.key_pressed(Key::Escape) {
             self.command(ui, Fullscreen);
             return;
         }
         if self.search.mode != crate::app::SearchMode::Hidden {
             for c in [Find, Replace, FindFiles, Mark, FindNext, FindPrev, Goto] {
-                if c.binding().is_some_and(|s| ui.shortcut_pressed(s)) {
+                if self.binding(c).is_some_and(|s| ui.shortcut_pressed(s)) {
                     self.command(ui, c);
                     return;
                 }
@@ -562,7 +573,7 @@ impl Editor {
             ) {
                 continue;
             }
-            if c.binding().is_some_and(|s| ui.shortcut_pressed(s)) && self.enabled(c) {
+            if self.binding(c).is_some_and(|s| ui.shortcut_pressed(s)) && self.enabled(c) {
                 self.command(ui, c);
                 return;
             }

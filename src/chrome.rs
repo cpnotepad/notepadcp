@@ -165,7 +165,7 @@ impl Editor {
                                 continue;
                             };
                             let label = cmd.label(self.prefs.english);
-                            let tip = match cmd.binding() {
+                            let tip = match self.binding(cmd) {
                                 Some(key) => format!("{label}  {key}"),
                                 None => label.to_string(),
                             };
@@ -656,7 +656,9 @@ impl Editor {
         let col = crate::view::columns(&d.text()[d.line_start(line)..pos], d.tab_width());
         let selection = d.selected_text();
         let mut cursor = format!("Ln : {}    Col : {}", line + 1, col + 1);
-        if !selection.is_empty() {
+        if self.tab().multi.active(d) {
+            cursor += &format!("    × {}", self.tab().multi.spans.len());
+        } else if !selection.is_empty() {
             cursor += &format!(
                 "    Sel : {} | {}",
                 selection.chars().count(),

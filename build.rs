@@ -29,6 +29,7 @@ fn main() {
         let mut resource = winresource::WindowsResource::new();
         resource
             .set_icon("assets/NotepadCP.ico")
+            .set_manifest_file("assets/windows.manifest")
             .set("OriginalFilename", "NotepadCP.exe")
             .set("ProductName", "NotepadCP")
             .set("FileDescription", "NotepadCP Text Editor")
@@ -45,7 +46,20 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let res = out.join("app.rc");
         let object = out.join("app-res.o");
-        fs::write(&res, "1 ICON \"assets/NotepadCP.ico\"\n").unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let tuple = format!(
+            "{},{},{},0",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH")
+        );
+        fs::write(
+            &res,
+            include_str!("assets/windows.rc")
+                .replace("@VERSION_TUPLE@", &tuple)
+                .replace("@VERSION@", version),
+        )
+        .unwrap();
         let mut rc = std::process::Command::new("x86_64-w64-mingw32-windres");
         if let Ok(cc) = env::var("CC_x86_64_pc_windows_gnu") {
             rc.arg(format!("--preprocessor={cc}"))

@@ -12,6 +12,10 @@ A native, cross-platform text editor with a familiar menu strip, compact toolbar
 - 编辑：Ctrl+N/O/S 新建、打开、保存；Ctrl+Alt+S 另存为；Ctrl+Shift+S 全部保存；Ctrl+W 关闭；Ctrl+Shift+T 恢复最近关闭的文件。
 - 查找：Ctrl+F 查找，Ctrl+H 替换，Ctrl+Shift+F 查找目录，F3 / Shift+F3 查找下一个或上一个，Ctrl+G 跳转至行或行:列，Ctrl+F2 切换书签，F2 / Shift+F2 跳转书签。
 - 视图：从「视图」打开工作区、文档列表、函数列表或第二视图；F8 切换视图，F11 全屏，Alt+0 折叠，Alt+Shift+0 展开。完整按键清单见设置菜单。
+- 编辑：Ctrl+Space 列出当前语言关键词和文档词语，方向键选择，Tab 或 Enter 接受，Esc 取消。Alt+C 打开列编辑器，可按列插入文字或递增序号。
+- 多处编辑：按住 Ctrl 单击添加光标，用 Alt+Shift+方向键或 Ctrl+Shift+单击扩展矩形选区。按 Esc 退出，批量输入可一次撤销。
+- 会话：「文件 → 保存会话」保存本地文件路径、编码、语言、书签、固定状态和光标位置，不包含未保存文字。「载入会话」先显示路径预览，再添加标签，不覆盖正在编辑的文档。
+- 快捷键：「设置 → 快捷键管理」可查找、修改、解除或恢复常用组合键；基本编辑和窗口级保留键保持固定。
 - 编码：打开时优先识别 BOM，再尝试 UTF-8，最后按 Windows-1252 解读。旧文件出现乱码时，先从编码菜单重新按实际编码读取，再另存为。不要直接覆盖原件。
 
 ## Desktop usage
@@ -43,7 +47,7 @@ The test suite drives the real CPUI context and CPU renderer without needing a d
 
 ## Extensions and source
 
-The local [plugin API](docs/plugins.md) supports themes, lexical highlighting and explicitly invoked text transformations. Example manifests live in [plugins/](plugins/). Start with the separate [plugin-template](https://github.com/notepadcp/plugin-template) repository. Native Notepad++ DLLs are not loaded.
+The local [plugin API](docs/plugins.md) supports themes, lexical highlighting and explicitly invoked text transformations. Example manifests live in [plugins/](plugins/). Start with the separate [plugin-template](https://github.com/notepadcp/plugin-template) repository and its [API v1 authoring skill](https://github.com/notepadcp/plugin-template/blob/main/.agent/skills/notepadcp-plugin/SKILL.md). Native Notepad++ DLLs are not loaded.
 
 - `src/`: application state, command routing, CPUI menus, editing surface, dialogs, workspace, recovery and offscreen interaction tests.
 - `crates/core`: document transactions, encoding, search, movement, undo and disk I/O.

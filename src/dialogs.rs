@@ -87,9 +87,11 @@ fn goto_value(input: &str) -> Option<(usize, usize)> {
 fn modal_title(english: bool, mode: Modal) -> &'static str {
     let (zh, en) = match mode {
         Modal::None => ("", ""),
+        Modal::Column => ("列编辑器", "Column Editor"),
         Modal::ConfirmClose => ("保存修改？", "Save changes?"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
+        Modal::SessionPlan => ("文件会话", "File Session"),
         Modal::ConfirmPlugin => ("卸载插件？", "Uninstall plugin?"),
         Modal::Settings => ("首选项", "Preferences"),
         Modal::Plugins => ("插件管理", "Plugin Manager"),
@@ -100,7 +102,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::RepeatMacro => ("多次运行宏", "Run macro multiple times"),
         Modal::Summary => ("文档摘要", "Document summary"),
         Modal::Statistics => ("文档统计", "Document statistics"),
-        Modal::Shortcuts => ("键盘快捷键", "Keyboard shortcuts"),
+        Modal::Shortcuts => ("快捷键管理", "Shortcut Mapper"),
         Modal::Path => ("输入路径", "Enter a path"),
         Modal::GoTo => ("转到行和列", "Go to line and column"),
         Modal::ChooseLanguage => ("语言模式", "Language mode"),
@@ -165,10 +167,57 @@ impl Editor {
                     ui.text(tr("只移除这个已安装的清单。文档不会被改动。", "Only this installed manifest is removed; documents are not modified.")).muted();
                     footer(ui, cancel, tr("卸载", "Uninstall"), true, true)
                 }
+                Modal::SessionPlan => {
+                    let Some((session,destination))=&self.pending_session else {return Action::Cancel};
+                    let count=session.files.len();
+                    let saving=destination.is_some();
+                    let action=if saving{tr("保存会话","Save Session")}else{tr("载入会话","Load Session")};
+                    ui.text(format!("{action} · {count}")).font_semibold();
+                    if let Some(path)=destination {
+                        ui.text(path.display().to_string()).mono().truncate().w_fill();
+                        ui.text(tr("保存本地文件路径和编辑位置，不包含未保存的文字。", "Saves local paths and positions, not unsaved text.")).muted();
+                        if path.exists(){ui.text(tr("将覆盖已有会话文件。","Replaces the existing session file.")).font_semibold();}
+                    } else {
+                        ui.text(tr("只打开来自可信来源的会话。当前标签不会被替换。", "Load trusted sessions only. Current tabs stay open.")).muted();
+                    }
+                    let height=(ui.window_size().1 - 260.).clamp(90.,300.);
+                    ui.scroll().w_fill().h(height).scrollbar_gutter().children(|ui| {
+                        for file in &session.files {
+                            ui.text(file.path.display().to_string()).mono().w_fill().text_sm();
+                        }
+                    });
+                    footer(ui,cancel,action,count>0,false)
+                }
                 Modal::Path => {
                     ui.text(tr("系统选择器不可用时，可直接输入文件或文件夹的完整路径。", "Enter the full path if the system picker is unavailable.")).muted();
                     ui.text_input(&mut self.path_field).autofocus().w_fill();
                     footer(ui, cancel, tr("继续", "Continue"), !self.path_field.trim().is_empty(), false)
+                }
+                Modal::Column => {
+                    let n=crate::column::Column::range(self.doc()).len();
+                    ui.text(if english {format!("Insert at the current column on {n} lines")} else {format!("在当前列插入，共 {n} 行")}).muted();
+                    ui.row().items_center().gap(8).w_fill().children(|ui| {
+                        ui.text(tr("插入内容", "Insert"));
+                        ui.select(&mut self.column.number,&[(false,tr("文本","Text")),(true,tr("数字序列","Number sequence"))]);
+                    });
+                    if self.column.number {
+                        ui.row().items_center().gap(8).w_fill().children(|ui| {
+                            ui.text(tr("起始", "Start"));
+                            ui.text_input(&mut self.column.start).w(85);
+                            ui.text(tr("步长", "Step"));
+                            ui.text_input(&mut self.column.step).w(68);
+                            ui.text(tr("重复", "Repeat"));
+                            ui.text_input(&mut self.column.repeat).w(66);
+                        });
+                        ui.row().items_center().gap(12).w_fill().children(|ui| {
+                            ui.select(&mut self.column.base,&[(10,tr("十进制","Decimal")),(16,tr("十六进制","Hexadecimal")),(8,tr("八进制","Octal")),(2,tr("二进制","Binary"))]);
+                            ui.checkbox(&mut self.column.pad,tr("前导零","Leading zeros"));
+                        });
+                    } else {
+                        ui.text_input(&mut self.column.text).autofocus().w_fill().placeholder(tr("要插入的文本","Text to insert"));
+                    }
+                    ui.text(tr("未选择行时，从光标所在行插入到文档末尾。","With no selection, continues from the caret to the last line.")).muted().text_sm();
+                    footer(ui,cancel,tr("确定","OK"),!self.tab().read_only && self.column.valid(self.doc()),false)
                 }
                 Modal::Settings => self.settings_dialog(ui, done),
                 Modal::Plugins => self.plugins_dialog(ui, done),
@@ -223,7 +272,7 @@ impl Editor {
                     dismiss_button(ui, done)
                 }
                 Modal::Shortcuts => {
-                    shortcut_rows(ui, english);
+                    self.shortcut_mapper(ui);
                     dismiss_button(ui, done)
                 }
                 Modal::GoTo => {
@@ -306,6 +355,9 @@ impl Editor {
             self.cancel_flow();
             return;
         }
+        if mode == Modal::SessionPlan {
+            self.pending_session = None;
+        }
         if mode == Modal::ConfirmPlugin {
             self.prompt(Modal::Plugins);
             return;
@@ -352,6 +404,36 @@ impl Editor {
                 });
             }
             Action::Accept => match mode {
+                Modal::SessionPlan => {
+                    close(self, ui);
+                    if let Some((session, destination)) = self.pending_session.take() {
+                        if let Some(p) = destination {
+                            match session.save(&p) {
+                                Ok(()) => self.notify(self.tr("会话已保存", "Session saved")),
+                                Err(e) => self.notify(e),
+                            }
+                        } else {
+                            let skipped = self.import_tabs(session.files, session.active);
+                            self.changed_settings = true;
+                            self.notify(if self.prefs.english {
+                                format!("Session loaded · {skipped} skipped")
+                            } else {
+                                format!("会话已载入 · 跳过 {skipped} 个文件")
+                            });
+                        }
+                    }
+                }
+                Modal::Column if !self.tab().read_only && self.column.valid(self.doc()) => {
+                    let was = self.doc().revision();
+                    self.apply_edit(Edit::Column(self.column.clone()));
+                    close(self, ui);
+                    if self.doc().revision() == was {
+                        self.notify(self.tr(
+                            "操作超出列编辑限制，文档未改动",
+                            "Column limit exceeded. Document unchanged.",
+                        ));
+                    }
+                }
                 Modal::ConfirmClose => {
                     ui.close_dialog(DIALOG);
                     self.answer_close(ui, true);
@@ -519,6 +601,12 @@ impl Editor {
                 });
                 ui.separator();
                 ui.text(tr("编辑体验", "Editing")).font_semibold();
+                changed |= ui
+                    .checkbox(
+                        &mut self.prefs.autocomplete,
+                        tr("自动补全词语", "Suggest words as I type"),
+                    )
+                    .changed();
                 ui.row().items_center().gap(8).children(|ui| {
                     ui.text(tr("字号", "Font size"));
                     changed |= ui
@@ -713,49 +801,6 @@ impl Editor {
             stat(ui, tr("书签", "Bookmarks"), doc.bookmarks().len());
         }
     }
-}
-
-fn shortcut_rows(ui: &mut Ui<'_>, english: bool) {
-    ui.scroll()
-        .h(209)
-        .w_fill()
-        .scrollbar_gutter()
-        .children(|ui| {
-            for (zh, en, key) in [
-                ("新建", "New", "Ctrl+N"),
-                ("打开", "Open", "Ctrl+O"),
-                ("保存", "Save", "Ctrl+S"),
-                ("另存为", "Save As", "Ctrl+Alt+S"),
-                ("保存全部", "Save All", "Ctrl+Shift+S"),
-                ("关闭", "Close tab", "Ctrl+W"),
-                ("打印", "Print", "Ctrl+P"),
-                ("撤销", "Undo", "Ctrl+Z"),
-                ("重做", "Redo", "Ctrl+Y"),
-                ("查找", "Find", "Ctrl+F"),
-                ("替换", "Replace", "Ctrl+H"),
-                ("在文件中查找", "Find in Files", "Ctrl+Shift+F"),
-                ("下一个匹配", "Find next", "F3"),
-                ("上一个匹配", "Find previous", "Shift+F3"),
-                ("转到", "Go to", "Ctrl+G"),
-                ("复制当前行", "Duplicate line", "Ctrl+D"),
-                ("删除当前行", "Delete line", "Ctrl+Shift+L"),
-                ("切换注释", "Toggle comment", "Ctrl+Q"),
-                ("切换书签", "Toggle bookmark", "Ctrl+F2"),
-                ("下一个书签", "Next bookmark", "F2"),
-                ("运行", "Run", "F5"),
-                ("全屏", "Full screen", "F11"),
-            ] {
-                ui.row()
-                    .w_fill()
-                    .justify_between()
-                    .gap(8)
-                    .py(3)
-                    .children(|ui| {
-                        ui.text(if english { en } else { zh }).truncate();
-                        ui.kbd(key);
-                    });
-            }
-        });
 }
 
 #[cfg(test)]

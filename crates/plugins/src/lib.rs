@@ -334,6 +334,16 @@ impl PluginManager {
                 extensions: &l.extensions,
             })
     }
+    /// Only enabled manifests can contribute offline completion words.
+    pub fn keywords(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.plugins
+            .values()
+            .filter(|e| e.enabled)
+            .flat_map(|e| &e.manifest.languages)
+            .find(|l| l.id == id)
+            .into_iter()
+            .flat_map(|l| l.keywords.iter().map(String::as_str))
+    }
     pub fn highlight_language(&self, id: &str, text: &str) -> Vec<Highlight> {
         self.plugins
             .values()

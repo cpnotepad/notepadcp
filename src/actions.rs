@@ -14,10 +14,15 @@ impl Editor {
             return;
         }
         self.focus_editor = true;
+        self.completion = None;
         match cmd {
+            Column => self.prompt(Modal::Column),
+            Complete => self.complete(true),
             New => self.new_tab(),
             Open => self.pick(Picker::Open),
             Folder => self.pick(Picker::Folder),
+            LoadSession => self.pick(Picker::LoadSession),
+            SaveSession => self.pick(Picker::SaveSession),
             Reload => {
                 if self.doc().is_dirty() {
                     self.prompt(Modal::ConfirmRevert)
@@ -43,6 +48,7 @@ impl Editor {
             }
             Exit => self.exit(ui),
             Undo | Redo => {
+                self.tab_mut().multi.clear();
                 if cmd == Undo {
                     self.doc_mut().undo();
                 } else {
@@ -52,7 +58,12 @@ impl Editor {
             }
             Copy | Cut => {
                 let doc = self.doc();
-                if doc.selection().is_empty() {
+                if let Some(text) = self.tab().multi.selected(doc) {
+                    ui.copy_text(&text);
+                    if cmd == Cut {
+                        self.apply_edit(Edit::Delete);
+                    }
+                } else if doc.selection().is_empty() {
                     let row = doc.line_index(doc.cursor());
                     let mut text = doc.line(row).to_string();
                     text += doc.eol().as_str();

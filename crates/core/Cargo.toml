@@ -11,3 +11,7 @@ regex = "1"
 unicode-segmentation = "1"
 tempfile = "3"
 blake3 = "1"
+
+[features]
+# Useful for type-checking Apple targets on a host without Apple's C toolchain.
+pure-hash = ["blake3/pure"]

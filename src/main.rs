@@ -4,12 +4,17 @@
 mod actions;
 mod app;
 mod chrome;
+mod column;
+mod completion;
 mod dialogs;
 mod editing;
 mod files;
+mod keymap;
 mod menu;
+mod multi;
 mod persistence;
 mod search;
+mod session;
 mod view;
 mod workspace;
 

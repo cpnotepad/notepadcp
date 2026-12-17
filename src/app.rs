@@ -28,10 +28,12 @@ pub enum Side {
 pub enum Modal {
     #[default]
     None,
+    Column,
     ConfirmClose,
     ConfirmSaveAs,
     ConfirmRevert,
     ConfirmPlugin,
+    SessionPlan,
     Settings,
     Plugins,
     About,
@@ -85,6 +87,7 @@ pub struct Tab {
     pub read_only: bool,
     pub pinned: bool,
     pub view: View,
+    pub multi: crate::multi::Multi,
     pub syntax: Vec<Highlight>,
     pub syntax_rev: Option<(u64, String)>,
     pub snapshot: Option<PathBuf>,
@@ -102,6 +105,7 @@ impl Tab {
             read_only: false,
             pinned: false,
             view: View::default(),
+            multi: Default::default(),
             syntax: vec![],
             syntax_rev: None,
             snapshot: None,
@@ -157,6 +161,7 @@ pub struct Editor {
     pub next_backup: Instant,
     pub changed_settings: bool,
     pub session_key: String,
+    pub completion: Option<crate::completion::Completion>,
     pub search: Search,
     pub workspace: Workspace,
     pub side: Side,
@@ -180,11 +185,14 @@ pub struct Editor {
     pub recorded: Vec<Edit>,
     pub macro_name: String,
     pub run_count: String,
+    pub mapper: crate::keymap::Mapper,
+    pub column: crate::column::Column,
     pub goto: String,
     pub program: String,
     pub args: String,
     pub print_selection: bool,
     pub plugin_remove: String,
+    pub pending_session: Option<(crate::session::Session, Option<PathBuf>)>,
     pub focus_editor: bool,
     pub title: String,
     pub message: String,
@@ -242,6 +250,8 @@ impl Editor {
                     .unwrap_or_default()
                     .as_millis()
             ),
+            completion: None,
+            pending_session: None,
             search: Search {
                 recursive: true,
                 ..Default::default()
@@ -268,6 +278,8 @@ impl Editor {
             recorded: vec![],
             macro_name: String::new(),
             run_count: "5".into(),
+            mapper: Default::default(),
+            column: Default::default(),
             goto: String::new(),
             program: String::new(),
             args: String::new(),
@@ -294,38 +306,7 @@ impl Editor {
             panel_height: 185.,
         };
         if !no_session && app.prefs.remember && paths.is_empty() {
-            let active = app.prefs.active.clone();
-            for file in app.prefs.session.clone() {
-                if !file.path.is_file() {
-                    continue;
-                }
-                let encoding = Encoding::ALL
-                    .into_iter()
-                    .find(|e| e.label() == file.encoding);
-                if let Ok(doc) = match encoding {
-                    Some(enc) => Document::open_with_encoding(&file.path, enc),
-                    None => Document::open(&file.path),
-                } {
-                    app.add_doc(doc, &file.path);
-                    let t = app.tab_mut();
-                    for line in file.marks {
-                        if line < t.doc.line_count() {
-                            t.doc.toggle_bookmark(line);
-                        }
-                    }
-                    t.language = file.language;
-                    t.pinned = file.pinned;
-                    let _ = t.doc.set_selection(file.cursor, file.cursor);
-                    t.reveal();
-                }
-            }
-            if let Some(idx) = app
-                .tabs
-                .iter()
-                .position(|t| t.doc.path() == active.as_deref())
-            {
-                app.current = idx;
-            }
+            app.import_tabs(app.prefs.session.clone(), app.prefs.active.clone());
         }
         if !no_session && app.prefs.recover {
             for (file, snapshot, guard) in persistence::recovered(&app.dir) {
@@ -391,6 +372,9 @@ impl Editor {
         if index >= self.tabs.len() {
             return;
         }
+        if index != self.current {
+            self.completion = None;
+        }
         if self.secondary == Some(index) {
             self.secondary = Some(self.current);
             self.right = !self.right;
@@ -440,13 +424,36 @@ impl Editor {
         self.message_until = Instant::now() + Duration::from_secs(8);
     }
     pub fn prompt(&mut self, mode: Modal) {
+        self.completion = None;
+        if mode == Modal::Shortcuts {
+            self.mapper = Default::default();
+        }
         self.modal = mode;
         self.show_modal = true;
     }
     pub fn apply_edit(&mut self, edit: Edit) {
+        self.completion = None;
         if self.tab().read_only && edit.mutates() {
             self.notify(self.tr("此文档为只读", "Document is read-only"));
             return;
+        }
+        if self.tab().multi.active(self.doc()) {
+            let tab = self.tab_mut();
+            match tab.multi.apply(&mut tab.doc, &edit) {
+                Ok(true) => {
+                    tab.reveal();
+                    self.message.clear();
+                    return;
+                }
+                Ok(false) => (),
+                Err(()) => {
+                    self.notify(self.tr(
+                        "多光标操作超出限制，未修改文档",
+                        "Multi-caret edit too large. Document unchanged.",
+                    ));
+                    return;
+                }
+            }
         }
         if self.recording && self.recorded.len() < 2000 {
             self.recorded.push(edit.clone());
