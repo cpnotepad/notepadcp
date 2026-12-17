@@ -1830,7 +1830,12 @@ fn save_copy_prompts_for_existing_target_and_refuses_open_files_and_aliases() {
 ))]
 fn rename_picker_keeps_dirty_readonly_tab_and_retargets_session_and_save_baseline() {
     let mut s = Desktop::new(980., 640.);
-    assert!(!s.app.enabled(Cmd::Rename));
+    // The Rename command can change an untitled label, but the actual
+    // filesystem Rename picker must still refuse a document with no path.
+    assert!(s.app.enabled(Cmd::Rename));
+    s.app.pick(Picker::Rename);
+    assert!(s.app.picker.is_none());
+    assert!(s.frame().file_dialog.is_none());
     s.open("source.txt", "disk text");
     let source = s.root.path().join("source.txt");
     let target = s.root.path().join("改名.txt");
@@ -3512,4 +3517,191 @@ fn open_documents_closing_a_clone_leaves_the_shared_buffer_and_undo_available() 
         fs::read_to_string(s.root.path().join("cloned.txt")).unwrap(),
         "shared text"
     );
+}
+
+fn select_editor_menu_item(s: &mut Desktop, menu: &str, item: &str) {
+    for label in [menu, item] {
+        let node = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(id, n)| {
+                (n.role() == cpui::accesskit::Role::MenuItem && n.label() == Some(label))
+                    .then_some(id)
+            })
+            .unwrap_or_else(|| panic!("missing menu item: {label}"));
+        assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+            action: cpui::accesskit::Action::Click,
+            target_tree: cpui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        }));
+        s.settle();
+    }
+}
+
+#[test]
+fn untitled_tab_label_and_manual_alias_preserve_documents_and_undo() {
+    let mut s = Desktop::new(860., 610.);
+    s.app.prefs.english = true;
+    s.app.prefs.untitled_first_line = true;
+    let blank_id = s.app.tab().id;
+    let ordinal = s.app.untitled;
+    assert_eq!(s.app.visible_tab_name(s.app.current), s.app.tab().name);
+    assert!(!s.app.can_close_tab(s.app.current));
+    s.shortcut("mod-w");
+    assert_eq!(s.app.untitled, ordinal);
+    assert_eq!(s.app.tab().id, blank_id);
+    s.text("  Draft title 🦀  ");
+    s.key(Key::Enter);
+    s.text("Second line");
+    s.settle();
+    assert_eq!(s.app.visible_tab_name(s.app.current), "Draft title 🦀");
+    assert!(s.app.title.contains("Draft title 🦀"));
+    let original = s.app.doc().text().to_owned();
+    select_editor_menu_item(&mut s, "File", "Rename…");
+    assert_eq!(s.app.modal, Modal::UntitledName);
+    s.app.untitled_name_input = "  Personal label  ".into();
+    s.settle();
+    click_document_manager_button(&mut s, "Apply");
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(s.app.visible_tab_name(s.app.current), "Personal label");
+    assert_eq!(s.app.doc().text(), original);
+    assert!(s.app.doc().path().is_none());
+    assert!(s.app.tab().dirty());
+
+    select_editor_menu_item(&mut s, "File", "Rename…");
+    s.app.untitled_name_input = String::new();
+    s.settle();
+    click_document_manager_button(&mut s, "Apply");
+    assert_eq!(s.app.visible_tab_name(s.app.current), "Draft title 🦀");
+    assert_eq!(s.app.doc().text(), original);
+    s.shortcut("mod-z");
+    assert!(!s.app.doc().text().contains("Second line"));
+    s.open("named.txt", "file");
+    assert_eq!(s.app.visible_tab_name(s.app.current), "named.txt");
+    assert!(s.app.document_index(blank_id).is_some());
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("named.txt")).unwrap(),
+        "file"
+    );
+    s.snapshot("untitled-labels");
+}
+
+#[test]
+fn startup_blank_is_opt_in_and_recovery_preserves_custom_untitled_name() {
+    let td = tempfile::tempdir().unwrap();
+    let path = td.path().join("existing.txt");
+    let profile = td.path().join("config");
+    fs::write(&path, "existing").unwrap();
+    let mut app = Editor::open(profile.clone(), false, vec![path.clone()]);
+    assert_eq!(app.tabs.len(), 1);
+    app.prefs.blank_tab_at_startup = true;
+    app.prefs.untitled_first_line = true;
+    assert!(app.save_settings());
+    drop(app);
+
+    let mut app = Editor::open(profile.clone(), false, vec![path.clone()]);
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(
+        app.tabs[0].doc.path().unwrap().file_name(),
+        path.file_name()
+    );
+    assert!(app.doc().path().is_none() && !app.tab().dirty());
+    app.doc_mut().insert(
+        "confidential fixture draft
+second line",
+    );
+    app.tab_mut().custom_name = Some("Recovery test alias".into());
+    app.backup_dirty();
+    drop(app);
+
+    let app = Editor::open(profile, false, vec![]);
+    let recovered = app
+        .tabs
+        .iter()
+        .position(|tab| tab.doc.text().starts_with("confidential fixture draft"))
+        .unwrap();
+    assert_eq!(app.visible_tab_name(recovered), "Recovery test alias");
+    assert!(app.tabs[recovered].dirty());
+    assert_eq!(fs::read_to_string(path).unwrap(), "existing");
+}
+
+#[test]
+fn copy_and_cut_without_selection_are_optional_and_keep_selected_text_working() {
+    let mut s = Desktop::new(820., 560.);
+    s.open(
+        "selection.txt",
+        "alpha
+beta",
+    );
+    s.app.prefs.copy_cut_line = false;
+    assert!(s.shortcut("mod-c").clipboard.is_none());
+    assert!(s.shortcut("mod-x").clipboard.is_none());
+    assert_eq!(
+        s.app.doc().text(),
+        "alpha
+beta"
+    );
+    s.app.doc_mut().set_selection(0, 5).unwrap();
+    assert_eq!(s.shortcut("mod-c").clipboard.as_deref(), Some("alpha"));
+    assert_eq!(s.shortcut("mod-x").clipboard.as_deref(), Some("alpha"));
+    assert_eq!(
+        s.app.doc().text(),
+        "
+beta"
+    );
+    s.shortcut("mod-z");
+    s.app.doc_mut().set_selection(0, 0).unwrap();
+    s.app.prefs.copy_cut_line = true;
+    assert_eq!(
+        s.shortcut("mod-c").clipboard.as_deref(),
+        Some(
+            "alpha
+"
+        )
+    );
+    assert_eq!(
+        s.shortcut("mod-x").clipboard.as_deref(),
+        Some(
+            "alpha
+"
+        )
+    );
+    assert_eq!(s.app.doc().text(), "beta");
+    s.shortcut("mod-z");
+    assert_eq!(
+        s.app.doc().text(),
+        "alpha
+beta"
+    );
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("selection.txt")).unwrap(),
+        "alpha
+beta"
+    );
+}
+
+#[test]
+fn short_inline_recent_labels_still_open_the_exact_original_document() {
+    let mut s = Desktop::new(840., 580.);
+    s.app.prefs.english = true;
+    s.open("alpha-中国-and-an-unrelated-tail.txt", "alpha");
+    s.open("bravo.txt", "bravo");
+    let path = s.root.path().join("alpha-中国-and-an-unrelated-tail.txt");
+    s.app.prefs.recent_in_submenu = false;
+    s.app.prefs.recent_full_path = false;
+    s.app.prefs.recent_label_max = 9;
+    let label = s.app.recent_file_label(&path);
+    assert_eq!(&label, "alpha-中国…");
+    select_editor_menu_item(&mut s, "File", &label);
+    assert_eq!(s.app.doc().text(), "alpha");
+    assert_eq!(s.app.doc().path().unwrap().file_name(), path.file_name());
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_eq!(fs::read_to_string(path).unwrap(), "alpha");
+    assert!(s.app.save_settings());
+    let restored = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(!restored.prefs.recent_in_submenu);
+    assert_eq!(restored.prefs.recent_label_max, 9);
 }

@@ -8,12 +8,12 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Toolbar | Visibility with independent light/dark size and original classic/outline icon choice | Filled icon set, custom icon colors, button sets and ordering |
 | Tab Bar | Top, bottom and rotated left rails; wrapping; independent split-view bars; small tabs; alternate status symbols; active indicator and inactive tint; pin and close visibility; drag lock, keyboard reordering, label limits, and optional last-document exit | Wrapping is capped to retain an editor viewport. Appearance controls are independently saved per light/dark mode; placement and behavior are shared |
 | Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
-| Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row | Wrap indent modes and copy/cut without a selection |
+| Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row and line copy/cut without a selection | Wrap indent modes and selected-text drag settings |
 | Dark Mode | System-following or explicit mode; independent light/dark theme families and toolbar/tab appearance | Notepad++ color presets and Win32 rendering options are not exact equivalents |
 | Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
-| New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |
+| New Document | Default line endings, encoding and syntax mode; optional blank startup tab and first-line untitled labels | Opened ANSI-to-UTF-8 policy and fallback language for unknown opened files |
 | Default Directory | Current document/workspace, last successful open/save folder or existing configured absolute path | No working-directory side effects |
-| Recent Files History | Bounded size, 0 disables, filename/full path, clear history | Alternative numbering and sub-menu placement |
+| Recent Files History | Bounded size, 0 disables, filename/full path, inline or submenu placement, label length and clear history | History tracks open/save actions, rather than exclusively closed files |
 | File Association | Not changed by the app or installer | OS settings integration; Windows and Linux/macOS associations differ |
 | Language | New-document syntax plus existing detection and per-document Language menu | Hiding/reordering language menu entries and configurable keywords |
 | Indentation | Global defaults and per-language inheritance/overrides (including Plain Text and installed syntax plugins) for tab size, literal tabs/spaces, and basic auto-indent | Advanced syntax-sensitive auto-indent; indentation-specific Backspace |

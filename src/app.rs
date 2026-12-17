@@ -34,6 +34,7 @@ pub enum Modal {
     Column,
     ConfirmClose,
     OpenDocuments,
+    UntitledName,
     ConfirmReplaceOpen,
     ConfirmSaveAs,
     ConfirmRevert,
@@ -93,6 +94,7 @@ pub struct Tab {
     pub id: u64,
     pub doc: Document,
     pub name: String,
+    pub custom_name: Option<String>,
     pub language: Option<String>,
     pub read_only: bool,
     pub pinned: bool,
@@ -113,6 +115,7 @@ impl Tab {
             id,
             doc,
             name,
+            custom_name: None,
             language: None,
             read_only: false,
             pinned: false,
@@ -164,6 +167,8 @@ pub struct Editor {
     pub current: usize,
     pub next_id: u64,
     pub untitled: u64,
+    pub untitled_name_input: String,
+    pub untitled_name_target: Option<u64>,
     pub secondary: Option<usize>,
     pub pane_groups: Option<[crate::pane_membership::PaneGroup; 2]>,
     pub right: bool,
@@ -283,6 +288,8 @@ impl Editor {
             current: 0,
             next_id: 0,
             untitled: 0,
+            untitled_name_input: String::new(),
+            untitled_name_target: None,
             secondary: None,
             pane_groups: None,
             right: false,
@@ -399,6 +406,10 @@ impl Editor {
                     }
                     let title = format!("{} · {}", snapshot.name, app.tr("已恢复", "Recovered"));
                     app.add_tab(doc, title);
+                    app.tab_mut().custom_name = snapshot
+                        .custom_name
+                        .as_deref()
+                        .and_then(crate::untitled::clean_label);
                     app.tab_mut().snapshot = Some(file);
                     app.tab_mut().lease = Some(guard);
                     app.tab_mut().backed_up = Some(app.doc().revision());
@@ -412,7 +423,8 @@ impl Editor {
                 app.open_path(&path);
             }
         }
-        if app.tabs.is_empty() {
+        if app.tabs.is_empty() || (app.prefs.blank_tab_at_startup && app.can_close_tab(app.current))
+        {
             app.new_tab();
         }
         if !failures.is_empty() {
@@ -478,6 +490,7 @@ impl Editor {
                 || self.tabs.len() > 1
                 || t.doc.path().is_some()
                 || t.dirty()
+                || t.custom_name.is_some()
                 || !t.doc.text().is_empty()
                 || t.snapshot.is_some()
         })
@@ -704,9 +717,9 @@ impl App for Editor {
             "{}{} - NotepadCP",
             if self.tab().dirty() { "*" } else { "" },
             if self.prefs.show_full_title {
-                self.tab().caption()
+                self.visible_tab_caption(self.current)
             } else {
-                self.tab().name.clone()
+                self.visible_tab_name(self.current).into_owned()
             }
         );
         if title != self.title {

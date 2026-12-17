@@ -32,6 +32,7 @@ mod session;
 mod session_panes;
 mod tab_bar;
 mod theme;
+mod untitled;
 mod updates;
 mod view;
 mod vscode_palette;

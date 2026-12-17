@@ -33,7 +33,13 @@ impl Editor {
             Save => self.save(ui),
             SaveAs => self.pick(Picker::SaveAs),
             SaveCopy => self.pick(Picker::SaveCopy),
-            Rename => self.pick(Picker::Rename),
+            Rename => {
+                if self.doc().path().is_some() {
+                    self.pick(Picker::Rename);
+                } else {
+                    self.prompt_untitled_name();
+                }
+            }
             SaveAll => self.begin_flow(ui, Flow::SaveAll),
             Close => self.begin_flow(ui, Flow::Close),
             CloseAll => self.begin_flow(ui, Flow::CloseAll),
@@ -70,6 +76,9 @@ impl Editor {
                         self.apply_edit(Edit::Delete);
                     }
                 } else if doc.selection().is_empty() {
+                    if !self.prefs.copy_cut_line {
+                        return;
+                    }
                     let row = doc.line_index(doc.cursor());
                     let mut text = doc.line(row).to_string();
                     text += doc.eol().as_str();
@@ -85,7 +94,7 @@ impl Editor {
                 }
             }
             CopyPath => ui.copy_text(self.tab().caption()),
-            CopyName => ui.copy_text(&self.tab().name),
+            CopyName => ui.copy_text(self.visible_tab_name(self.current)),
             CopyFolder => {
                 if let Some(path) = self.doc().path().and_then(|p| p.parent()) {
                     ui.copy_text(crate::appearance_io::display_path(path));

@@ -128,9 +128,10 @@ impl Editor {
             .map(|index| {
                 let t = &self.tabs[index];
                 let path = t.doc.path();
+                let name = self.visible_tab_name(index);
                 Row {
                     id: t.id,
-                    name: t.name.clone(),
+                    name: name.to_string(),
                     folder: path
                         .and_then(std::path::Path::parent)
                         .map(crate::appearance_io::display_path)
@@ -140,7 +141,7 @@ impl Editor {
                     modified: t.doc.disk_marker().and_then(|m| m.modified_time()),
                     pinned: t.pinned,
                     dirty: t.dirty(),
-                    sort_name: t.name.to_lowercase(),
+                    sort_name: name.to_lowercase(),
                     sort_path: path
                         .map(crate::appearance_io::display_path)
                         .map(|p| p.to_lowercase()),

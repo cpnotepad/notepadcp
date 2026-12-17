@@ -266,8 +266,8 @@ impl Editor {
     }
 
     fn tab_width(&self, ui: &Ui<'_>, index: usize) -> f32 {
-        let tab = &self.tabs[index];
-        let display = self.display_tab_label(&tab.name);
+        let name = self.visible_tab_name(index);
+        let display = self.display_tab_label(&name);
         let pad = self.tab_label_offset()
             + if self.prefs.tab_close_button {
                 27.
@@ -390,7 +390,7 @@ impl Editor {
                 } else if close {
                     ui.tooltip(&resp, self.tr("关闭", "Close"))
                 } else {
-                    ui.tooltip(&resp, self.tabs[idx].caption());
+                    ui.tooltip(&resp, self.visible_tab_caption(idx));
                 }
             } else if let Some(action) = nav {
                 ui.tooltip(
@@ -546,7 +546,16 @@ impl Editor {
             );
             self.close_multiple_menu(ui);
             ui.menu_separator();
-            self.items(ui, &[Cmd::Save, Cmd::SaveAs, Cmd::Reload, Cmd::ReadOnly]);
+            self.items(
+                ui,
+                &[
+                    Cmd::Save,
+                    Cmd::SaveAs,
+                    Cmd::Rename,
+                    Cmd::Reload,
+                    Cmd::ReadOnly,
+                ],
+            );
             ui.menu_separator();
             self.items(ui, &[Cmd::CopyPath, Cmd::CopyName]);
             ui.submenu(self.tr("移动文档", "Move Document"))
@@ -692,7 +701,8 @@ impl Editor {
                 self.icons
                     .draw(f, id, sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
             }
-            let shortened = self.display_tab_label(&tab.name);
+            let name = self.visible_tab_name(i);
+            let shortened = self.display_tab_label(&name);
             let name = if tab.dirty() && controls.pin && !appearance.alternate_tab_icons {
                 format!("*{shortened}").into()
             } else {
@@ -1021,8 +1031,11 @@ impl Editor {
                             .fill()
                             .show(|ui, i| {
                                 let t = &self.tabs[i];
-                                let name =
-                                    format!("{}{}", if t.dirty() { "●  " } else { "" }, t.name);
+                                let name = format!(
+                                    "{}{}",
+                                    if t.dirty() { "●  " } else { "" },
+                                    self.visible_tab_name(i)
+                                );
                                 if sidebar_row(ui, &name, i == self.current, 0, sk.modern) {
                                     self.activate(i);
                                 }

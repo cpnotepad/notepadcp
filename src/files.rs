@@ -268,6 +268,7 @@ impl Editor {
                 }
                 let backup = Backup {
                     name: tab.name.clone(),
+                    custom_name: tab.custom_name.clone(),
                     text: tab.doc.text().to_owned(),
                     cursor: tab.doc.cursor(),
                     encoding: tab.doc.encoding().label().into(),
@@ -305,7 +306,7 @@ impl Editor {
     }
 
     pub fn pick(&mut self, picker: Picker) {
-        if self.picker.is_some() {
+        if self.picker.is_some() || (picker == Picker::Rename && self.doc().path().is_none()) {
             return;
         }
         self.modal = Modal::None;
@@ -634,6 +635,7 @@ impl Editor {
                 .to_string_lossy()
                 .into_owned();
             self.tab_mut().name = name;
+            self.tab_mut().custom_name = None;
             self.tab_mut().syntax_rev = None;
             self.refresh_indentation(self.current);
             self.prefs.touch(&path);

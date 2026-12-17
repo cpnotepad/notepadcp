@@ -92,6 +92,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::None => ("", ""),
         Modal::Column => ("列编辑器", "Column Editor"),
         Modal::ConfirmClose => ("保存修改？", "Save changes?"),
+        Modal::UntitledName => ("重命名标签", "Rename Tab"),
         Modal::OpenDocuments => ("已打开的文档", "Open Documents"),
         Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
@@ -161,7 +162,7 @@ impl Editor {
                     footer(ui, cancel, tr("确认全部替换", "Confirm Replace All"), true, true)
                 }
                 Modal::ConfirmClose => {
-                    ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
+                    ui.text(trim_caption(&self.visible_tab_caption(self.current))).font_semibold().truncate().w_fill();
                     ui.text(tr("关闭前是否保存？不保存将丢失未保存的修改。", "Save before closing? Discarding loses unsaved changes.")).muted();
                     ui.separator();
                     ui.row().w_fill().justify_end().gap(7).children(|ui| {
@@ -188,7 +189,7 @@ impl Editor {
                     footer(ui, tr("保留编辑器版本", "Keep Editor Version"), reload, true, notice.dirty())
                 }
                 Modal::ConfirmRevert => {
-                    ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
+                    ui.text(trim_caption(&self.visible_tab_caption(self.current))).font_semibold().truncate().w_fill();
                     ui.text(tr("重新读取磁盘版本，并丢弃当前未保存的修改。", "Reload the disk version and lose unsaved changes in this tab.")).muted();
                     footer(ui, cancel, tr("重新载入", "Reload"), true, true)
                 }
@@ -277,6 +278,15 @@ impl Editor {
                     ui.text(tr("未选择行时，从光标所在行插入到文档末尾。","With no selection, continues from the caret to the last line.")).muted().text_sm();
                     footer(ui,cancel,tr("确定","OK"),!self.tab().read_only && self.column.valid(self.doc()),false)
                 }
+                Modal::UntitledName => {
+                    ui.text(tr("只修改标签名，不会保存或重命名磁盘文件。", "Changes the label only, without saving or renaming a file.")).muted().text_sm();
+                    ui.text_input(&mut self.untitled_name_input)
+                        .w_fill()
+                        .max_length(384)
+                        .aria_label(tr("标签名", "Tab name"))
+                        .placeholder(tr("留空则使用默认名称", "Leave blank to use the default name"));
+                    footer(ui, cancel, tr("应用", "Apply"), true, false)
+                }
                 Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
                 Modal::Settings => self.settings_dialog(ui, done),
                 Modal::Plugins => self.plugins_dialog(ui, done),
@@ -312,7 +322,7 @@ impl Editor {
                     }
                 }
                 Modal::Print => {
-                    ui.text(trim_caption(&self.tab().caption())).font_semibold().truncate().w_fill();
+                    ui.text(trim_caption(&self.visible_tab_caption(self.current))).font_semibold().truncate().w_fill();
                     ui.text(tr("确认后将打开系统打印流程。", "Continue to the system print flow.")).muted();
                     let selected = !self.doc().selection().is_empty();
                     ui.checkbox(&mut self.print_selection, tr("只打印所选文本", "Print only selected text")).disabled(!selected);
@@ -422,6 +432,10 @@ impl Editor {
             self.cancel_flow();
             return;
         }
+        if mode == Modal::UntitledName {
+            self.untitled_name_target = None;
+            self.untitled_name_input.clear();
+        }
         if mode == Modal::ConfirmReplaceOpen {
             self.pending_replace_open = None;
         }
@@ -507,6 +521,10 @@ impl Editor {
                 });
             }
             Action::Accept => match mode {
+                Modal::UntitledName => {
+                    self.finish_untitled_name();
+                    close(self, ui);
+                }
                 Modal::ConfirmUpdate => {
                     close(self, ui);
                     self.request_update_exit(ui);
@@ -771,7 +789,7 @@ impl Editor {
         let text = doc.text();
         let selection = &text[doc.selection()];
         if !detailed {
-            ui.text(trim_caption(&self.tab().caption()))
+            ui.text(trim_caption(&self.visible_tab_caption(self.current)))
                 .font_semibold()
                 .truncate()
                 .w_fill();

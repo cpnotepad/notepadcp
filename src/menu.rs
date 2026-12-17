@@ -202,14 +202,22 @@ impl Editor {
             Save => !t.read_only && (t.dirty() || doc.path().is_none()),
             SaveSession => self.tabs.iter().any(|t| t.doc.path().is_some()),
             SaveAll => self.tabs.iter().any(|t| t.dirty() && !t.read_only),
+            Copy | Cut => {
+                (c == Copy || !t.read_only)
+                    && (self.prefs.copy_cut_line
+                        || !doc.selection().is_empty()
+                        || t.multi.selected(doc).is_some())
+            }
+
             Reload | CopyPath | CopyFolder => doc.path().is_some(),
             Rename => {
-                cfg!(any(
-                    windows,
-                    target_os = "linux",
-                    target_os = "android",
-                    target_vendor = "apple"
-                )) && doc.path().is_some()
+                doc.path().is_none()
+                    || cfg!(any(
+                        windows,
+                        target_os = "linux",
+                        target_os = "android",
+                        target_vendor = "apple"
+                    ))
             }
             Close | CloseAll => self.can_close_tab(self.current),
             CloseOthers => self.has_flow_targets(crate::files::Flow::CloseOthers),
@@ -235,8 +243,8 @@ impl Editor {
                 !doc.bookmarks().is_empty()
             }
             KeepBookmarked | DeleteBookmarked => !t.read_only && !doc.bookmarks().is_empty(),
-            Column | Complete | Cut | Paste | Delete | Indent | Unindent | Duplicate
-            | DeleteLine | MoveUp | MoveDown | JoinLines | SortAsc | SortDesc | ReverseLines
+            Column | Complete | Paste | Delete | Indent | Unindent | Duplicate | DeleteLine
+            | MoveUp | MoveDown | JoinLines | SortAsc | SortDesc | ReverseLines
             | RemoveDuplicates | RemoveEmpty | Upper | Lower | TitleCase | SwapCase
             | ToggleComment | BlockComment | TrimEnd | TrimStart | TrimBoth | TabsToSpaces
             | SpacesToTabs | InsertStamp => !t.read_only,
@@ -326,6 +334,41 @@ impl Editor {
         ui.submenu(self.tr(zh, en))
             .children(|ui| self.items(ui, items));
     }
+    pub(crate) fn recent_file_label(&self, path: &std::path::Path) -> String {
+        use unicode_segmentation::UnicodeSegmentation;
+        let name = if self.prefs.recent_full_path {
+            crate::appearance_io::display_path(path)
+        } else {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let limit = self.prefs.recent_label_max;
+        if limit == 0 || name.graphemes(true).count() <= limit {
+            return name;
+        }
+        let mut text: String = name.graphemes(true).take(limit.saturating_sub(1)).collect();
+        text.push('…');
+        text
+    }
+
+    fn recent_file_items(&mut self, ui: &mut Ui<'_>) {
+        for path in self.prefs.recent.clone() {
+            if ui.menu_item(self.recent_file_label(&path)).clicked() {
+                self.open_path(&path);
+            }
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(self.tr("清空最近文件", "Clear Recent Files"))
+            .clicked()
+        {
+            self.prefs.recent.clear();
+            self.changed_settings = true;
+        }
+    }
+
     fn menu_at(&mut self, ui: &mut Ui<'_>, group: usize) {
         match group {
             0 => {
@@ -340,28 +383,14 @@ impl Editor {
                 self.items(ui, &[LoadSession, SaveSession]);
                 ui.menu_separator();
                 self.items(ui, &[Print]);
-                ui.submenu(self.tr("最近打开", "Recent Files"))
-                    .disabled(self.prefs.recent.is_empty())
-                    .children(|ui| {
-                        for p in self.prefs.recent.clone() {
-                            let label = if self.prefs.recent_full_path {
-                                crate::appearance_io::display_path(&p)
-                            } else {
-                                p.file_name()
-                                    .unwrap_or(p.as_os_str())
-                                    .to_string_lossy()
-                                    .into_owned()
-                            };
-                            if ui.menu_item(label).clicked() {
-                                self.open_path(&p);
-                            }
-                        }
-                        ui.menu_separator();
-                        if ui.menu_item(self.tr("清空列表", "Clear List")).clicked() {
-                            self.prefs.recent.clear();
-                            self.changed_settings = true;
-                        }
-                    });
+                if self.prefs.recent_in_submenu {
+                    ui.submenu(self.tr("最近打开", "Recent Files"))
+                        .disabled(self.prefs.recent.is_empty())
+                        .children(|ui| self.recent_file_items(ui));
+                } else if !self.prefs.recent.is_empty() {
+                    ui.menu_separator();
+                    self.recent_file_items(ui);
+                }
                 ui.menu_separator();
                 self.items(ui, &[Exit]);
             }
@@ -756,10 +785,11 @@ impl Editor {
             );
             for i in members.iter().copied().take(22) {
                 let tab = &self.tabs[i];
+                let name = self.visible_tab_name(i);
                 let label = if tab.dirty() {
-                    format!("*{}", tab.name)
+                    format!("*{name}")
                 } else {
-                    tab.name.clone()
+                    name.into_owned()
                 };
                 if ui.menu_item(label).checked(i == self.current).clicked() {
                     if let Some(side) = pane {

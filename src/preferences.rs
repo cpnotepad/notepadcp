@@ -124,6 +124,7 @@ impl Preferences {
         }
         self.edge_column = self.edge_column.min(400);
         self.recent_limit = self.recent_limit.min(50);
+        self.recent_label_max = self.recent_label_max.min(512);
         self.recent.truncate(self.recent_limit);
         self.folder_mode = self.folder_mode.min(2);
         self.new_eol = self.new_eol.filter(|&n| n <= 2);
@@ -536,6 +537,11 @@ impl Editor {
                                     .w(100)
                                     .small()
                                     .changed();
+                                check!(
+                                    copy_cut_line,
+                                    "无选区时复制或剪切整行",
+                                    "Copy or cut the current line without a selection"
+                                );
                                 surface_changed |= ui
                                     .checkbox(
                                         &mut self.prefs.keep_right_click_selection,
@@ -600,6 +606,16 @@ impl Editor {
                                 ui.text(t("只应用于新文档。", "Only applies to new documents."))
                                     .muted()
                                     .text_sm();
+                                check!(
+                                    blank_tab_at_startup,
+                                    "启动时额外创建一个空白标签",
+                                    "Open an additional blank tab at startup"
+                                );
+                                check!(
+                                    untitled_first_line,
+                                    "用首行作为未命名标签的名称",
+                                    "Use first line as the untitled tab name"
+                                );
                             }
                             7 => {
                                 let modes = [
@@ -628,6 +644,17 @@ impl Editor {
                                     0usize..=50,
                                     "最近文件数量（0 不保留）",
                                     "Recent files limit (0: disabled)"
+                                );
+                                check!(
+                                    recent_in_submenu,
+                                    "在最近文件子菜单中显示",
+                                    "Show recent files in a submenu"
+                                );
+                                number!(
+                                    recent_label_max,
+                                    0usize..=512,
+                                    "菜单标签长度（0 不限制）",
+                                    "Recent file label length (0: no limit)"
                                 );
                                 check!(
                                     recent_full_path,

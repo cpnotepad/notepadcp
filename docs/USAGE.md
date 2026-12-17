@@ -95,6 +95,14 @@ When opening an old document, NotepadCP recognizes Unicode BOMs, then tries UTF-
 
 **Auto-Completion → Auto-insert matching pairs** can insert chosen bracket or quote pairs, three custom one-character pairs, or closing HTML/XML tags as you type. These options start disabled. Pairing works at a single insertion caret, checks the surrounding text, and is undone in one step. Paste and IME composition stay literal.
 
+Use **New Document** preferences to add one separate blank tab at startup or
+derive untitled labels from the first line. **Rename…** on an untitled tab
+changes just its display name and overrides the first-line label. Leave it
+blank to restore automatic naming. Neither setting chooses a save path.
+**Editing 2** can disable line copy/cut when there is no selection.
+**Recent Files** can appear inline or in a submenu; shortening its labels
+doesn't change the underlying paths.
+
 ## When an open file changes elsewhere
 
 In **Settings → Preferences → Miscellaneous**, choose whether to check the active file, all open files, or none. When a local file changes, keep your open copy or reload from disk. Silent reload is optional and never replaces unsaved edits. You can also move the visible caret to the end on reload. Large, remote or unsupported files still use manual **File → Reload**.

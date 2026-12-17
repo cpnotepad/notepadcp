@@ -282,7 +282,7 @@ impl Editor {
         let widest = targets
             .iter()
             .filter_map(|t| self.document_index(t.id))
-            .map(|index| self.tabs[index].name.chars().count())
+            .map(|index| self.visible_tab_name(index).chars().count())
             .max()
             .unwrap_or(0);
         let width =
@@ -314,15 +314,16 @@ impl Editor {
                         continue;
                     };
                     let tab = &self.tabs[index];
+                    let name = self.visible_tab_name(index);
                     let label = match target.pane {
                         Some(pane) if tab.clone_view.is_some() => format!(
                             "{}{}  [{} {}]",
                             if tab.dirty() { "* " } else { "" },
-                            tab.name,
+                            name,
                             if english { "view" } else { "视图" },
                             pane + 1,
                         ),
-                        _ => format!("{}{}", if tab.dirty() { "* " } else { "" }, tab.name),
+                        _ => format!("{}{}", if tab.dirty() { "* " } else { "" }, name),
                     };
                     let mut label = label;
                     if self
@@ -345,7 +346,7 @@ impl Editor {
                     if shortened.next().is_some() {
                         label.push('…');
                     }
-                    let caption = tab.caption();
+                    let caption = self.visible_tab_caption(index);
                     ui.key((target.id, target.pane), |ui| {
                         let button = ui.button(&label).small().w_fill().aria_label(&caption);
                         let chosen = rows.start + offset == selected;

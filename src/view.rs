@@ -488,7 +488,7 @@ impl Editor {
 
     pub fn document_area(&mut self, ui: &mut Ui<'_>, pane: usize, w: Sizing) {
         let index = self.pane_index(pane);
-        let name = &self.tabs[index].name;
+        let name = self.visible_tab_name(index);
         let resp = ui
             .custom_area(pane as u32, w, Sizing::FILL)
             .opaque()
