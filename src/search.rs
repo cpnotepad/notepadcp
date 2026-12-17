@@ -320,6 +320,9 @@ impl Editor {
                             .placeholder(t("输入要查找的内容", "Find what"))
                             .aria_label(t("查找内容", "Find what"))
                             .response();
+                        if input.changed() {
+                            self.search.feedback.clear();
+                        }
                         if focus {
                             ui.focus(&input);
                             if !self.search.value.is_empty() {
@@ -599,6 +602,7 @@ impl Editor {
     }
 
     pub(crate) fn set_selection_scope(&mut self, enabled: bool) {
+        self.search.feedback.clear();
         if !enabled {
             self.search.selection_scope = None;
             return;
@@ -632,10 +636,14 @@ impl Editor {
                 Some(s.range.clone())
             }
             _ => {
-                self.notify(self.tr(
-                    "所选范围已失效，请重新选择后启用，或取消仅限所选内容",
-                    "Selection expired. Select again and re-enable, or turn off In selection.",
-                ));
+                let label = self
+                    .tr(
+                        "所选范围已失效，请重新选择后启用，或取消仅限所选内容",
+                        "Selection expired. Select again and re-enable, or turn off In selection.",
+                    )
+                    .to_string();
+                self.search.feedback = label.clone();
+                self.notify(label);
                 None
             }
         }
@@ -719,19 +727,21 @@ impl Editor {
         let Some((_, options, r)) = self.checked_query(true) else {
             return;
         };
-        let scope = if mark {
-            let Some(range) = self.scoped_range() else {
+        let (ranges, hits, truncated) = if mark {
+            let Some(scope) = self.scoped_range() else {
                 return;
             };
-            range
+            let (ranges, truncated) = bounded_in(self.doc().text(), &r, options, scope);
+            (ranges, vec![], truncated)
         } else {
-            0..self.doc().text().len()
+            let (hits, truncated) = buffer_hits(self.tab(), &r, options, LOCAL_MAX);
+            (vec![], hits, truncated)
         };
-        let (ranges, truncated) = bounded_in(self.doc().text(), &r, options, scope);
+        let count = ranges.len() + hits.len();
         let mut label = if self.prefs.english {
-            format!("{} matches in current document", ranges.len())
+            format!("{count} matches in current document")
         } else {
-            format!("当前文档有 {} 个匹配项", ranges.len())
+            format!("当前文档有 {count} 个匹配项")
         };
         if truncated {
             label.push_str(self.tr(" · 结果已截断", " · Results truncated"));
@@ -755,11 +765,11 @@ impl Editor {
             self.notify(label);
             return;
         }
-        let (hits, _) = buffer_hits(self.tab(), &r, options, LOCAL_MAX);
         self.show_buffer_hits(hits, label);
     }
 
     pub(crate) fn replace_query(&mut self, all: bool) {
+        self.search.feedback.clear();
         if self.tab().read_only {
             self.notify(self.tr("此文档为只读", "Document is read-only"));
             return;
