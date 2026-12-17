@@ -5,12 +5,12 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Official section | Implemented | Deferred or distinct |
 |---|---|---|
 | General | Interface language, status bar, full path in title | More translations, document list options, menu hiding and Windows-specific options |
-| Toolbar | Visibility | Size presets, custom button sets and ordering |
-| Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, close buttons | Vertical and multiline bars, inactive coloring, double/middle-click options |
+| Toolbar | Visibility and theme default, compact or large size | Custom button sets and ordering |
+| Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, optional close buttons, independently configurable middle/double-click close | Vertical and multiline bars, inactive coloring |
 | Editing / Editing 1 | Font size, tab width/spaces, automatic indentation, editor already supports multi-editing | Per-language editing overrides; general virtual space |
 | Editing 2 | Wrapping, current-line fill, adjustable caret blink including steady mode | Caret width and shape choices, additional scrolling behavior |
 | Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
-| Margins/Border/Edge | Line numbers, whitespace and indentation guides, existing bookmark/fold margins | Long-line rulers and policy-based edge shading |
+| Margins/Border/Edge | Line numbers, whitespace and indentation guides, optional bookmark/fold margins and a visual-column ruler | Multiple rulers and policy-based edge shading |
 | New Document | Default line endings, encoding and syntax mode, only for new files | Encode ANSI as UTF-8 fallback setting and last-used-language behavior |
 | Default Directory | Current document/workspace, last successful open/save folder or existing configured absolute path | No working-directory side effects |
 | Recent Files History | Bounded size, 0 disables, filename/full path, clear history | Alternative numbering and sub-menu placement |

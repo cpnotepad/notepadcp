@@ -20,6 +20,16 @@ const BAR: f32 = 13.;
 const PAD: f32 = 5.;
 const FOLD: f32 = 16.;
 const MARK: f32 = 16.;
+fn bookmark_width(p: &Preferences) -> f32 {
+    if p.bookmark_margin { MARK } else { 0. }
+}
+fn fold_width(p: &Preferences) -> f32 {
+    if p.fold_margin { FOLD } else { 0. }
+}
+fn edge_position(column: usize, text_start: f32, cell: f32, body: Rect) -> Option<f32> {
+    let x = text_start + column as f32 * cell;
+    (column != 0 && x >= body.x && x < body.x + body.w).then_some(x)
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Row {
@@ -220,8 +230,8 @@ impl View {
             (doc.line_count().to_string().len().max(3) as f32 * self.cell + 9.).ceil()
         } else {
             0.
-        } + MARK
-            + FOLD;
+        } + bookmark_width(prefs)
+            + fold_width(prefs);
         self.rect = rect;
         let cols = if prefs.wrap {
             ((rect.w - self.gutter - PAD * 2. - BAR) / self.cell)
@@ -724,10 +734,10 @@ impl Editor {
                         Drag::Horizontal(grab)
                     });
                 }
-            } else if x < v.gutter - FOLD - MARK {
+            } else if x < v.gutter - fold_width(&self.prefs) - bookmark_width(&self.prefs) {
                 let _ = d.set_selection(d.line_start(row.line), d.line_start(row.line + 1));
                 v.drag = Some(Drag::Lines(row.line));
-            } else if x < v.gutter - FOLD {
+            } else if x < v.gutter - fold_width(&self.prefs) {
                 d.toggle_bookmark(row.line);
             } else if x < v.gutter {
                 if v.regions.contains_key(&row.line) {
@@ -855,7 +865,15 @@ impl Editor {
         let last = (first + v.visible() + 2).min(v.count(d));
         f.rect(area, sk.paper);
         f.rect(gutter, sk.gutter);
-        f.rect(Rect::new(left - 1., area.y, 1., body.h), sk.line);
+        if v.gutter > 0. {
+            f.rect(Rect::new(left - 1., area.y, 1., body.h), sk.line);
+        }
+        if let Some(x) = edge_position(self.prefs.edge_column, text_start, v.cell, body) {
+            f.rect(
+                Rect::new(x, area.y, 1., body.h),
+                sk.paper.mix(sk.accent, 0.23),
+            );
+        }
         f.within(Rect::new(area.x, area.y, area.w, body.h), |f| {
             for n in first..last {
                 let r = v.row(d, n);
@@ -877,10 +895,20 @@ impl Editor {
                     };
                     f.rect(Rect::new(left, y, body.w, v.height), color);
                 }
+                if self.prefs.mark_current
+                    && current
+                    && let Some(x) = edge_position(self.prefs.edge_column, text_start, v.cell, body)
+                {
+                    f.rect(Rect::new(x, y, 1., v.height), sk.paper.mix(sk.accent, 0.28));
+                }
                 if first_segment {
                     if self.prefs.numbers {
                         let num = (r.line + 1).to_string();
-                        let num_x = left - FOLD - MARK - 5. - f.measure(line_font, &num);
+                        let num_x = left
+                            - fold_width(&self.prefs)
+                            - bookmark_width(&self.prefs)
+                            - 5.
+                            - f.measure(line_font, &num);
                         f.text(
                             line_font,
                             (num_x, baseline),
@@ -889,9 +917,14 @@ impl Editor {
                             gutter,
                         );
                     }
-                    if d.bookmarks().contains(&r.line) {
+                    if self.prefs.bookmark_margin && d.bookmarks().contains(&r.line) {
                         f.rounded(
-                            Rect::new(left - FOLD - MARK + 2., y + (v.height - 11.) / 2., 11., 11.),
+                            Rect::new(
+                                left - fold_width(&self.prefs) - MARK + 2.,
+                                y + (v.height - 11.) / 2.,
+                                11.,
+                                11.,
+                            ),
                             6.,
                             if sk.classic && !sk.dark {
                                 Color::hex(0x1974dd)
@@ -900,7 +933,7 @@ impl Editor {
                             },
                         );
                     }
-                    if v.regions.contains_key(&r.line) {
+                    if self.prefs.fold_margin && v.regions.contains_key(&r.line) {
                         let x = left - FOLD + 2.;
                         let top = (y + (v.height - 11.) / 2.).round();
                         f.rounded(Rect::new(x, top, 11., 11.), 1., sk.margin);
@@ -1189,5 +1222,20 @@ mod tests {
         let mut rows = vec![];
         project("", 4, 1, 12, 3, &mut rows);
         assert_eq!((rows[0].line, rows[0].start, rows[0].end), (1, 12, 12));
+    }
+}
+
+#[cfg(test)]
+mod preference_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn edge_column_uses_scrolled_visual_columns_and_clips_outside_pane() {
+        let area = Rect::new(100., 10., 400., 200.);
+        assert_eq!(edge_position(0, 110., 8., area), None);
+        assert_eq!(edge_position(40, 110., 8., area), Some(430.));
+        assert_eq!(edge_position(80, 110., 8., area), None);
+        assert_eq!(edge_position(40, 20., 8., area), Some(340.));
+        assert_eq!(edge_position(2, 20., 8., area), None);
     }
 }

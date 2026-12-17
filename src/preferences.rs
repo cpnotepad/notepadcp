@@ -6,6 +6,8 @@ use std::path::Path;
 
 impl Preferences {
     pub(crate) fn validate_extra(&mut self) {
+        self.toolbar_size = self.toolbar_size.min(2);
+        self.edge_column = self.edge_column.min(400);
         self.recent_limit = self.recent_limit.min(50);
         self.recent.truncate(self.recent_limit);
         self.folder_mode = self.folder_mode.min(2);
@@ -115,9 +117,29 @@ impl Editor {
                             1 => self.theme_preferences(ui),
                             2 => {
                                 check!(toolbar, "显示工具栏", "Show toolbar");
+                                if self.prefs.toolbar {
+                                    ui.text(t("工具栏大小", "Toolbar size")).muted();
+                                    changed |= ui
+                                        .select(
+                                            &mut self.prefs.toolbar_size,
+                                            &[
+                                                (0, t("主题默认", "Theme default")),
+                                                (1, t("紧凑", "Compact")),
+                                                (2, t("大", "Large")),
+                                            ],
+                                        )
+                                        .changed();
+                                }
                                 check!(show_tabs, "显示标签栏", "Show tab bar");
                                 check!(tabs_bottom, "底部显示标签", "Place tabs at the bottom");
                                 check!(compact_tabs, "紧凑标签栏", "Compact tab bar");
+                                check!(
+                                    tab_close_button,
+                                    "显示标签关闭按钮",
+                                    "Show tab close buttons"
+                                );
+                                check!(tab_middle_close, "中键关闭标签", "Middle-click closes tab");
+                                check!(tab_double_close, "双击关闭标签", "Double-click closes tab");
                             }
                             3 => {
                                 number!(font_size, 8.0..=48.0, "编辑字号", "Editor font size");
@@ -137,6 +159,14 @@ impl Editor {
                             }
                             5 => {
                                 check!(numbers, "显示行号", "Show line numbers");
+                                check!(bookmark_margin, "书签边距", "Bookmark margin");
+                                check!(fold_margin, "折叠边距", "Fold margin");
+                                number!(
+                                    edge_column,
+                                    0usize..=400,
+                                    "列标尺（0 关闭）",
+                                    "Vertical edge column (0: hidden)"
+                                );
                                 check!(whitespace, "显示空白字符", "Show whitespace");
                                 check!(indent_guides, "显示缩进参考线", "Show indent guides");
                                 check!(highlight_word, "高亮所选词语", "Highlight selected word");

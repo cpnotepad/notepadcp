@@ -141,7 +141,17 @@ impl Editor {
     }
     pub fn toolbar(&mut self, ui: &mut Ui<'_>) {
         let skin = self.skin();
-        let h = if skin.classic { 24. } else { 29. };
+        let h = match self.prefs.toolbar_size {
+            1 => 22.,
+            2 => 36.,
+            _ => {
+                if skin.classic {
+                    24.
+                } else {
+                    29.
+                }
+            }
+        };
         let mut t = skin.ui;
         t.control_height_sm = h;
         let w = ui.window_size().0;
@@ -263,9 +273,12 @@ impl Editor {
             .iter()
             .copied()
             .find(|&(_, x, w)| at >= x && at < x + w);
-        self.tab_hover = hit
-            .filter(|_| resp.hovered())
-            .map(|(idx, x, w)| (idx, self.can_close_tab(idx) && at >= x + w - 23.));
+        self.tab_hover = hit.filter(|_| resp.hovered()).map(|(i, x, w)| {
+            (
+                i,
+                self.prefs.tab_close_button && self.can_close_tab(i) && at >= x + w - 23.,
+            )
+        });
         if resp.hovered() {
             if let Some((idx, close)) = self.tab_hover {
                 if close {
@@ -284,7 +297,7 @@ impl Editor {
             }
             if ui.input().pressed {
                 self.drag_tab = hit
-                    .filter(|&(_, x, w)| at < x + w - 23.)
+                    .filter(|&(_, x, w)| !self.prefs.tab_close_button || at < x + w - 23.)
                     .map(|(idx, _, _)| self.tabs[idx].id);
             }
             if resp.secondary_clicked()
@@ -293,7 +306,7 @@ impl Editor {
                 self.activate(i);
                 self.context_tab = i;
             }
-            if resp.clicked() || resp.middle_clicked() {
+            if resp.clicked() || (self.prefs.tab_middle_close && resp.middle_clicked()) {
                 if let Some((i, x, w)) = hit {
                     let origin = self
                         .drag_tab
@@ -304,7 +317,10 @@ impl Editor {
                     {
                         self.activate(from);
                         self.move_tab(from, i);
-                    } else if self.can_close_tab(i) && (resp.middle_clicked() || at >= x + w - 23.)
+                    } else if self.can_close_tab(i)
+                        && ((self.prefs.tab_middle_close && resp.middle_clicked())
+                            || (self.prefs.tab_double_close && resp.double_clicked())
+                            || (self.prefs.tab_close_button && at >= x + w - 23.))
                     {
                         self.activate(i);
                         self.command(ui, Cmd::Close);
@@ -391,7 +407,17 @@ impl Editor {
             };
             self.icons
                 .draw(f, id, sk.set, Rect::new(x + 7., mid - 7.5, 15., 15.), r);
-            let label = ellipsize(f, font, &tab.name, width - 49.);
+            let label = ellipsize(
+                f,
+                font,
+                &tab.name,
+                width
+                    - if self.prefs.tab_close_button {
+                        49.
+                    } else {
+                        30.
+                    },
+            );
             f.text(
                 font,
                 (x + 26., mid + 4.),
@@ -399,7 +425,7 @@ impl Editor {
                 if selected { sk.ink } else { sk.muted },
                 r,
             );
-            if self.can_close_tab(i) {
+            if self.prefs.tab_close_button && self.can_close_tab(i) {
                 if self.tab_hover == Some((i, true)) {
                     f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);
                 }

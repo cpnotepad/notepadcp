@@ -680,3 +680,34 @@ fn old_theme_profiles_and_flat_plugins_remain_usable() {
     assert!(dusky.palette(true).is_some());
     assert!(dusky.palette(false).is_none());
 }
+
+#[test]
+fn toolbar_scale_and_hidden_tab_controls_apply_to_real_surface() {
+    let mut s = Desktop::new(1024., 640.);
+    let compact = s.app.tab().view.rect.y;
+    s.app.prefs.toolbar_size = 2;
+    s.settle();
+    assert!(s.app.tab().view.rect.y > compact);
+    s.open("a.txt", "alpha");
+    s.open("b.txt", "beta");
+    s.settle();
+    let count = s.app.tabs.len();
+    let hit = s
+        .app
+        .tab_hits
+        .iter()
+        .find(|e| e.0 == s.app.current)
+        .copied()
+        .unwrap();
+    let top = s.app.tab().view.rect.y - 15.;
+    s.app.prefs.tab_close_button = false;
+    s.click(hit.1 + hit.2 - 11., top);
+    assert_eq!(s.app.tabs.len(), count);
+    s.app.prefs.tab_close_button = true;
+    s.click(hit.1 + hit.2 - 11., top);
+    assert_eq!(s.app.tabs.len(), count - 1);
+    s.app.prefs.edge_column = 60;
+    s.app.prefs.bookmark_margin = false;
+    s.app.prefs.fold_margin = false;
+    s.snapshot("preference-ruler");
+}
