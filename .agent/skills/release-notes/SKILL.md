@@ -37,8 +37,10 @@ to the intended series using `--tag-prefix`. Initial untagged version defaults t
   not the implementation churn. Group related commits; check duplicate/reverted
   work against the final source. Do not invent results, impact or translations.
 - The tool uses final changed paths and individual diffs, not commit prefix
-  alone. It filters clear docs/test/CI-only changes, narrowly recognized
-  formatting and exactly matched revert pairs; heuristics may retain doubtful
+  alone. It filters clear docs/test/CI-only changes, a standalone added SPDX
+  header, narrowly recognized formatting and exactly matched revert pairs.
+  Pure documentation about security or compatibility stays in REVIEW unless
+  the commit supplies a user-facing note or review adds one. Heuristics may retain doubtful
   edits and may miss whitespace semantics, merge resolutions or config changes.
   Review excluded changes if scopes differ. Retain material security,
   migration and compatibility information, even if one change also reformatted code.

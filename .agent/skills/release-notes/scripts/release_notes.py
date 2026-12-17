@@ -106,6 +106,20 @@ def audience(path):
     return "product"
 
 
+def license_header_only(repo,parent,sha,path):
+    if not parent or not path.endswith((".rs",".c",".h",".cpp",".go",".java",".cs")):
+        return False
+    before=git(repo,"show",f"{parent}:{path}",check=False)
+    after=git(repo,"show",f"{sha}:{path}",check=False)
+    line,newline,rest=after.stdout.partition(b"\n")
+    return (
+        before.returncode==0 and after.returncode==0 and newline==b"\n"
+        and rest==before.stdout
+        and re.fullmatch(rb"// SPDX-License-Identifier: [A-Za-z0-9.+-]+\r?",line)
+        is not None
+    )
+
+
 def safe_mechanical(repo,parent,sha,paths,subject):
     if not parent or not MECHANICAL.search(subject) or not paths:
         return False
@@ -210,13 +224,19 @@ def collect(repo,target,base,overrides):
         if e.sha in reversed_shas:
             continue
         surviving=e.paths & net
-        product={p for p in surviving if audience(p)=="product"}
+        product={
+            p for p in surviving
+            if audience(p)=="product" and not license_header_only(repo,e.parent,e.sha,p)
+        }
         important=bool(IMPORTANT.search(e.subject) or "BREAKING CHANGE:" in e.body)
         if not surviving and e.paths and not e.summaries:
             review.append((e.sha,"No surviving paths",e.subject))
             continue
-        if not product and not e.summaries and not important:
-            review.append((e.sha,"Maintenance only" if surviving else "No changes",e.subject))
+        if not product and not e.summaries:
+            reason="Maintenance only" if surviving else "No changes"
+            if important:
+                reason += "; review possible security/compatibility disclosure"
+            review.append((e.sha,reason,e.subject))
             continue
         if e.merge and not e.summaries:
             auto_merge=git(repo,"show","--remerge-diff","--format=",e.sha,"--",check=False)
