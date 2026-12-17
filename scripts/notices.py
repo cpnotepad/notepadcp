@@ -40,6 +40,18 @@ ACCESS_HASH = {('6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8', 'LICENSE-APACHE'): '
 ACCESS_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "LICENSE.chromium", "AUTHORS")
 ACCESS_ARCHIVES = {}
 
+# Exact upstream license texts missing in the published Wasm interpreter archives.
+WASM_NOTICE_FILES = {
+    'wasmi': ('https://github.com/wasmi-labs/wasmi', '50ac76771d631f642e8c4c61bf44c99546024461', {'wasmi-LICENSE-APACHE': '9652697b338b70a9397c5cce10b62d5677c92f28a086d93469408bce6470bd1a', 'wasmi-LICENSE-MIT': 'd3a3a6ce6fec6621d6510a066681e1ce39bb83a3af50e12d95e6be8a43d3808d'}),
+    'wasm-tools': ('https://github.com/bytecodealliance/wasm-tools', 'e66235859a6ec0502bf6f9dcc358953eda4cafcc', {'wasm-tools-LICENSE-APACHE': '954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76', 'wasm-tools-LICENSE-Apache-2.0_WITH_LLVM-exception': '2f213ec6b1355dc841dc489c9e7ce1dddd07611df474efcf61b8a960797398e9'}),
+}
+WASM_NOTICE_PACKAGES = {
+    **{(name, "0.46.0"): "wasmi" for name in
+       ("wasmi", "wasmi_core", "wasmi_ir", "wasmi_collections")},
+    ("wasmparser", "0.228.0"): "wasm-tools",
+}
+
+
 def upstream_archive(commit):
     if commit not in ACCESS_ARCHIVES:
         url = f"https://codeload.github.com/AccessKit/accesskit/tar.gz/{commit}"
@@ -133,6 +145,20 @@ class Notices:
             yield f"  {filename} (exact upstream revision {commit}): {key}"
         yield "  Chromium-derived portions retain the BSD-style terms in LICENSE.chromium."
 
+    def wasm_notice(self, pkg, family):
+        root = Path(pkg["manifest_path"]).parent
+        repo, commit, files = WASM_NOTICE_FILES[family]
+        vcs = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))
+        if commit != vcs["git"]["sha1"]:
+            raise ValueError(f"Unexpected Wasm source revision for {pkg['name']}")
+        for filename, expected in files.items():
+            text = (ROOT / "scripts" / "wasm-notices" / filename).read_text(encoding="utf-8")
+            digest = self.add(text)
+            if digest != expected:
+                raise ValueError(f"Wasm license digest mismatch for {filename}")
+            original = filename.removeprefix(family + "-")
+            yield f"  {repo}/blob/{commit}/{original}: {digest}"
+
     def registry(self, pkg, fetch, targets):
         name = f'{pkg["name"]} {pkg["version"]}'
         root = Path(pkg["manifest_path"]).parent
@@ -157,6 +183,8 @@ class Notices:
             for path in files:
                 key = self.add(path.read_text(encoding="utf-8-sig"))
                 yield f"  {path.relative_to(root).as_posix()}: {key}"
+        elif family := WASM_NOTICE_PACKAGES.get((pkg["name"], pkg["version"])):
+            yield from self.wasm_notice(pkg, family)
         else:
             yield from self.accesskit(pkg, fetch)
 
