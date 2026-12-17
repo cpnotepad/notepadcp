@@ -1,0 +1,567 @@
+//! Data-only plugin API. Manifests never execute code or resolve resource paths.
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+pub const MAX_HIGHLIGHT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PLUGINS: usize = 64;
+const MAX_RANGES: usize = 100_000;
+const CORE: &str = include_str!("../../../plugins/notepadcp-core-themes.json");
+const THEMES: &str = include_str!("../../../plugins/notepadcp-themes.json");
+const SYNTAX: &str = include_str!("../../../plugins/notepadcp-syntax.json");
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    pub background: u32,
+    pub foreground: u32,
+    pub selection: u32,
+    pub gutter_background: u32,
+    pub gutter_foreground: u32,
+    pub caret: u32,
+    pub keyword: u32,
+    pub comment: u32,
+    pub string: u32,
+    pub number: u32,
+    pub markup: u32,
+    pub accent: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenKind {
+    Keyword,
+    Comment,
+    String,
+    Number,
+    Markup,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Highlight {
+    pub range: Range<usize>,
+    pub kind: TokenKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginError(pub String);
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PluginError {}
+fn error(s: impl Into<String>) -> PluginError {
+    PluginError(s.into())
+}
+impl From<std::io::Error> for PluginError {
+    fn from(e: std::io::Error) -> Self {
+        error(e.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Language {
+    id: String,
+    extensions: Vec<String>,
+    #[serde(default)]
+    keywords: BTreeSet<String>,
+    #[serde(default)]
+    case_insensitive: bool,
+    #[serde(default)]
+    line_comments: Vec<String>,
+    #[serde(default)]
+    block_comments: Vec<[String; 2]>,
+    #[serde(default)]
+    quotes: Vec<String>,
+    #[serde(default)]
+    markup: bool,
+    #[serde(default)]
+    markdown: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    api_version: u32,
+    id: String,
+    name: String,
+    version: String,
+    permissions: BTreeSet<String>,
+    #[serde(default)]
+    themes: Vec<Theme>,
+    #[serde(default)]
+    languages: Vec<Language>,
+}
+
+fn id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_' | b'.')
+        })
+}
+fn label(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 100 && !s.chars().any(char::is_control)
+}
+fn marker(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 16 && !s.chars().any(char::is_whitespace)
+}
+
+impl Manifest {
+    fn parse(bytes: &[u8]) -> Result<Self, PluginError> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(error("manifest exceeds 256 KiB"));
+        }
+        let mut m: Self =
+            serde_json::from_slice(bytes).map_err(|e| error(format!("invalid manifest: {e}")))?;
+        if m.api_version != 1 || !id(&m.id) || !label(&m.name) || !label(&m.version) {
+            return Err(error("expected API version 1, valid id, name and version"));
+        }
+        let required: BTreeSet<String> = [
+            (!m.themes.is_empty()).then_some("themes"),
+            (!m.languages.is_empty()).then_some("syntax"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+        if required.is_empty() || required != m.permissions {
+            return Err(error(
+                "permissions must exactly match contributions: themes, syntax",
+            ));
+        }
+        if m.themes.len() > 32 || m.languages.len() > 64 {
+            return Err(error("too many contributions"));
+        }
+        let mut themes = BTreeSet::new();
+        for t in &m.themes {
+            if !id(&t.id)
+                || !label(&t.name)
+                || !themes.insert(&t.id)
+                || [
+                    t.background,
+                    t.foreground,
+                    t.selection,
+                    t.gutter_background,
+                    t.gutter_foreground,
+                    t.caret,
+                    t.keyword,
+                    t.comment,
+                    t.string,
+                    t.number,
+                    t.markup,
+                    t.accent,
+                ]
+                .iter()
+                .any(|&n| n > 0xffffff)
+            {
+                return Err(error(
+                    "invalid/duplicate theme or RGB outside 0x000000..0xffffff",
+                ));
+            }
+        }
+        let mut languages = BTreeSet::new();
+        let mut extensions = BTreeSet::new();
+        for l in &mut m.languages {
+            if !id(&l.id)
+                || !languages.insert(l.id.clone())
+                || l.extensions.is_empty()
+                || l.extensions.len() > 64
+                || l.extensions
+                    .iter()
+                    .any(|e| !id(e) || e.contains('.') || !extensions.insert(e.clone()))
+                || l.keywords.len() > 4096
+                || l.keywords
+                    .iter()
+                    .any(|k| k.is_empty() || k.len() > 64 || !k.chars().all(word))
+                || l.line_comments.len() > 8
+                || !l.line_comments.iter().all(|s| marker(s))
+                || l.block_comments.len() > 8
+                || !l.block_comments.iter().flatten().all(|s| marker(s))
+                || l.quotes.len() > 8
+                || !l.quotes.iter().all(|s| marker(s))
+            {
+                return Err(error("invalid language, extension, keyword or delimiter"));
+            }
+            if l.case_insensitive {
+                l.keywords = l.keywords.iter().map(|k| k.to_ascii_lowercase()).collect();
+            }
+            l.line_comments.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            l.block_comments
+                .sort_by_key(|s| std::cmp::Reverse(s[0].len()));
+            l.quotes.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        }
+        Ok(m)
+    }
+}
+
+struct Entry {
+    manifest: Manifest,
+    enabled: bool,
+    file: Option<PathBuf>,
+}
+#[derive(Clone, Debug)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub permissions: BTreeSet<String>,
+    pub enabled: bool,
+    pub builtin: bool,
+}
+pub struct LanguageInfo<'a> {
+    pub id: &'a str,
+    pub extensions: &'a [String],
+}
+pub struct PluginManager {
+    plugins: BTreeMap<String, Entry>,
+}
+impl Default for PluginManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PluginManager {
+    pub fn new() -> Self {
+        let mut plugins = BTreeMap::new();
+        for text in [CORE, THEMES, SYNTAX] {
+            let manifest =
+                Manifest::parse(text.as_bytes()).expect("official manifest must validate");
+            plugins.insert(
+                manifest.id.clone(),
+                Entry {
+                    manifest,
+                    enabled: true,
+                    file: None,
+                },
+            );
+        }
+        Self { plugins }
+    }
+    pub fn plugins(&self) -> impl Iterator<Item = PluginInfo> + '_ {
+        self.plugins.values().map(|e| PluginInfo {
+            id: e.manifest.id.clone(),
+            name: e.manifest.name.clone(),
+            version: e.manifest.version.clone(),
+            permissions: e.manifest.permissions.clone(),
+            enabled: e.enabled,
+            builtin: e.file.is_none(),
+        })
+    }
+    pub fn themes(&self) -> impl Iterator<Item = &Theme> {
+        self.plugins
+            .values()
+            .filter(|p| p.enabled)
+            .flat_map(|e| e.manifest.themes.iter())
+    }
+    pub fn theme(&self, id: &str) -> Option<&Theme> {
+        self.themes().find(|t| t.id == id)
+    }
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if id == "notepadcp-core-themes" && !enabled {
+            return false;
+        }
+        if let Some(e) = self.plugins.get_mut(id) {
+            e.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn language_for_path(&self, path: &Path) -> Option<&str> {
+        self.language(path).map(|l| l.id.as_str())
+    }
+    pub fn detect_language(&self, path: &Path) -> Option<&str> {
+        self.language_for_path(path)
+    }
+    pub fn languages(&self) -> impl Iterator<Item = LanguageInfo<'_>> {
+        self.plugins
+            .values()
+            .filter(|e| e.enabled)
+            .flat_map(|e| &e.manifest.languages)
+            .map(|l| LanguageInfo {
+                id: &l.id,
+                extensions: &l.extensions,
+            })
+    }
+    pub fn highlight_language(&self, id: &str, text: &str) -> Vec<Highlight> {
+        self.plugins
+            .values()
+            .filter(|e| e.enabled)
+            .flat_map(|e| &e.manifest.languages)
+            .find(|l| l.id == id)
+            .map(|l| scan(l, text))
+            .unwrap_or_default()
+    }
+    fn language(&self, path: &Path) -> Option<&Language> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        self.plugins
+            .values()
+            .filter(|e| e.enabled)
+            .flat_map(|e| &e.manifest.languages)
+            .find(|l| l.extensions.contains(&extension))
+    }
+    pub fn highlight(&self, path: &Path, text: &str) -> Vec<Highlight> {
+        self.language(path)
+            .map(|l| scan(l, text))
+            .unwrap_or_default()
+    }
+    fn check_add(&self, m: &Manifest) -> Result<(), PluginError> {
+        if self.plugins.len() >= MAX_PLUGINS {
+            return Err(error("plugin count limit reached"));
+        }
+        if self.plugins.contains_key(&m.id) {
+            return Err(error(format!("duplicate plugin id: {}", m.id)));
+        }
+        if self.plugins.values().any(|e| {
+            e.manifest
+                .themes
+                .iter()
+                .any(|t| m.themes.iter().any(|x| x.id == t.id))
+        }) {
+            return Err(error("theme id already registered"));
+        }
+        if self.plugins.values().any(|e| {
+            e.manifest
+                .languages
+                .iter()
+                .any(|l| m.languages.iter().any(|x| x.id == l.id))
+        }) {
+            return Err(error("language id already registered"));
+        }
+        Ok(())
+    }
+    /// Load *.json in deterministic path order. Missing directory is not an error.
+    /// The existing registry is not cleared. Identical packaged official copies are skipped.
+    pub fn load_dir(&mut self, dir: &Path) -> Vec<PluginError> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
+            Err(e) => return vec![e.into()],
+        };
+        let mut errors = vec![];
+        let mut paths = vec![];
+        for entry in entries.take(256) {
+            match entry {
+                Ok(e) if e.path().extension().is_some_and(|s| s == "json") => paths.push(e.path()),
+                Ok(_) => {}
+                Err(e) => errors.push(e.into()),
+            }
+        }
+        paths.sort();
+        for path in paths {
+            let result = (|| {
+                let bytes = read_manifest(&path)?;
+                if [CORE, THEMES, SYNTAX]
+                    .iter()
+                    .any(|&s| s.as_bytes() == bytes)
+                {
+                    return Ok(());
+                }
+                let manifest = Manifest::parse(&bytes)?;
+                self.check_add(&manifest)?;
+                self.plugins.insert(
+                    manifest.id.clone(),
+                    Entry {
+                        manifest,
+                        enabled: true,
+                        file: Some(path.clone()),
+                    },
+                );
+                Ok::<_, PluginError>(())
+            })();
+            if let Err(e) = result {
+                errors.push(error(format!("{}: {e}", path.display())));
+            }
+        }
+        errors
+    }
+    /// Validate and copy a selected JSON manifest into the user plugin directory.
+    /// Existing files are never overwritten.
+    pub fn install(&mut self, source: &Path, dir: &Path) -> Result<String, PluginError> {
+        let bytes = read_manifest(source)?;
+        let manifest = Manifest::parse(&bytes)?;
+        self.check_add(&manifest)?;
+        fs::create_dir_all(dir)?;
+        let name = manifest.id.clone();
+        let path = dir.join(format!("plugin-{name}.json"));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(e) = result {
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+        self.plugins.insert(
+            name.clone(),
+            Entry {
+                manifest,
+                enabled: true,
+                file: Some(path),
+            },
+        );
+        Ok(name)
+    }
+    /// Remove an installed manifest; built-ins are protected from removal.
+    pub fn uninstall(&mut self, id: &str) -> Result<(), PluginError> {
+        let path = self
+            .plugins
+            .get(id)
+            .and_then(|e| e.file.as_ref())
+            .ok_or_else(|| error("unknown plugin or protected built-in"))?;
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.plugins.remove(id);
+        Ok(())
+    }
+}
+
+fn read_manifest(path: &Path) -> Result<Vec<u8>, PluginError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err(error(
+            "plugin must be a regular file no larger than 256 KiB",
+        ));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(error("manifest exceeds 256 KiB"));
+    }
+    Ok(bytes)
+}
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+fn scan(l: &Language, text: &str) -> Vec<Highlight> {
+    let mut out = Vec::new();
+    if text.len() > MAX_HIGHLIGHT_BYTES {
+        return out;
+    }
+    let mut i = 0;
+    let mut inside_tag = false;
+    while i < text.len() && out.len() < MAX_RANGES {
+        let rest = &text[i..];
+        let ch = rest.chars().next().unwrap();
+        let line_end = || rest.find('\n').unwrap_or(rest.len());
+        let token = if let Some(pair) = l.block_comments.iter().find(|p| rest.starts_with(&p[0])) {
+            let n = pair[0].len();
+            Some((
+                rest[n..]
+                    .find(&pair[1])
+                    .map_or(rest.len(), |end| n + end + pair[1].len()),
+                TokenKind::Comment,
+            ))
+        } else if l.line_comments.iter().any(|s| rest.starts_with(s)) {
+            Some((line_end(), TokenKind::Comment))
+        } else if l.markup && ch == '<' {
+            inside_tag = true;
+            let mut end = 1;
+            if rest[1..].starts_with(['/', '!', '?']) {
+                end += 1;
+            }
+            end += rest[end..]
+                .chars()
+                .take_while(|&c| word(c) || matches!(c, '-' | ':'))
+                .map(char::len_utf8)
+                .sum::<usize>();
+            Some((end, TokenKind::Markup))
+        } else if l.markup && ch == '>' && inside_tag {
+            inside_tag = false;
+            Some((1, TokenKind::Markup))
+        } else if l.markdown
+            && (i == 0 || text.as_bytes()[i - 1] == b'\n')
+            && (rest.starts_with("# ") || rest.starts_with("##") || rest.starts_with("```"))
+        {
+            Some((line_end(), TokenKind::Markup))
+        } else if let Some(q) = l
+            .quotes
+            .iter()
+            .find(|q| (!l.markup || inside_tag) && rest.starts_with(q.as_str()))
+        {
+            let mut n = q.len();
+            while n < rest.len() {
+                let tail = &rest[n..];
+                if tail.starts_with(q.as_str()) {
+                    n += q.len();
+                    break;
+                }
+                let c = tail.chars().next().unwrap();
+                if c == '\n' && q.len() == 1 && q != "`" {
+                    break;
+                }
+                n += c.len_utf8();
+                if c == '\\' {
+                    n += rest[n..].chars().next().map_or(0, char::len_utf8);
+                }
+            }
+            Some((n, TokenKind::String))
+        } else if ch.is_ascii_digit() && (!l.markup || inside_tag) {
+            let mut end = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+                .count();
+            if rest[..end].ends_with(['e', 'E'])
+                && rest[end..].starts_with(['-', '+'])
+                && rest.as_bytes().get(end + 1).is_some_and(u8::is_ascii_digit)
+            {
+                end += 1 + rest[end + 1..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+            }
+            Some((end, TokenKind::Number))
+        } else if word(ch) {
+            let end = rest
+                .chars()
+                .take_while(|&c| word(c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+            let name = &rest[..end];
+            let matches = if l.case_insensitive {
+                l.keywords.contains(&name.to_ascii_lowercase())
+            } else {
+                l.keywords.contains(name)
+            };
+            if matches {
+                Some((end, TokenKind::Keyword))
+            } else {
+                i += end;
+                continue;
+            }
+        } else {
+            None
+        };
+        if let Some((len, kind)) = token {
+            out.push(Highlight {
+                range: i..i + len,
+                kind,
+            });
+            i += len;
+        } else {
+            i += ch.len_utf8();
+        }
+    }
+    out
+}

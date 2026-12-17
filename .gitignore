@@ -1,0 +1,14 @@
+target/
+dist/
+*.pdb
+*.exe
+*.msi
+*.lnk
+.DS_Store
+.vscode/
+.idea/
+*.bak
+*.tmp
+**/__pycache__/
+
+/crates/*/Cargo.lock

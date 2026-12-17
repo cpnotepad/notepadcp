@@ -1,0 +1,27 @@
+{
+  "api_version": 1,
+  "id": "notepadcp-themes",
+  "name": "NotepadCP Themes",
+  "version": "1.0.0",
+  "permissions": [
+    "themes"
+  ],
+  "themes": [
+    {
+      "id": "solarized-dusk",
+      "name": "Solarized Dusk",
+      "background": 11062,
+      "foreground": 14870492,
+      "selection": 2379866,
+      "gutter_background": 472642,
+      "gutter_foreground": 10270132,
+      "caret": 16643811,
+      "keyword": 12953587,
+      "comment": 10532022,
+      "string": 12834933,
+      "number": 16766836,
+      "markup": 8249067,
+      "accent": 8443362
+    }
+  ]
+}

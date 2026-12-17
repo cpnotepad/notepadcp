@@ -1,0 +1,1045 @@
+{
+  "api_version": 1,
+  "id": "notepadcp-syntax",
+  "name": "NotepadCP Syntax",
+  "version": "1.0.0",
+  "permissions": [
+    "syntax"
+  ],
+  "languages": [
+    {
+      "id": "c",
+      "extensions": [
+        "c",
+        "h"
+      ],
+      "keywords": [
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "int",
+        "long",
+        "register",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "bool",
+        "true",
+        "false",
+        "nullptr"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "cpp",
+      "extensions": [
+        "cpp",
+        "cc",
+        "cxx",
+        "hpp",
+        "hh",
+        "hxx"
+      ],
+      "keywords": [
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "int",
+        "long",
+        "register",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "bool",
+        "true",
+        "false",
+        "nullptr",
+        "alignas",
+        "alignof",
+        "asm",
+        "catch",
+        "class",
+        "concept",
+        "constexpr",
+        "consteval",
+        "constinit",
+        "decltype",
+        "delete",
+        "explicit",
+        "friend",
+        "inline",
+        "namespace",
+        "new",
+        "noexcept",
+        "operator",
+        "private",
+        "protected",
+        "public",
+        "requires",
+        "template",
+        "this",
+        "throw",
+        "try",
+        "typename",
+        "using",
+        "virtual"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "rust",
+      "extensions": [
+        "rs"
+      ],
+      "keywords": [
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "Self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\""
+      ]
+    },
+    {
+      "id": "python",
+      "extensions": [
+        "py",
+        "pyw",
+        "pyi"
+      ],
+      "keywords": [
+        "and",
+        "as",
+        "assert",
+        "async",
+        "await",
+        "break",
+        "class",
+        "continue",
+        "def",
+        "del",
+        "elif",
+        "else",
+        "except",
+        "False",
+        "finally",
+        "for",
+        "from",
+        "global",
+        "if",
+        "import",
+        "in",
+        "is",
+        "lambda",
+        "None",
+        "nonlocal",
+        "not",
+        "or",
+        "pass",
+        "raise",
+        "return",
+        "True",
+        "try",
+        "while",
+        "with",
+        "yield",
+        "match",
+        "case"
+      ],
+      "line_comments": [
+        "#"
+      ],
+      "block_comments": [],
+      "quotes": [
+        "\"\"\"",
+        "'''",
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "javascript",
+      "extensions": [
+        "js",
+        "jsx",
+        "mjs",
+        "cjs"
+      ],
+      "keywords": [
+        "async",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "export",
+        "extends",
+        "false",
+        "finally",
+        "for",
+        "function",
+        "if",
+        "import",
+        "in",
+        "instanceof",
+        "let",
+        "new",
+        "null",
+        "of",
+        "return",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "undefined",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'",
+        "`"
+      ]
+    },
+    {
+      "id": "typescript",
+      "extensions": [
+        "ts",
+        "tsx",
+        "mts",
+        "cts"
+      ],
+      "keywords": [
+        "async",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "export",
+        "extends",
+        "false",
+        "finally",
+        "for",
+        "function",
+        "if",
+        "import",
+        "in",
+        "instanceof",
+        "let",
+        "new",
+        "null",
+        "of",
+        "return",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "undefined",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield",
+        "abstract",
+        "any",
+        "as",
+        "asserts",
+        "declare",
+        "enum",
+        "implements",
+        "infer",
+        "interface",
+        "is",
+        "keyof",
+        "module",
+        "namespace",
+        "never",
+        "private",
+        "protected",
+        "public",
+        "readonly",
+        "satisfies",
+        "type",
+        "unknown"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'",
+        "`"
+      ]
+    },
+    {
+      "id": "java",
+      "extensions": [
+        "java"
+      ],
+      "keywords": [
+        "abstract",
+        "assert",
+        "boolean",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "exports",
+        "extends",
+        "final",
+        "finally",
+        "float",
+        "for",
+        "if",
+        "implements",
+        "import",
+        "instanceof",
+        "int",
+        "interface",
+        "long",
+        "module",
+        "native",
+        "new",
+        "null",
+        "package",
+        "permits",
+        "private",
+        "protected",
+        "public",
+        "record",
+        "requires",
+        "return",
+        "sealed",
+        "short",
+        "static",
+        "strictfp",
+        "super",
+        "switch",
+        "synchronized",
+        "this",
+        "throw",
+        "throws",
+        "transient",
+        "try",
+        "var",
+        "void",
+        "volatile",
+        "while",
+        "yield",
+        "true",
+        "false"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "html",
+      "extensions": [
+        "html",
+        "htm",
+        "shtml"
+      ],
+      "keywords": [],
+      "line_comments": [],
+      "block_comments": [
+        [
+          "<!--",
+          "-->"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "markup": true
+    },
+    {
+      "id": "xml",
+      "extensions": [
+        "xml",
+        "svg",
+        "xhtml",
+        "xsd",
+        "plist"
+      ],
+      "keywords": [],
+      "line_comments": [],
+      "block_comments": [
+        [
+          "<!--",
+          "-->"
+        ],
+        [
+          "<![CDATA[",
+          "]]>"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "markup": true
+    },
+    {
+      "id": "markdown",
+      "extensions": [
+        "md",
+        "markdown",
+        "mdx"
+      ],
+      "keywords": [],
+      "line_comments": [],
+      "block_comments": [
+        [
+          "<!--",
+          "-->"
+        ]
+      ],
+      "quotes": [
+        "`"
+      ],
+      "markdown": true
+    },
+    {
+      "id": "json",
+      "extensions": [
+        "json",
+        "jsonl",
+        "geojson"
+      ],
+      "keywords": [
+        "true",
+        "false",
+        "null"
+      ],
+      "line_comments": [],
+      "block_comments": [],
+      "quotes": [
+        "\""
+      ]
+    },
+    {
+      "id": "jsonc",
+      "extensions": [
+        "jsonc"
+      ],
+      "keywords": [
+        "true",
+        "false",
+        "null"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\""
+      ]
+    },
+    {
+      "id": "sql",
+      "extensions": [
+        "sql"
+      ],
+      "keywords": [
+        "add",
+        "all",
+        "alter",
+        "and",
+        "as",
+        "asc",
+        "between",
+        "by",
+        "case",
+        "check",
+        "column",
+        "create",
+        "cross",
+        "default",
+        "delete",
+        "desc",
+        "distinct",
+        "drop",
+        "else",
+        "end",
+        "exists",
+        "false",
+        "from",
+        "full",
+        "group",
+        "having",
+        "in",
+        "index",
+        "inner",
+        "insert",
+        "into",
+        "is",
+        "join",
+        "key",
+        "left",
+        "like",
+        "limit",
+        "not",
+        "null",
+        "offset",
+        "on",
+        "or",
+        "order",
+        "outer",
+        "primary",
+        "references",
+        "right",
+        "select",
+        "set",
+        "table",
+        "then",
+        "true",
+        "union",
+        "unique",
+        "update",
+        "using",
+        "values",
+        "view",
+        "when",
+        "where",
+        "with"
+      ],
+      "line_comments": [
+        "--"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "id": "css",
+      "extensions": [
+        "css",
+        "scss",
+        "less"
+      ],
+      "keywords": [
+        "important",
+        "inherit",
+        "initial",
+        "unset",
+        "revert",
+        "auto",
+        "none",
+        "block",
+        "flex",
+        "grid",
+        "inline",
+        "absolute",
+        "relative",
+        "fixed",
+        "sticky"
+      ],
+      "line_comments": [],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "go",
+      "extensions": [
+        "go"
+      ],
+      "keywords": [
+        "break",
+        "case",
+        "chan",
+        "const",
+        "continue",
+        "default",
+        "defer",
+        "else",
+        "fallthrough",
+        "for",
+        "func",
+        "go",
+        "goto",
+        "if",
+        "import",
+        "interface",
+        "map",
+        "package",
+        "range",
+        "return",
+        "select",
+        "struct",
+        "switch",
+        "type",
+        "var",
+        "true",
+        "false",
+        "nil"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'",
+        "`"
+      ]
+    },
+    {
+      "id": "shell",
+      "extensions": [
+        "sh",
+        "bash",
+        "zsh"
+      ],
+      "keywords": [
+        "case",
+        "do",
+        "done",
+        "elif",
+        "else",
+        "esac",
+        "fi",
+        "for",
+        "function",
+        "if",
+        "in",
+        "select",
+        "then",
+        "time",
+        "until",
+        "while"
+      ],
+      "line_comments": [
+        "#"
+      ],
+      "block_comments": [],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "powershell",
+      "extensions": [
+        "ps1",
+        "psm1",
+        "psd1"
+      ],
+      "keywords": [
+        "begin",
+        "break",
+        "catch",
+        "class",
+        "continue",
+        "data",
+        "do",
+        "dynamicparam",
+        "else",
+        "elseif",
+        "end",
+        "enum",
+        "exit",
+        "filter",
+        "finally",
+        "for",
+        "foreach",
+        "from",
+        "function",
+        "if",
+        "in",
+        "param",
+        "process",
+        "return",
+        "switch",
+        "throw",
+        "trap",
+        "try",
+        "until",
+        "using",
+        "while"
+      ],
+      "line_comments": [
+        "#"
+      ],
+      "block_comments": [
+        [
+          "<#",
+          "#>"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "id": "yaml",
+      "extensions": [
+        "yaml",
+        "yml"
+      ],
+      "keywords": [
+        "true",
+        "false",
+        "null",
+        "yes",
+        "no",
+        "on",
+        "off"
+      ],
+      "line_comments": [
+        "#"
+      ],
+      "block_comments": [],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "id": "toml",
+      "extensions": [
+        "toml"
+      ],
+      "keywords": [
+        "true",
+        "false"
+      ],
+      "line_comments": [
+        "#"
+      ],
+      "block_comments": [],
+      "quotes": [
+        "\"\"\"",
+        "'''",
+        "\"",
+        "'"
+      ]
+    },
+    {
+      "id": "ini",
+      "extensions": [
+        "ini",
+        "cfg",
+        "conf"
+      ],
+      "keywords": [
+        "true",
+        "false",
+        "yes",
+        "no",
+        "on",
+        "off"
+      ],
+      "line_comments": [
+        "#",
+        ";"
+      ],
+      "block_comments": [],
+      "quotes": [
+        "\"",
+        "'"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "id": "csharp",
+      "extensions": [
+        "cs"
+      ],
+      "keywords": [
+        "abstract",
+        "as",
+        "async",
+        "await",
+        "base",
+        "bool",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "const",
+        "continue",
+        "decimal",
+        "default",
+        "delegate",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "event",
+        "explicit",
+        "extern",
+        "false",
+        "finally",
+        "fixed",
+        "float",
+        "for",
+        "foreach",
+        "if",
+        "in",
+        "int",
+        "interface",
+        "internal",
+        "is",
+        "lock",
+        "long",
+        "namespace",
+        "new",
+        "null",
+        "object",
+        "operator",
+        "out",
+        "override",
+        "params",
+        "private",
+        "protected",
+        "public",
+        "readonly",
+        "ref",
+        "return",
+        "sbyte",
+        "sealed",
+        "short",
+        "sizeof",
+        "stackalloc",
+        "static",
+        "string",
+        "struct",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "uint",
+        "ulong",
+        "unchecked",
+        "unsafe",
+        "ushort",
+        "using",
+        "var",
+        "virtual",
+        "void",
+        "volatile",
+        "while"
+      ],
+      "line_comments": [
+        "//"
+      ],
+      "block_comments": [
+        [
+          "/*",
+          "*/"
+        ]
+      ],
+      "quotes": [
+        "\"",
+        "'"
+      ]
+    }
+  ]
+}
