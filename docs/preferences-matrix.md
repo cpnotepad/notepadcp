@@ -6,7 +6,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 |---|---|---|
 | General | Interface language, status bar, full path in title | More translations, document list options, menu hiding and Windows-specific options |
 | Toolbar | Visibility and theme default, compact or large size | Custom button sets and ordering |
-| Tab Bar | Visibility, compact density, top/bottom placement; editor supports pinning, reordering, optional close buttons, independently configurable middle/double-click close | Vertical and multiline bars, inactive coloring |
+| Tab Bar | Top, bottom and rotated left rails; wrapping; independent split-view bars; small tabs; alternate status symbols; active indicator and inactive tint; pin and close visibility; drag lock, keyboard reordering, label limits, and optional last-document exit | Wrapping is capped to retain an editor viewport; tab preferences are currently shared across light/dark appearances |
 | Editing / Editing 1 | Font size and spacing, editor already supports multi-editing | General virtual space |
 | Editing 2 | Wrapping, current-line background or adjustable frame, 0–3 px carets or grapheme-width blocks, steady/blinking caret, keep selection on right-click, optional scroll beyond the last visual row | Wrap indent modes and copy/cut without a selection |
 | Dark Mode | Theme picker; appearance behavior delegated to theme implementation | Notepad++ color presets and Win32 rendering options are not exact equivalents |
@@ -27,7 +27,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Performance | Fixed bounds on highlights/search, CPU renderer | Exposed performance strategies and configurable large-file threshold |
 | Cloud & Link | None | No cloud configuration sync or live-URL hotlink options |
 | Search Engine | None | No automatic external browser search |
-| MISC. | File Status Auto-Detection for the active file/all open files/off, prompt or silent reload for clean documents, optional move to end | Change history, MRU order, tray and platform-specific settings |
+| MISC. | File Status Auto-Detection for the active file/all open files/off, prompt or silent reload for clean documents, optional move to end | Change history, tray and platform-specific settings |
 | Style Configurator | Existing theme and lexer palette selection; JSON theme authoring | Full per-language/per-token live style editor and XML compatibility |
 | Shortcut Mapper | Existing command keyboard mapper with conflict detection | Additional key-per-command, legacy XML, macro/plugin-specific remapping unless implemented separately |
 | Other toggles and settings | Existing View commands for whitespace, guides, wrapping, zoom, panels, toolbar/status and line numbers | Context menu XML and advanced configuration-file compatibility |

@@ -5,10 +5,7 @@ use crate::app::Editor;
 pub struct PaneGroup {
     pub ids: Vec<u64>,
     pub active: Option<u64>,
-    pub first: usize,
-    pub last_shown_active: Option<u64>,
-    pub hits: Vec<(usize, f32, f32)>,
-    pub hover: Option<(usize, bool)>,
+    pub strip: crate::tab_bar::TabStrip,
 }
 
 impl PaneGroup {
@@ -166,7 +163,7 @@ impl Editor {
                 group
                     .ids
                     .sort_by_key(|id| !self.tabs.iter().any(|tab| tab.id == *id && tab.pinned));
-                group.last_shown_active = None;
+                group.strip.revealed = None;
             }
         }
     }

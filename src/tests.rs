@@ -604,9 +604,9 @@ fn a_single_blank_tab_is_not_closable_or_renumbered() {
     assert!(!s.app.enabled(Cmd::Close));
     assert!(!s.app.enabled(Cmd::CloseAll));
     assert!(!s.app.enabled(Cmd::CloseOthers));
-    let (_, left, width) = s.app.tab_hits[0];
+    let hit = s.app.tab_strip.hits[0];
     for _ in 0..4 {
-        s.click(left + width - 14., 70.);
+        s.click(hit.x + hit.width - 14., 70.);
         s.shortcut("mod-w");
         s.shortcut("mod-shift-w");
         s.shortcut("mod-f4");
@@ -770,17 +770,18 @@ fn toolbar_scale_and_hidden_tab_controls_apply_to_real_surface() {
     let count = s.app.tabs.len();
     let hit = s
         .app
-        .tab_hits
+        .tab_strip
+        .hits
         .iter()
-        .find(|e| e.0 == s.app.current)
+        .find(|e| e.index == s.app.current)
         .copied()
         .unwrap();
     let top = s.app.tab().view.rect.y - 15.;
     s.app.prefs.tab_close_button = false;
-    s.click(hit.1 + hit.2 - 11., top);
+    s.click(hit.x + hit.width - 11., top);
     assert_eq!(s.app.tabs.len(), count);
     s.app.prefs.tab_close_button = true;
-    s.click(hit.1 + hit.2 - 11., top);
+    s.click(hit.x + hit.width - 11., top);
     assert_eq!(s.app.tabs.len(), count - 1);
     s.app.prefs.edge_column = 60;
     s.app.prefs.bookmark_margin = false;
@@ -967,20 +968,28 @@ fn tab_pin_clicks_close_scopes_and_window_top_are_distinct() {
     s.open("two.txt", "two");
     let two = s.app.tab().id;
     s.settle();
-    let (_, x, _) = s
+    let hit = s
         .app
-        .tab_hits
+        .tab_strip
+        .hits
         .iter()
-        .find(|h| h.0 == s.app.current)
+        .find(|h| h.index == s.app.current)
         .copied()
         .unwrap();
     let y = s.app.tab().view.rect.y - 15.;
-    s.click(x + 12., y);
+    s.click(hit.x + 12., y);
     assert_eq!(s.app.tabs[0].id, two);
     assert!(s.app.tabs[0].pinned);
     assert_eq!(s.app.tab().id, two);
-    let p = s.app.tab_hits.iter().find(|t| t.0 == 0).copied().unwrap();
-    s.click(p.1 + 12., y);
+    let p = s
+        .app
+        .tab_strip
+        .hits
+        .iter()
+        .find(|t| t.index == 0)
+        .copied()
+        .unwrap();
+    s.click(p.x + 12., y);
     assert!(s.app.tabs.iter().all(|t| !t.pinned));
     s.app.toggle_tab_pin(s.app.current);
     let i = s.app.tabs.iter().position(|t| t.id == one).unwrap();
@@ -1543,11 +1552,11 @@ fn pane_groups_render_disjoint_clickable_tab_lists_and_restore_their_focus() {
     assert_eq!(indices(&s.app, 0), vec![first]);
     assert_eq!(indices(&s.app, 1), vec![moved, last]);
     let groups = s.app.pane_groups.as_ref().unwrap();
-    assert_eq!(groups[0].hits.len(), 1);
-    assert_eq!(groups[1].hits.len(), 2);
+    assert_eq!(groups[0].strip.hits.len(), 1);
+    assert_eq!(groups[1].strip.hits.len(), 2);
     let left = s.app.tabs[s.app.displayed_in_pane(0).unwrap()].view.rect;
     let right = s.app.tabs[s.app.displayed_in_pane(1).unwrap()].view.rect;
-    let (_, offset, _) = groups[1].hits[0];
+    let offset = groups[1].strip.hits[0].x;
     s.click(right.x + offset + 42., right.y - 12.);
     assert_eq!(s.app.tab().id, moved);
     assert!(s.app.right);
@@ -1571,9 +1580,9 @@ fn pane_groups_render_disjoint_clickable_tab_lists_and_restore_their_focus() {
     s.settle();
     let current_right = s.app.displayed_in_pane(1).unwrap();
     let right = s.app.tabs[current_right].view.rect;
-    let right_hits = &s.app.pane_groups.as_ref().unwrap()[1].hits;
-    let a = right_hits[0].1;
-    let b = right_hits[1].1;
+    let right_hits = &s.app.pane_groups.as_ref().unwrap()[1].strip.hits;
+    let a = right_hits[0].x;
+    let b = right_hits[1].x;
     let y = right.y - 12.;
     // A real mouse drag within the group may reorder its tabs, never the peer.
     s.ctx.input.pointer = Some((right.x + b + 42., y));
@@ -1588,8 +1597,8 @@ fn pane_groups_render_disjoint_clickable_tab_lists_and_restore_their_focus() {
     s.frame();
     s.settle();
     assert_eq!(indices(&s.app, 1), vec![last, moved]);
-    let hit = s.app.pane_groups.as_ref().unwrap()[1].hits[1];
-    s.click(right.x + hit.1 + 12., y);
+    let hit = s.app.pane_groups.as_ref().unwrap()[1].strip.hits[1];
+    s.click(right.x + hit.x + 12., y);
     assert!(s.app.tabs[s.app.document_index(moved).unwrap()].pinned);
     assert_eq!(indices(&s.app, 1), vec![moved, last]);
     assert_eq!(indices(&s.app, 0), vec![first]);
@@ -1619,11 +1628,12 @@ fn dragging_between_real_pane_bars_moves_one_buffer_and_collapses_existing_clone
         let target = pane_rect(to);
         let group = &s.app.pane_groups.as_ref().unwrap()[from];
         let hit = group
+            .strip
             .hits
             .iter()
-            .find(|&&(index, ..)| s.app.tabs[index].id == id)
+            .find(|span| s.app.tabs[span.index].id == id)
             .unwrap();
-        s.ctx.input.pointer = Some((source.x + hit.1 + 42., source.y - 12.));
+        s.ctx.input.pointer = Some((source.x + hit.x + 42., source.y - 12.));
         s.frame();
         s.ctx.input.down = true;
         s.ctx.input.pressed = true;
@@ -2816,4 +2826,310 @@ fn document_switcher_compact_popup_scrolls_and_accepts_an_accessible_click() {
     assert_eq!(s.app.tab().name, "doc-09.txt");
     assert_eq!(s.app.tabs.len(), 18);
     assert_eq!(s.app.doc().text(), "text");
+}
+
+#[test]
+fn tab_bar_drag_lock_preserves_order_but_allows_keyboard_moves() {
+    let mut s = Desktop::new(1020., 620.);
+    s.open("a.txt", "alpha");
+    s.open("b.txt", "beta");
+    s.open("c.txt", "gamma");
+    s.app.prefs.tab_bar_locked = true;
+    s.settle();
+    let get = |desk: &Desktop, i: usize| {
+        let hit = desk.app.tab_strip.hits[i];
+        hit.x + hit.width * 0.5
+    };
+    let left = get(&s, 0);
+    let third = get(&s, 2);
+    s.ctx.input.pointer = Some((left, 70.));
+    s.frame();
+    s.ctx.input.pressed = true;
+    s.ctx.input.down = true;
+    s.frame();
+    s.ctx.input.pressed = false;
+    s.ctx.input.pointer = Some((third, 70.));
+    s.frame();
+    s.ctx.input.down = false;
+    s.ctx.input.released = true;
+    s.frame();
+    s.ctx.input.released = false;
+    s.settle();
+    assert_eq!(
+        s.app
+            .tabs
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a.txt", "b.txt", "c.txt"]
+    );
+
+    s.app.activate(1);
+    s.settle();
+    let caret = s.app.doc().cursor();
+    s.ctx.input.push_key(Key::PageUp);
+    s.shortcut("ctrl-shift-pageup");
+    assert_eq!(
+        s.app
+            .tabs
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["b.txt", "a.txt", "c.txt"]
+    );
+    assert_eq!(s.app.tab().name, "b.txt");
+    assert_eq!(s.app.doc().cursor(), caret);
+    s.app.save_settings();
+    assert!(
+        Editor::open(s.app.dir.clone(), true, vec![])
+            .prefs
+            .tab_bar_locked
+    );
+}
+
+#[test]
+fn tab_bar_controls_use_the_same_visibility_for_paint_and_hit_targets() {
+    let mut s = Desktop::new(960., 595.);
+    s.open("second.txt", "second");
+    s.open("current.txt", "current");
+    assert!(!s.app.tab_buttons(0, false, false).close);
+    assert!(!s.app.tab_buttons(0, false, false).pin);
+    assert!(s.app.tab_buttons(0, false, true).close);
+    assert!(s.app.tab_buttons(0, false, true).pin);
+    assert!(s.app.tab_buttons(1, true, false).close);
+    s.app.prefs.tab_buttons_on_inactive = true;
+    assert!(s.app.tab_buttons(0, false, false).close);
+    s.app.prefs.tab_pinned_icon_only = true;
+    assert!(!s.app.tab_buttons(0, false, true).pin);
+    s.app.toggle_tab_pin(0);
+    assert!(s.app.tab_buttons(0, false, false).pin);
+
+    // Clicking a visually hidden pin area activates the tab, never toggles
+    // its underlying pin. The same rule binds the painter and hit testing.
+    s.app.prefs.tab_pin_controls = false;
+    s.settle();
+    let hit = s.app.tab_strip.hits[0];
+    s.click(hit.x + 12., 70.);
+    assert!(s.app.tabs[0].pinned);
+    assert_eq!(s.app.tab().name, "second.txt");
+
+    s.app.prefs.tab_close_button = false;
+    s.settle();
+    let hit = s.app.tab_strip.hits[1];
+    s.click(hit.x + hit.width - 12., 70.);
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_eq!(s.app.tab().name, "current.txt");
+    assert!(!s.app.tab_buttons(1, true, true).close);
+    s.app.prefs.tab_alt_icons = true;
+    s.app.prefs.tab_active_indicator = false;
+    s.app.prefs.tab_inactive_background = false;
+    s.snapshot("tab-preferences-alternate-icons");
+}
+
+#[test]
+fn tab_bar_arrows_scroll_without_switching_or_editing_documents() {
+    let mut s = Desktop::new(642., 390.);
+    for n in 0..14 {
+        s.open(&format!("wide-document-testing-{n}.txt"), "original");
+    }
+    s.app.activate(0);
+    s.settle();
+    let active = s.app.tab().id;
+    assert_eq!(s.app.tab_strip.first, 0);
+    s.click(600., 70.);
+    assert_eq!(s.app.tab().id, active);
+    assert_eq!(s.app.tab_strip.first, 1);
+    s.click(577., 70.);
+    assert_eq!(s.app.tab().id, active);
+    assert_eq!(s.app.tab_strip.first, 0);
+    assert_eq!(s.app.doc().text(), "original");
+}
+
+#[test]
+fn tab_label_length_counts_graphemes_and_preserves_the_actual_file_name() {
+    let mut s = Desktop::new(900., 590.);
+    s.open("families-中国.txt", "visible");
+    let actual = s.app.tab().name.clone();
+    s.app.prefs.tab_max_label = 5;
+    assert_eq!(s.app.display_tab_label("a👨‍👩‍👧e\u{301}汉字加.tex"), "a👨‍👩‍👧...");
+    assert_eq!(s.app.display_tab_label(&actual), "fa...");
+    s.app.prefs.tab_max_label = 2;
+    assert_eq!(s.app.display_tab_label(&actual), "..");
+    s.app.prefs.tab_max_label = 0;
+    assert_eq!(s.app.display_tab_label(&actual), actual);
+    assert_eq!(
+        s.app.doc().path().unwrap().file_name().unwrap(),
+        actual.as_str()
+    );
+}
+
+#[test]
+fn exit_on_last_tab_is_opt_in_and_protects_pristine_tabs_and_drafts() {
+    let mut s = Desktop::new(960., 595.);
+    s.app.prefs.exit_on_last_tab = true;
+    let pristine = s.app.tab().id;
+    s.shortcut("mod-w");
+    assert_eq!(s.app.tab().id, pristine);
+    assert!(!s.app.closing);
+    s.open("old.txt", "saved on disk");
+    s.app.doc_mut().insert("draft ");
+    let before = s.app.doc().text().to_owned();
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert_eq!(s.app.flow, crate::files::Flow::Exit);
+    s.key(Key::Escape);
+    s.settle();
+    assert!(!s.app.closing);
+    assert_eq!(s.app.doc().text(), before);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("old.txt")).unwrap(),
+        "saved on disk"
+    );
+
+    let mut clean = Desktop::new(960., 595.);
+    clean.open("old.txt", "saved on disk");
+    clean.app.prefs.exit_on_last_tab = true;
+    clean.shortcut("mod-w");
+    assert!(clean.app.closing);
+    assert!(clean.app.dir.join("preferences.json").is_file());
+    assert_eq!(
+        fs::read_to_string(clean.root.path().join("old.txt")).unwrap(),
+        "saved on disk"
+    );
+}
+
+#[test]
+fn wrapped_tabs_activate_and_close_the_same_document_in_every_row() {
+    let mut s = Desktop::new(770., 640.);
+    s.app.prefs.tab_multiline = true;
+    for n in 0..10 {
+        s.open(
+            &format!("sample-tab-with-long-name-{n}.txt"),
+            &format!("Document {n}"),
+        );
+    }
+    s.app.activate(0);
+    s.settle();
+    let strip = &s.app.tab_strip;
+    let row_height = strip.geometry.row_height;
+    assert!(strip.thickness() >= 2. * row_height);
+    assert!(
+        strip
+            .hits
+            .windows(2)
+            .all(|pair| pair[0].index + 1 == pair[1].index)
+    );
+    let target = *strip.hits.iter().find(|span| span.row == 1).unwrap();
+    let id = s.app.tabs[target.index].id;
+    let expected = s.app.tabs[target.index].doc.text().to_owned();
+    let y = s.app.tab().view.rect.y - strip.thickness() + (target.row as f32 + 0.5) * row_height;
+    s.click(target.x + 55., y);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.doc().text(), expected);
+    s.snapshot("tab-layout-classic-wrapped");
+    s.click(target.x + target.width - 12., y);
+    assert!(s.app.document_index(id).is_none());
+    assert_eq!(s.app.tabs.len(), 9);
+    s.app.prefs.tabs_bottom = true;
+    s.settle();
+    assert!(s.app.tab_strip.hits.iter().any(|span| span.row == 1));
+    let strip_bottom = s.app.tab().view.rect;
+    let target = *s
+        .app
+        .tab_strip
+        .hits
+        .iter()
+        .find(|span| span.row == 1)
+        .unwrap();
+    let id = s.app.tabs[target.index].id;
+    s.click(
+        target.x + 50.,
+        strip_bottom.y + strip_bottom.h + (target.row as f32 + 0.5) * row_height,
+    );
+    assert_eq!(s.app.tab().id, id);
+}
+
+#[test]
+fn vertical_tab_rail_rotates_text_and_routes_click_pin_and_close() {
+    let mut s = Desktop::new(850., 650.);
+    s.open(
+        "读我 readme.txt",
+        "Make room for Chinese and English tab labels.",
+    );
+    s.open("help.txt", "Independent tab");
+    let first = s.app.tabs[0].id;
+    s.app.prefs.tab_vertical = true;
+    s.settle();
+    let strip = &s.app.tab_strip;
+    assert!(strip.geometry.vertical);
+    assert_eq!(strip.hits.len(), 2);
+    let first_span = strip.hits[0];
+    let rect = s.app.tab().view.rect;
+    assert!(rect.x >= strip.geometry.row_height);
+    let rail_x = rect.x - strip.geometry.row_height / 2.;
+    s.click(rail_x, rect.y + first_span.x + 48.);
+    assert_eq!(s.app.tab().id, first);
+    s.click(rail_x, rect.y + first_span.x + 12.);
+    assert!(s.app.tab().pinned);
+    assert_eq!(s.app.tab().id, first);
+    s.snapshot("tab-layout-classic-vertical");
+    s.click(rail_x, rect.y + first_span.x + first_span.width - 12.);
+    assert_eq!(s.app.tab().name, "help.txt");
+    assert_eq!(s.app.tabs.len(), 1);
+    s.app.save_settings();
+    let prefs = Editor::open(s.app.dir.clone(), true, vec![]).prefs;
+    assert!(prefs.tab_vertical);
+}
+
+#[test]
+fn split_vertical_wrap_uses_separate_pane_order_and_drag_targets() {
+    let mut s = Desktop::new(1020., 620.);
+    for n in 0..7 {
+        s.open(
+            &format!("workspace-document-with-a-long-label-{n}.txt"),
+            &format!("Independent buffer {n}"),
+        );
+    }
+    s.app.move_to_other_view();
+    let right_original = s.app.tab().id;
+    s.app.prefs.tab_vertical = true;
+    s.app.prefs.tab_multiline = true;
+    s.settle();
+    let left = s.app.tabs[s.app.displayed_in_pane(0).unwrap()].view.rect;
+    let right = s.app.tabs[s.app.displayed_in_pane(1).unwrap()].view.rect;
+    let left_strip = s.app.tab_strip(Some(0));
+    let row_height = left_strip.geometry.row_height;
+    assert!(left_strip.thickness() >= row_height * 2.);
+    assert_eq!(s.app.tab_strip(Some(1)).hits.len(), 1);
+    let span = *left_strip.hits.iter().find(|span| span.row == 1).unwrap();
+    let id = s.app.tabs[span.index].id;
+    let source = (
+        left.x - (span.row as f32 + 0.5) * row_height,
+        left.y + span.x + 50.,
+    );
+    s.click(source.0, source.1);
+    assert!(!s.app.right);
+    assert_eq!(s.app.tab().id, id);
+    s.snapshot("tab-layout-classic-vertical-split");
+    s.ctx.input.pointer = Some(source);
+    s.ctx.input.down = true;
+    s.ctx.input.pressed = true;
+    s.frame();
+    s.ctx.input.pointer = Some((right.x - row_height / 2., right.y + 50.));
+    s.frame();
+    s.ctx.input.down = false;
+    s.ctx.input.released = true;
+    s.frame();
+    s.settle();
+    let index = s.app.document_index(id).unwrap();
+    assert!(!s.app.pane_members(0).contains(&index));
+    assert!(s.app.pane_members(1).contains(&index));
+    assert!(
+        s.app
+            .pane_members(1)
+            .contains(&s.app.document_index(right_original).unwrap())
+    );
+    assert!(s.app.right);
+    assert_eq!(s.app.tab().id, id);
+    assert_eq!(s.app.tabs.len(), 7);
 }

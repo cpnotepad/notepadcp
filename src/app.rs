@@ -223,7 +223,6 @@ pub struct Editor {
     pub close_request: bool,
     pub fullscreen: bool,
     pub always_top: bool,
-    pub first_tab: usize,
     pub context_tab: usize,
     pub drag_tab: Option<u64>,
     pub drag_tab_pane: Option<usize>,
@@ -232,9 +231,8 @@ pub struct Editor {
     pub last_theme: Option<(cpui::Appearance, cpui::Theme, cpui::Theme)>,
     pub dark_now: bool,
     pub last_prefs: Instant,
-    pub current_scroll: usize,
-    pub tab_hits: Vec<(usize, f32, f32)>,
-    pub tab_hover: Option<(usize, bool)>,
+    pub tab_strip: crate::tab_bar::TabStrip,
+    pub tab_paint: crate::tab_bar::RotatedTabPaint,
     pub status_hit: Vec<(f32, f32, Modal)>,
     pub closing: bool,
     pub panel_height: f32,
@@ -349,7 +347,6 @@ impl Editor {
             close_request: false,
             fullscreen: false,
             always_top,
-            first_tab: 0,
             context_tab: 0,
             drag_tab: None,
             drag_tab_pane: None,
@@ -358,9 +355,8 @@ impl Editor {
             last_theme: None,
             dark_now,
             last_prefs: now,
-            current_scroll: 0,
-            tab_hits: vec![],
-            tab_hover: None,
+            tab_strip: Default::default(),
+            tab_paint: Default::default(),
             status_hit: vec![],
             closing: false,
             panel_height: 185.,
@@ -514,10 +510,9 @@ impl Editor {
             self.current = 0;
             self.secondary = None;
             self.right = false;
-            self.first_tab = 0;
+            self.tab_strip = Default::default();
             self.context_tab = 0;
             self.drag_tab = None;
-            self.current_scroll = 0;
         }
         let name = path
             .file_name()
@@ -711,7 +706,11 @@ impl App for Editor {
                 self.toolbar(ui);
             }
         }
-        if self.prefs.show_tabs && !self.prefs.tabs_bottom && !self.group_bars_visible() {
+        if self.prefs.show_tabs
+            && !self.prefs.tab_vertical
+            && !self.prefs.tabs_bottom
+            && !self.group_bars_visible()
+        {
             self.tabs_bar(ui);
         }
         if self.search.mode != SearchMode::Hidden {
@@ -721,7 +720,11 @@ impl App for Editor {
         if self.search.results {
             self.results(ui);
         }
-        if self.prefs.show_tabs && self.prefs.tabs_bottom && !self.group_bars_visible() {
+        if self.prefs.show_tabs
+            && !self.prefs.tab_vertical
+            && self.prefs.tabs_bottom
+            && !self.group_bars_visible()
+        {
             self.tabs_bar(ui);
         }
         if self.prefs.status {

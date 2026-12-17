@@ -1,6 +1,6 @@
 [package]
 name = "notepadcp"
-version = "0.2.5"
+version = "0.2.6"
 description = "A native cross-platform editor built with Rust and CPUI"
 edition = "2024"
 rust-version = "1.89"
@@ -17,6 +17,7 @@ notepadcp-platform = { path = "crates/platform" }
 notepadcp-core = { path = "crates/core" }
 notepadcp-plugins = { path = "crates/plugins" }
 cpui = "=0.3.0"
+cpui-render = "=0.3.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 quick-xml = { version = "=0.41.0", default-features = false }

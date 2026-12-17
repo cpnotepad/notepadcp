@@ -28,6 +28,7 @@ mod search;
 mod search_dialect;
 mod session;
 mod session_panes;
+mod tab_bar;
 mod theme;
 mod updates;
 mod view;

@@ -36,6 +36,22 @@ works when the OS passes it to the editor. In **Preferences → Miscellaneous**
 you can use tab order instead of most-recently-used order or turn the popup off.
 With MRU enabled, closing the active tab selects the next recently used document.
 
+### Tab bar
+
+**Settings → Preferences → Toolbar & Tab Bar** supports horizontal tabs above
+or below the editor and rotated tabs along its left edge. Wrap tabs to see up to
+four horizontal rows or up to three vertical columns where space permits. Each
+split view has its own tab order and scroll controls. Click the arrows or roll
+the wheel on the bar to scroll without changing documents. Drag a tab to reorder
+it, or use **Ctrl+Shift+Page Up / Page Down** even with mouse dragging locked.
+Pinned and ordinary tabs stay in separate groups.
+
+You can restrict pins to pinned tabs, replace colors with alternate status
+symbols, or limit the displayed label length without renaming a file. Turning
+off pin controls doesn't remove existing pins. Closing the last real document
+can exit if enabled, but closing never creates a new tab when only the original
+untouched placeholder remains.
+
 ## Search and replace
 
 Choose Normal, Extended or Regular Expression in the search bar. Extended recognizes typed escapes such as literal line breaks; in regular-expression mode you can let a dot match newlines. **Replace All in All Opened Documents** previews matches across writable open tabs and asks before editing. It changes open buffers only, applies once to a cloned file, and can be undone per document. It doesn't save files for you.

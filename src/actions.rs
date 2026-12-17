@@ -249,6 +249,9 @@ impl Editor {
             Plugins => self.prompt(Modal::Plugins),
             Install => self.pick(Picker::Plugin),
             Next | Previous => self.switch_document_immediately(cmd == Next),
+            MoveTabLeft | MoveTabRight => {
+                self.move_tab_neighbor(self.active_tab_bar_pane(), cmd == MoveTabRight, false);
+            }
             Pin => self.toggle_tab_pin(self.current),
             About => self.prompt(Modal::About),
             CheckUpdate => self.update_action(ui, crate::updates::Action::Check),
@@ -280,7 +283,7 @@ impl Editor {
         let other = self.secondary.map(|i| self.tabs[i].id);
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
-        self.current_scroll = usize::MAX;
+        self.tab_strip.revealed = None;
         self.current = self.tabs.iter().position(|t| t.id == current).unwrap();
         self.secondary = other.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         self.changed_settings = true;

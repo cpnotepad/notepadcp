@@ -1584,9 +1584,10 @@ dependencies = [
 
 [[package]]
 name = "notepadcp"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "cpui",
+ "cpui-render",
  "ed25519-dalek",
  "hex",
  "notepadcp-core",

@@ -29,6 +29,8 @@ impl Cmd {
                 | MoveDown
                 | Previous
                 | Next
+                | MoveTabLeft
+                | MoveTabRight
         )
     }
 }

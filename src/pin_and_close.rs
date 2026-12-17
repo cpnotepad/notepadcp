@@ -22,7 +22,7 @@ impl Editor {
         self.tabs.sort_by_key(|t| !t.pinned);
         self.current = self.tabs.iter().position(|t| t.id == active).unwrap_or(0);
         self.secondary = secondary.and_then(|id| self.tabs.iter().position(|t| t.id == id));
-        self.current_scroll = usize::MAX;
+        self.tab_strip.revealed = None;
         self.group_tab_pins();
     }
     fn in_flow(&self, flow: Flow, index: usize) -> bool {

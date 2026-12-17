@@ -168,7 +168,7 @@ impl PaneLayout {
                         .active
                         .filter(|id| group.ids.contains(id) && !restored.contains(id)))
                     .or(group.ids.first().copied());
-                group.last_shown_active = None;
+                group.strip.revealed = None;
             }
         }
         for id in restored {

@@ -148,6 +148,8 @@ commands! {
  Install=>("安装本地插件…","Install Local Plugin…","",""),
  Next=>("下一个文档","Next Document","ctrl-tab",""),
  Previous=>("上一个文档","Previous Document","ctrl-shift-tab",""),
+ MoveTabLeft=>("左移标签","Move Tab Left","ctrl-shift-pageup",""),
+ MoveTabRight=>("右移标签","Move Tab Right","ctrl-shift-pagedown",""),
  Pin=>("固定标签页","Pin Tab","","pin"),
  About=>("关于 NotepadCP","About NotepadCP","f1",""),
  CheckUpdate=>("检查更新…","Check for Updates…","",""),
@@ -202,6 +204,10 @@ impl Editor {
             CloseRight => self.has_flow_targets(crate::files::Flow::CloseRight),
             CloseUnchanged => self.has_flow_targets(crate::files::Flow::CloseUnchanged),
             Next | Previous => self.has_switchable_documents(),
+            MoveTabLeft | MoveTabRight => self
+                .tab_member_neighbor(self.active_tab_bar_pane(), c == MoveTabRight, false)
+                .is_some_and(|(active, other)| self.tabs[active].pinned == self.tabs[other].pinned),
+            Pin => self.prefs.tab_pin_controls,
             SwitchView | SyncVerticalScroll | SyncHorizontalScroll => self.secondary.is_some(),
             CloneView => !self.clone_visible(),
             Reopen => self.reopen_path().is_some(),
@@ -607,7 +613,10 @@ impl Editor {
                 self.plugins_menu(ui);
             }
             11 => {
-                self.items(ui, &[Next, Previous, Pin, Documents]);
+                self.items(
+                    ui,
+                    &[Next, Previous, MoveTabLeft, MoveTabRight, Pin, Documents],
+                );
                 ui.menu_separator();
                 for i in 0..self.tabs.len() {
                     if ui
@@ -686,9 +695,32 @@ impl Editor {
             ) {
                 continue;
             }
-            if self.binding(c).is_some_and(|s| ui.shortcut_pressed(s)) && self.enabled(c) {
-                self.command(ui, c);
-                return;
+            // The canvas also owns unmodified PageUp/PageDown. Recognize
+            // the explicit tab-move chord before that claim and consume only
+            // its named key so the buffer cannot move as a side effect.
+            let move_tab = matches!(c, MoveTabLeft | MoveTabRight);
+            if self.binding(c).is_some_and(|s| {
+                if move_tab {
+                    ui.input().shortcuts.contains(&s)
+                } else {
+                    ui.shortcut_pressed(s)
+                }
+            }) {
+                if move_tab {
+                    ui.take_key(if c == MoveTabLeft {
+                        Key::PageUp
+                    } else {
+                        Key::PageDown
+                    });
+                    if self.enabled(c) {
+                        self.command(ui, c);
+                    }
+                    return;
+                }
+                if self.enabled(c) {
+                    self.command(ui, c);
+                    return;
+                }
             }
         }
         if let Some(id) = self.plugin_shortcut_pressed(ui) {

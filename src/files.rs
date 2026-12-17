@@ -659,6 +659,16 @@ impl Editor {
         if targets.is_empty() && flow != Flow::Exit {
             return;
         }
+        // An untouched, sole unnamed tab never produces a close target.
+        // Real last-document exits still pass through the same dirty confirmation.
+        let flow = if self.prefs.exit_on_last_tab
+            && targets.len() == self.tabs.len()
+            && flow != Flow::SaveAll
+        {
+            Flow::Exit
+        } else {
+            flow
+        };
         self.flow_origin = Some(self.tab().id);
         self.flow_pane_active = self
             .pane_groups
@@ -773,7 +783,7 @@ impl Editor {
             if let Some(target) = preferred {
                 self.activate_switcher_target(target);
             }
-            self.first_tab = self.first_tab.min(self.tabs.len() - 1);
+            self.tab_strip.first = self.tab_strip.first.min(self.tabs.len() - 1);
             self.context_tab = self.context_tab.min(self.tabs.len() - 1);
             self.changed_settings = true;
         }

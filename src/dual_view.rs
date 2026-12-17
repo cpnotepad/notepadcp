@@ -152,7 +152,7 @@ impl Editor {
             groups[target].ids.insert(slot, id);
         }
         groups[target].active = Some(id);
-        groups[target].last_shown_active = None;
+        groups[target].strip.revealed = None;
         if already_in_target {
             self.tabs[index].present_on(target);
             self.tabs[index].clone_view = None;

@@ -112,6 +112,7 @@ impl Preferences {
             })
             .collect();
         self.toolbar_size = self.toolbar_size.min(2);
+        self.tab_max_label = self.tab_max_label.min(256);
         if self.ignored_update.len() > 64
             || !self
                 .ignored_update
@@ -383,16 +384,70 @@ impl Editor {
                                         )
                                         .changed();
                                 }
+                                ui.separator();
+                                ui.text(t("标签栏", "Tab Bar")).font_semibold();
                                 check!(show_tabs, "显示标签栏", "Show tab bar");
-                                check!(tabs_bottom, "底部显示标签", "Place tabs at the bottom");
+                                check!(tab_vertical, "左侧纵向标签", "Vertical tabs on the left");
+                                check!(tab_multiline, "多行标签", "Wrap tabs into multiple rows");
+                                if !self.prefs.tab_vertical {
+                                    check!(tabs_bottom, "底部显示标签", "Place tabs at the bottom");
+                                }
+                                check!(tab_bar_locked, "锁定标签拖动", "Lock tab bar dragging");
+                                check!(tab_middle_close, "中键关闭标签", "Middle-click closes tab");
+                                check!(tab_double_close, "双击关闭标签", "Double-click closes tab");
+                                check!(
+                                    exit_on_last_tab,
+                                    "关闭最后一个文件时退出",
+                                    "Exit when last document closes"
+                                );
+                                number!(
+                                    tab_max_label,
+                                    0usize..=256,
+                                    "标签名长度（0 不限制）",
+                                    "Max. tab label length (0: no limit)"
+                                );
+                                ui.separator();
+                                ui.text(t("标签外观", "Tab Appearance")).font_semibold();
                                 check!(compact_tabs, "紧凑标签栏", "Compact tab bar");
+                                check!(
+                                    tab_alt_icons,
+                                    "使用勾号、铅笔和锁图标",
+                                    "Use check, pencil and lock icons"
+                                );
+                                check!(
+                                    tab_inactive_background,
+                                    "区分未选中标签的底色",
+                                    "Tint inactive tabs"
+                                );
+                                check!(
+                                    tab_active_indicator,
+                                    "为选中标签绘制彩色条",
+                                    "Draw an active tab indicator"
+                                );
                                 check!(
                                     tab_close_button,
                                     "显示标签关闭按钮",
                                     "Show tab close buttons"
                                 );
-                                check!(tab_middle_close, "中键关闭标签", "Middle-click closes tab");
-                                check!(tab_double_close, "双击关闭标签", "Double-click closes tab");
+                                check!(
+                                    tab_pin_controls,
+                                    "显示标签固定控件",
+                                    "Show tab pin controls"
+                                );
+                                if self.prefs.tab_pin_controls {
+                                    check!(
+                                        tab_pinned_icon_only,
+                                        "仅对固定标签显示图钉",
+                                        "Show a pin only on pinned tabs"
+                                    );
+                                }
+                                if self.prefs.tab_close_button || self.prefs.tab_pin_controls {
+                                    check!(
+                                        tab_buttons_on_inactive,
+                                        "总是显示未选中标签的按钮",
+                                        "Always show buttons on inactive tabs"
+                                    );
+                                }
                             }
                             3 => {
                                 ui.text(t("编辑器等宽字体", "Editor monospace font"))
