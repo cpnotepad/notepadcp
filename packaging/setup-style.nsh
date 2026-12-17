@@ -96,8 +96,19 @@ Function SetupCreateButtonFace
   ; Non-interactive static image: no SS_NOTIFY, so hit-testing passes
   ; through to the native button directly underneath it. Keeping the
   ; paint surface separate also avoids the classic 1px pushbutton frame.
-  System::Call 'user32::CreateWindowExW(i 0x20, w "STATIC", w "", i 0x5000020E, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r0'
+  System::Call 'user32::CreateWindowExW(i 0x20, w "STATIC", w "", i 0x4400020E, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r0'
   Push $0
+FunctionEnd
+
+Function SetupRepaint
+  StrCpy $SetupPaintState ""
+  Call SetupButtonTick
+  System::Call 'user32::RedrawWindow(p $SetupDialog,p 0,p 0,i 0x185) i'
+FunctionEnd
+
+Function SetupVisiblePaint
+  ${NSD_KillTimer} SetupVisiblePaint
+  Call SetupRepaint
 FunctionEnd
 
 Function SetupButtonTick
@@ -139,11 +150,11 @@ Function SetupButtonTick
   StrCpy $SetupPaintButton $SetupInstall
   StrCpy $SetupPaintOverlay $SetupInstallFace
   StrCpy $SetupPaintPrior $SetupPaintMainBmp
-  StrCpy $SetupPaintFill 0x007B790A ; #0A797B
+  StrCpy $SetupPaintFill 0x002B1D17 ; #171D2B, logo tile
   StrCmp $6 "h" 0 +2
-  StrCpy $SetupPaintFill 0x00696706
+  StrCpy $SetupPaintFill 0x00473730 ; #303747, logo highlight
   StrCmp $6 "p" 0 +2
-  StrCpy $SetupPaintFill 0x00565405
+  StrCpy $SetupPaintFill 0x001A0F0B ; #0B0F1A, logo shadow
   StrCpy $SetupPaintInk 0x00FFFFFF
   StrCpy $SetupPaintFont $SetupButtonFont
   StrCpy $SetupPaintFocus 0
@@ -192,7 +203,7 @@ Function SetupPaintButtonSurface
   System::Call 'gdi32::GetStockObject(i 0) p.r7' ; WHITE_BRUSH
   System::Call 'user32::FillRect(p r4,p r0,p r7) i'
   StrCmp $SetupPaintFocus 1 0 surface_fill
-    System::Call 'gdi32::CreateSolidBrush(i 0x00CCA762) p.r7'
+    System::Call 'gdi32::CreateSolidBrush(i 0x00C1B900) p.r7'
     System::Call 'gdi32::SelectObject(p r4,p r7) p.r8'
     System::Call 'gdi32::GetStockObject(i 8) p.r9' ; NULL_PEN
     System::Call 'gdi32::SelectObject(p r4,p r9) p.r9'
@@ -221,6 +232,8 @@ Function SetupPaintButtonSurface
   System::Call 'user32::ReleaseDC(p $SetupPaintButton,p r3) i'
   System::Free $0
   SendMessage $SetupPaintOverlay ${STM_SETIMAGE} ${IMAGE_BITMAP} $5 $6
+  ShowWindow $SetupPaintOverlay ${SW_SHOW}
+  System::Call 'user32::RedrawWindow(p $SetupPaintOverlay,p 0,p 0,i 0x101) i'
   StrCmp $6 0 +3
   StrCmp $6 $SetupPaintPrior +2
   System::Call 'gdi32::DeleteObject(p r6) i'

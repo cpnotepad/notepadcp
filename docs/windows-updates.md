@@ -13,8 +13,14 @@ to the older copy. Its existing files are not touched. The per-user installer
 is recognized only at the fixed application path with a compatible NotepadCP
 receipt. For this installation, **Install and Quit** asks about all unsaved
 buffers before starting setup. Cancel keeps the editor and prepared download
-open. The installer waits for the identified editor process, and opens its
-normal wizard; it does not kill or restart the editor.
+open. The installer waits for the identified editor process before it writes
+any files.
+
+If you open setup manually while the installed editor is running, choose
+**Close and install** to request a normal close. The editor still decides
+how to handle unsaved changes. If it does not exit, setup leaves the current
+installation intact. Silent setup never closes the editor, and other portable
+or independently installed copies are not affected.
 
 ## App integration
 

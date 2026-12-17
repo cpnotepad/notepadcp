@@ -6,6 +6,10 @@
 
 Function SetupNextClick
   Pop $0
+  StrCmp $SetupMode "home" 0 setup_send_next
+  StrCmp $SetupHomeBusy 1 0 setup_send_next
+  StrCpy $EditorConsent 1
+  setup_send_next:
   GetDlgItem $0 $HWNDPARENT 1
   System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p r0) i'
 FunctionEnd
@@ -33,25 +37,22 @@ Function SetupOptionsClick
 FunctionEnd
 
 Function SetupOptionsLayout
-  StrCpy $SetupPaintState ""
+  ; The CTA never moves: options occupy their own reserved space, not the
+  ; CTA or subtitle bounds. Paint the whole canvas including revealed areas.
   ${If} $SetupOptionsOpen == 1
     ShowWindow $SetupSubtitle ${SW_HIDE}
     ShowWindow $SetupPathLabelHwnd ${SW_SHOW}
     ShowWindow $SetupPath ${SW_SHOW}
     ShowWindow $SetupShortcut ${SW_SHOW}
-    !insertmacro SetupPlace $SetupInstall 32 79 36 15
-    !insertmacro SetupPlace $SetupInstallFace 32 79 36 15
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsHide)"
   ${Else}
     ShowWindow $SetupSubtitle ${SW_SHOW}
     ShowWindow $SetupPathLabelHwnd ${SW_HIDE}
     ShowWindow $SetupPath ${SW_HIDE}
     ShowWindow $SetupShortcut ${SW_HIDE}
-    !insertmacro SetupPlace $SetupInstall 32 63 36 15
-    !insertmacro SetupPlace $SetupInstallFace 32 63 36 15
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsLabel)"
   ${EndIf}
-  Call SetupButtonTick
+  Call SetupRepaint
 FunctionEnd
 
 ; Create the common art and title on any of the engine's underlying dialogs.
@@ -72,13 +73,13 @@ Function SetupCommonArtwork
     CreateFont $SetupCloseFont "Segoe UI" 15 400
   setup_logo_cached:
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x50000203, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
-  !insertmacro SetupPlace $5 40 9 20 26
+  !insertmacro SetupPlace $5 40 7 20 26
   SendMessage $5 ${STM_SETIMAGE} ${IMAGE_ICON} $SetupLogo
   SetCtlColors $5 "" FFFFFF
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "NotepadCP", i 0x50000001, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
-  !insertmacro SetupPlace $5 3 36 94 17
+  !insertmacro SetupPlace $5 3 34 94 15
   SendMessage $5 ${WM_SETFONT} $SetupFont 1
-  SetCtlColors $5 14243D FFFFFF
+  SetCtlColors $5 171D2B FFFFFF
 FunctionEnd
 
 Function SetupHome
@@ -90,39 +91,53 @@ Function SetupHome
   Call SetupFitCanvas
   Call SetupCommonArtwork
 
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSubtitleText)"
+  Call ProbeEditorUse
+  StrCpy $SetupHomeBusy 0
+  StrCpy $4 "$(SetupSubtitleText)"
+  StrCpy $5 "$(SetupInstallLabel)"
+  ${If} $EditorIssue == "busy"
+    StrCpy $SetupHomeBusy 1
+    StrCpy $4 "$(SetupEditorHint)"
+    StrCpy $5 "$(SetupCloseAndInstall)"
+  ${EndIf}
+  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 51% 92% 10% "$4"
   Pop $SetupSubtitle
   SetCtlColors $SetupSubtitle 52647B FFFFFF
 
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}" 0 32% 63% 36% 15% "$(SetupInstallLabel)"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x04000000" 0 30% 78% 40% 14% "$5"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
 
-  ${NSD_CreateLabel} 14% 51% 72% 9% "$(SetupPathLabel)"
+  ${NSD_CreateLabel} 14% 50% 72% 7% "$(SetupPathLabel)"
   Pop $SetupPathLabelHwnd
-  SetCtlColors $SetupPathLabelHwnd 33445B FFFFFF
-  nsDialogs::CreateControl EDIT "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${ES_READONLY}|${ES_AUTOHSCROLL}" ${WS_EX_CLIENTEDGE} 14% 60% 72% 8% "$INSTDIR"
+  SetCtlColors $SetupPathLabelHwnd 52647B FFFFFF
+  ; Readable/copyable field with no classic sunken/client-edge frame.
+  nsDialogs::CreateControl EDIT "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${ES_READONLY}|${ES_AUTOHSCROLL}" 0 14% 58% 72% 7% "$INSTDIR"
   Pop $SetupPath
-  ${NSD_CreateCheckbox} 14% 70% 72% 9% "$(ShortcutName)"
+  SetCtlColors $SetupPath 273248 F1F5F9
+  SendMessage $SetupPath 0xD3 3 0x00090009 ; EM_SETMARGINS, left/right
+  ${NSD_CreateCheckbox} 14% 67% 72% 8% "$(ShortcutName)"
   Pop $SetupShortcut
   SetCtlColors $SetupShortcut 33445B FFFFFF
   SectionGetFlags ${SEC_DESKTOP} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${NSD_SetState} $SetupShortcut $0
 
-  ${NSD_CreateLink} 74% 83% 23% 10% "$(SetupOptionsLabel)"
+  ${NSD_CreateLink} 75% 81% 22% 12% "$(SetupOptionsLabel)"
   Pop $SetupOptionsButton
   SetCtlColors $SetupOptionsButton 52647B FFFFFF
   ${NSD_OnClick} $SetupOptionsButton SetupOptionsClick
 
   Call SetupCreateClose
   Call SetupOptionsLayout
+  ${NSD_CreateTimer} SetupVisiblePaint 20
   ${NSD_CreateTimer} SetupButtonTick 50
   ${NSD_SetFocus} $SetupInstall
   nsDialogs::Show
 FunctionEnd
 
 Function SetupHomeLeave
+  Call EnsureEditorClosed
   ${NSD_GetState} $SetupShortcut $0
   SectionGetFlags ${SEC_DESKTOP} $1
   IntOp $1 $1 & ~${SF_SELECTED}
@@ -153,7 +168,7 @@ Function ShowSetupProgress
   GetDlgItem $5 $SetupDialog 1004
   !insertmacro SetupPlace $5 21 70 58 3
   System::Call 'uxtheme::SetWindowTheme(p r5, w " ", w " ") i'
-  SendMessage $5 0x409 0 0x007B790A ; PBM_SETBARCOLOR
+  SendMessage $5 0x409 0 0x00C1B900 ; #00B9C1, logo ribbon
   SendMessage $5 0x2001 0 0x00F2ECE7 ; PBM_SETBKCOLOR
   ; An inactive X in this phase prevents an interruption during commit.
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "×", i 0x58000201, i 0, i 0, i 0, i 0, p $SetupDialog, p 0, p 0, p 0) p.r5'
@@ -170,18 +185,23 @@ Function SetupComplete
   StrCmp $SetupDialog error 0 +2
   Abort
   StrCpy $SetupMode "done"
+  ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSuccessTitle)"
-  Pop $SetupSubtitle
-  SetCtlColors $SetupSubtitle 52647B FFFFFF
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}" 0 32% 63% 36% 15% "$(SetupDoneLabel)"
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|0x04000000" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
   Call SetupCreateClose
-  Call SetupButtonTick
-  ${NSD_CreateTimer} SetupButtonTick 50
   ${NSD_SetFocus} $SetupInstall
+  Call SetupRepaint
+  ; Reveal the completion status only after its button surfaces are ready.
+  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSuccessTitle)"
+  Pop $SetupSubtitle
+  SetCtlColors $SetupSubtitle 52647B FFFFFF
+  ; Invalidate once more after the new dialog is visible; activation is
+  ; not needed to paint the completion button.
+  ${NSD_CreateTimer} SetupVisiblePaint 20
+  ${NSD_CreateTimer} SetupButtonTick 50
   nsDialogs::Show
 FunctionEnd
 
@@ -191,13 +211,22 @@ Function SetupCreateClose
   ${NSD_OnClick} $SetupClose SetupCloseClick
   Call SetupCreateButtonFace
   Pop $SetupInstallFace
-  !insertmacro SetupPlace $SetupInstallFace 32 63 36 15
+  ${If} $SetupMode == "done"
+    !insertmacro SetupPlace $SetupInstall 30 67 40 14
+    !insertmacro SetupPlace $SetupInstallFace 30 67 40 14
+  ${Else}
+    !insertmacro SetupPlace $SetupInstall 30 78 40 14
+    !insertmacro SetupPlace $SetupInstallFace 30 78 40 14
+  ${EndIf}
   Call SetupCreateButtonFace
   Pop $SetupCloseFace
   !insertmacro SetupPlace $SetupCloseFace 90 2 9 13
+  System::Call 'user32::SetWindowPos(p $SetupInstallFace, p 0, i 0, i 0, i 0, i 0, i 0x13) i'
+  System::Call 'user32::SetWindowPos(p $SetupCloseFace, p 0, i 0, i 0, i 0, i 0, i 0x13) i'
 FunctionEnd
 
 Function SetupStopButtons
+  ${NSD_KillTimer} SetupVisiblePaint
   ${NSD_KillTimer} SetupButtonTick
   Call SetupFreeButtonImages
 FunctionEnd

@@ -13,7 +13,7 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.3.3"
+  !define VERSION "0.3.4"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"
@@ -56,10 +56,14 @@ LangString CoreName ${LANG_SIMPCHINESE} "NotepadCP（必选）"
 LangString ShortcutName ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString ShortcutName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 
-LangString EditorBusyPrompt ${LANG_ENGLISH} "The installed NotepadCP is still open or its program file is in use.$\r$\n$\r$\nSave your work and close all windows of that copy. Then choose Retry, or choose Cancel to stop setup. Setup will not close the editor for you."
-LangString EditorBusyPrompt ${LANG_SIMPCHINESE} "已安装的 NotepadCP 仍在运行，或程序文件正被占用。$\r$\n$\r$\n请先保存工作并关闭该副本的所有窗口，然后点击「重试」，或点击「取消」退出安装。安装器不会替你关闭编辑器。"
-LangString EditorCheckPrompt ${LANG_ENGLISH} "Setup could not verify that the installed NotepadCP is closed. No files were changed.$\r$\n$\r$\nClose the editor and retry, or cancel setup."
-LangString EditorCheckPrompt ${LANG_SIMPCHINESE} "安装器无法确认已安装的 NotepadCP 已关闭。未修改任何安装文件。$\r$\n$\r$\n请关闭编辑器后重试，或取消安装。"
+LangString EditorBusyPrompt ${LANG_ENGLISH} "The installed NotepadCP is still running or its files are in use.$\r$\n$\r$\nChoose Yes to ask NotepadCP to close normally and continue. Unsaved changes can still be saved or cancelled in the editor. Choose No to cancel setup."
+LangString EditorBusyPrompt ${LANG_SIMPCHINESE} "已安装的 NotepadCP 仍在运行，或程序文件正在使用。$\r$\n$\r$\n选「是」可请求编辑器正常退出并继续安装。未保存的内容仍会在编辑器内提示处理。选「否」取消安装。"
+LangString EditorCheckPrompt ${LANG_ENGLISH} "Setup could not verify that the installed NotepadCP is closed. Check the editor for unsaved changes and run setup again. No files were changed."
+LangString EditorCheckPrompt ${LANG_SIMPCHINESE} "安装器未能确认已安装的 NotepadCP 已关闭。请检查编辑器是否有未保存的内容，再运行安装器。未修改安装文件。"
+LangString SetupEditorHint ${LANG_ENGLISH} "NotepadCP is open. Setup can close it before installing."
+LangString SetupEditorHint ${LANG_SIMPCHINESE} "NotepadCP 正在运行，可以先关闭再安装。"
+LangString SetupCloseAndInstall ${LANG_ENGLISH} "Close and install"
+LangString SetupCloseAndInstall ${LANG_SIMPCHINESE} "关闭并安装"
 
 LangString SetupCaption ${LANG_ENGLISH} "NotepadCP Setup"
 LangString SetupCaption ${LANG_SIMPCHINESE} "安装 NotepadCP"
@@ -109,6 +113,13 @@ Var PidHandle
 Var ExistingInstall
 Var FreshDestination
 Var EditorIssue
+Var EditorConsent
+Var EditorWindow
+Var EditorWindowLimit
+Var EditorProcess
+Var EditorProcessId
+Var EditorCloseResult
+Var SetupHomeBusy
 
 !macro SafeDirectory PATH FAILURE
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
@@ -435,6 +446,8 @@ Function .onInit
     SectionSetFlags ${SEC_DESKTOP} $IconSectionFlags
   ready:
     Call WaitForEditor
+    ; Silent setup must never request an interactive editor shutdown.
+    IfSilent 0 +2
     Call EnsureEditorClosed
     Return
   unrelated:
@@ -449,7 +462,8 @@ FunctionEnd
 
 ; Ask Restart Manager only about the binary at the fixed installation path.
 ; This does not enumerate by process name, so portable/other copies are not
-; mistaken for the editor we are replacing. Never shut down or restart anything.
+; mistaken for the editor we are replacing. Restart Manager is queried only;
+; it never performs shutdown, force-close or restart operations.
 Function ProbeEditorUse
   StrCpy $EditorIssue ""
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\NotepadCP.exe") i.r0 ?e'
@@ -488,11 +502,82 @@ Function ProbeEditorUse
   probe_end_unknown:
     System::Call '"$SYSDIR\Rstrtmgr.dll"::RmEndSession(i r1) i'
   probe_unknown:
-    StrCpy $EditorIssue "$(EditorCheckPrompt)"
+    StrCpy $EditorIssue "unknown"
     Return
   probe_busy:
-    StrCpy $EditorIssue "$(EditorBusyPrompt)"
+    StrCpy $EditorIssue "busy"
   probe_done:
+FunctionEnd
+
+; Request the same normal close as the editor’s X, for an exact installed
+; process on this desktop. Keep the verified process handle through the wait.
+; Never close by executable name, use RmShutdown, or terminate any process.
+Function RequestInstalledEditorClose
+  StrCpy $EditorCloseResult 0
+  StrCmp $ExistingInstall 1 0 request_close_done
+  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" request_close_done
+  !insertmacro SafeDirectory "$INSTDIR" request_close_done
+  !insertmacro CheckOwnership
+  StrCmp $0 1 0 request_close_done
+  System::Call 'user32::GetTopWindow(p 0) p.r0'
+  StrCpy $EditorWindow $0
+  StrCpy $EditorWindowLimit 4096
+  request_close_loop:
+    StrCmp $EditorWindow 0 request_close_done
+    IntOp $EditorWindowLimit $EditorWindowLimit - 1
+    StrCmp $EditorWindowLimit 0 request_close_done
+    ; Ignore tool windows owned by the same process (IME/OLE/Winit helpers
+    ; can also be visible). Require the actual NotepadCP document window.
+    System::Call 'user32::GetClassNameW(p $EditorWindow, w .r1, i 80) i.r0'
+    StrCmp $1 "Window Class" 0 request_close_next
+    System::Call 'user32::GetWindowTextW(p $EditorWindow, w .r1, i ${NSIS_MAX_STRLEN}) i.r0'
+    StrCmp $1 "NotepadCP" request_close_visible
+    StrCpy $2 $1 12 -12
+    StrCmp $2 " - NotepadCP" 0 request_close_next
+  request_close_visible:
+    System::Call 'user32::IsWindowVisible(p $EditorWindow) i.r0'
+    StrCmp $0 0 request_close_next
+    System::Call 'user32::GetWindow(p $EditorWindow, i 4) p.r0' ; GW_OWNER
+    StrCmp $0 0 0 request_close_next
+    System::Call 'user32::IsWindowEnabled(p $EditorWindow) i.r0'
+    StrCmp $0 0 request_close_next
+    System::Call 'user32::GetWindowThreadProcessId(p $EditorWindow, *i .r1) i.r0'
+    StrCmp $0 0 request_close_next
+    StrCmp $1 0 request_close_next
+    StrCpy $EditorProcessId $1
+    System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r1) p.r0'
+    StrCmp $0 0 request_close_next
+    StrCpy $EditorProcess $0
+    StrCpy $2 ${NSIS_MAX_STRLEN}
+    System::Call 'kernel32::QueryFullProcessImageNameW(p $EditorProcess, i 0, w .r1, *i r2) i.r3'
+    StrCmp $3 0 request_close_release
+    StrCmp $1 "$INSTDIR\NotepadCP.exe" 0 request_close_release
+    System::Call 'kernel32::WaitForSingleObject(p $EditorProcess, i 0) i.r0'
+    StrCmp $0 258 0 request_close_release
+    ; Recheck the window-to-process binding immediately before the post.
+    System::Call 'user32::GetWindowThreadProcessId(p $EditorWindow, *i .r1) i.r0'
+    StrCmp $0 0 request_close_release
+    StrCmp $1 $EditorProcessId 0 request_close_release
+    System::Call 'user32::IsIconic(p $EditorWindow) i.r0'
+    StrCmp $0 0 +2
+    System::Call 'user32::ShowWindowAsync(p $EditorWindow, i 9) i'
+    System::Call 'user32::SetForegroundWindow(p $EditorWindow) i'
+    System::Call 'user32::PostMessageW(p $EditorWindow, i ${WM_CLOSE}, p 0, p 0) i.r0'
+    StrCmp $0 0 request_close_release
+    ; The editor may display its save/discard/cancel dialog. A non-exit is
+    ; a veto or timeout, not permission to overwrite or force the process.
+    System::Call 'kernel32::WaitForSingleObject(p $EditorProcess, i 15000) i.r0'
+    System::Call 'kernel32::CloseHandle(p $EditorProcess)'
+    StrCmp $0 0 0 request_close_done
+    StrCpy $EditorCloseResult 1
+    Return
+  request_close_release:
+    System::Call 'kernel32::CloseHandle(p $EditorProcess)'
+  request_close_next:
+    System::Call 'user32::GetWindow(p $EditorWindow, i 2) p.r0' ; GW_HWNDNEXT
+    StrCpy $EditorWindow $0
+    Goto request_close_loop
+  request_close_done:
 FunctionEnd
 
 Function EnsureEditorClosed
@@ -500,12 +585,24 @@ Function EnsureEditorClosed
     Call ProbeEditorUse
     StrCmp $EditorIssue "" editor_ready
     IfSilent editor_cancel
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$EditorIssue" IDRETRY editor_retry
+    StrCmp $EditorIssue "busy" 0 editor_failed
+    StrCmp $EditorConsent 1 editor_request
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(EditorBusyPrompt)" IDYES editor_request
+    Goto editor_cancel
+  editor_request:
+    StrCpy $EditorConsent 1
+    Call RequestInstalledEditorClose
+    StrCmp $EditorCloseResult 1 editor_retry
+    ; A racing normal exit may already have removed the lock.
+    Call ProbeEditorUse
+    StrCmp $EditorIssue "" editor_ready
+  editor_failed:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(EditorCheckPrompt)" /SD IDOK
   editor_cancel:
-    ; No install state exists yet. Quit the installer immediately on Cancel.
     SetErrorLevel 1
     Quit
   editor_ready:
+    StrCpy $EditorConsent 0
     ClearErrors
 FunctionEnd
 
