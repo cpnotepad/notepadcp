@@ -134,95 +134,191 @@ impl Editor {
             _ => name.into(),
         }
     }
-    pub fn theme_preferences(&mut self, ui: &mut Ui<'_>) {
+    pub fn theme_preferences(&mut self, ui: &mut Ui<'_>, compact: bool, narrow: bool) {
         let english = self.prefs.english;
         let tr = |zh, en| if english { en } else { zh };
-        let choices = self.theme_choices();
-        let mut next = choices.clone();
-        let changed = ui.row().gap(8).items_center().children(|ui| {
-            ui.text(tr("外观模式", "Appearance")).w(98);
-            ui.select(
-                &mut next.mode,
-                &[
-                    (Mode::System, tr("跟随系统", "Follow system")),
-                    (Mode::Light, tr("固定浅色", "Always light")),
-                    (Mode::Dark, tr("固定深色", "Always dark")),
-                ],
-            )
-            .w(175)
-            .changed()
-        });
-        let mut changed = changed;
-        for (dark, caption) in [
-            (false, tr("浅色主题", "Light theme")),
-            (true, tr("深色主题", "Dark theme")),
+        let mut next = self.theme_choices().clone();
+        let choices = [
+            (Mode::System, tr("跟随系统", "Follow system")),
+            (Mode::Light, tr("固定浅色", "Always light")),
+            (Mode::Dark, tr("固定深色", "Always dark")),
+        ];
+        let mode_row = |ui: &mut Ui<'_>, mode: &mut Mode| {
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text(tr("外观模式", "Appearance mode")).font_medium();
+                ui.text(tr("随系统或固定模式。", "System or fixed mode."))
+                    .muted()
+                    .text_sm()
+                    .line_clamp(2);
+            });
+            ui.select(mode, &choices)
+                .w(if narrow {
+                    cpui::Sizing::FILL
+                } else if compact {
+                    164.0.into()
+                } else {
+                    188.0.into()
+                })
+                .aria_label(tr("外观模式", "Appearance mode"))
+                .changed()
+        };
+        let mut changed = if narrow {
+            ui.column()
+                .w_fill()
+                .gap(7)
+                .children(|ui| mode_row(ui, &mut next.mode))
+        } else {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(10)
+                .children(|ui| mode_row(ui, &mut next.mode))
+        };
+        ui.separator();
+        let themes = self
+            .plugins
+            .themes()
+            .map(|t| (t.id.clone(), self.theme_label(&t.id, &t.name)))
+            .collect::<Vec<_>>();
+        for (dark, caption, hint) in [
+            (
+                false,
+                tr("浅色主题", "Light theme"),
+                tr("浅色外观的配色。", "Light mode palette."),
+            ),
+            (
+                true,
+                tr("深色主题", "Dark theme"),
+                tr("深色外观的配色。", "Dark mode palette."),
+            ),
         ] {
             if (next.mode == Mode::Dark && !dark) || (next.mode == Mode::Light && dark) {
                 continue;
             }
-            let themes = self
-                .plugins
-                .themes()
-                .map(|t| (t.id.clone(), self.theme_label(&t.id, &t.name)))
-                .collect::<Vec<_>>();
             let fallback = self.current_family(dark);
-            let mut id = if themes.iter().any(|(id, _)| id == next.id(dark)) {
+            let available = themes.iter().any(|(id, _)| id == next.id(dark));
+            let mut id = if available {
                 next.id(dark).to_owned()
             } else {
                 fallback.id.clone()
             };
-            let palette = self.plugins.theme(&id).unwrap().palette(dark);
-            if ui.row().items_center().gap(8).children(|ui| {
-                ui.text(caption).w(98);
-                let picked = ui.select(&mut id, &themes).w(175).changed();
-                ui.canvas(68., 19.).paint(|p| {
-                    for (i, c) in [
-                        palette.background,
-                        palette.foreground,
-                        palette.keyword,
-                        palette.accent,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        p.rounded(Rect::new(i as f32 * 17., 3., 13., 13.), 2., Color::hex(c));
-                    }
-                });
-                picked
-            }) {
-                *next.id_mut(dark) = id;
-                changed = true;
-            }
-            if !themes.iter().any(|(id, _)| id == next.id(dark)) {
-                ui.text(tr(
-                    "所选主题不可用，暂用内置配色。",
-                    "Selected theme is unavailable; using the built-in fallback.",
-                ))
-                .text_sm()
-                .muted();
-            }
+            let palette = *self.plugins.theme(&id).unwrap().palette(dark);
+            ui.key(dark, |ui| {
+                let description = |ui: &mut Ui<'_>| {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(caption).font_medium();
+                        ui.text(hint).muted().text_sm().line_clamp(2);
+                    });
+                };
+                let picker = |ui: &mut Ui<'_>, id: &mut String| {
+                    ui.select(id, &themes)
+                        .w(if narrow {
+                            cpui::Sizing::FILL
+                        } else if compact {
+                            154.0.into()
+                        } else {
+                            202.0.into()
+                        })
+                        .aria_label(caption)
+                        .changed()
+                };
+                let swatches = |ui: &mut Ui<'_>| {
+                    ui.canvas(94., 20.)
+                        .aria_label(tr("配色预览", "Palette preview"))
+                        .paint(|p| {
+                            let border = p.theme().border_strong;
+                            for (i, c) in [
+                                palette.background,
+                                palette.foreground,
+                                palette.keyword,
+                                palette.accent,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let x = i as f32 * 24.;
+                                p.rounded(Rect::new(x, 1., 20., 18.), 4., border);
+                                p.rounded(Rect::new(x + 1., 2., 18., 16.), 3., Color::hex(c));
+                            }
+                        });
+                };
+                let picked = if narrow {
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        description(ui);
+                        let picked = picker(ui, &mut id);
+                        swatches(ui);
+                        picked
+                    })
+                } else if compact {
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        let picked = ui.row().w_fill().items_center().gap(9).children(|ui| {
+                            description(ui);
+                            picker(ui, &mut id)
+                        });
+                        // The swatches own a separate line in narrow windows.
+                        ui.row().w_fill().justify_end().children(swatches);
+                        picked
+                    })
+                } else {
+                    ui.row().w_fill().items_center().gap(12).children(|ui| {
+                        description(ui);
+                        swatches(ui);
+                        picker(ui, &mut id)
+                    })
+                };
+                if picked {
+                    *next.id_mut(dark) = id;
+                    changed = true;
+                }
+                if !available && !picked {
+                    ui.text(tr(
+                        "所选主题不可用，暂用内置配色。",
+                        "Selected theme is unavailable; using the built-in fallback.",
+                    ))
+                    .muted()
+                    .text_sm()
+                    .line_clamp(2);
+                }
+            });
         }
-        let active = self.current_family(self.dark_now);
-        let state = self.theme_label(&active.id, &active.name);
+        ui.separator();
+        let state = self.theme_label(
+            &self.current_family(self.dark_now).id,
+            &self.current_family(self.dark_now).name,
+        );
         let mode = if self.dark_now {
             tr("深色", "Dark")
         } else {
             tr("浅色", "Light")
         };
-        ui.row().items_center().gap(8).children(|ui| {
+        let footer = |ui: &mut Ui<'_>, next: &mut ThemeChoices, changed: &mut bool| {
             ui.text(format!("{} {state} · {mode}", tr("当前：", "Active:")))
+                .w_fill()
+                .muted()
                 .text_sm()
-                .muted();
+                .line_clamp(2);
             if ui
                 .button(tr("恢复默认配色", "Reset appearance"))
                 .ghost()
                 .small()
                 .clicked()
             {
-                next = ThemeChoices::default();
-                changed = true;
+                *next = ThemeChoices::default();
+                *changed = true;
             }
-        });
+        };
+        if narrow {
+            ui.column()
+                .w_fill()
+                .gap(3)
+                .children(|ui| footer(ui, &mut next, &mut changed));
+        } else {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(6)
+                .children(|ui| footer(ui, &mut next, &mut changed));
+        }
         if changed {
             self.set_theme_choices(next);
             self.update_appearance(ui);

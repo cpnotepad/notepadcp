@@ -3,7 +3,7 @@ use crate::{
     app::{Editor, Tab},
     persistence::Preferences,
 };
-use cpui::Ui;
+use cpui::{IconName, Key, Rect, Ui};
 use notepadcp_core::Encoding;
 use notepadcp_plugins::PluginManager;
 use serde::{Deserialize, Serialize};
@@ -260,53 +260,116 @@ impl Editor {
         changed
     }
 
-    pub(crate) fn preferences_view(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn leave_preferences(&mut self, ui: &mut Ui<'_>) {
+        self.preference_query.clear();
+        self.modal = crate::app::Modal::None;
+        self.show_modal = false;
+        ui.clear_focus();
+        self.editor_focus();
+        ui.request_repaint();
+    }
+
+    pub(crate) fn preferences_route(&mut self, ui: &mut Ui<'_>) {
+        if std::mem::take(&mut self.show_modal) {
+            ui.clear_focus();
+        }
+        let mut theme = ui.theme();
+        theme.radius = 6.;
+        theme.radius_sm = 4.;
+        theme.control_height_sm = 29.;
+        theme.muted = theme.surface.mix(theme.foreground, 0.11);
+        let back = ui.with_theme(theme, |ui| self.preferences_view(ui));
+        if back || ui.key_pressed(Key::Escape) {
+            self.leave_preferences(ui);
+        }
+    }
+
+    fn preferences_view(&mut self, ui: &mut Ui<'_>) -> bool {
         let english = self.prefs.english;
         let t = |zh: &'static str, en: &'static str| if english { en } else { zh };
-        let pages = [
-            t("常规", "General"),
-            t("主题", "Themes"),
-            t("工具栏与标签", "Toolbar & Tab Bar"),
-            t("编辑 1", "Editing 1"),
-            t("编辑 2", "Editing 2"),
-            t("边距与标记", "Margins & Marks"),
-            t("新建文档", "New Document"),
-            t("默认目录", "Default Directory"),
-            t("最近文件", "Recent Files"),
-            t("查找", "Searching"),
-            t("会话与备份", "Session & Backup"),
-            t("自动补全", "Auto-Completion"),
-            t("打印", "Print"),
-            t("缩进", "Indentation"),
-            t("杂项", "Miscellaneous"),
-        ];
         let mut changed = false;
         let mut search_changed = false;
         let mut scroll_changed = false;
         let mut surface_changed = false;
-        let h = (ui.window_size().1 - 160.).clamp(165., 440.);
-        ui.row().w_fill().gap(14).children(|ui| {
-            ui.scroll().w(125.).h(h).scrollbar_gutter().children(|ui| {
-                ui.column().w_fill().gap(3).children(|ui| {
-                    for i in [0, 1, 2, 3, 4, 13, 5, 6, 7, 8, 9, 10, 11, 12, 14] {
-                        let button = ui.button(pages[i]).w_fill().small();
-                        if (if self.preference_page == i {
-                            button.primary()
-                        } else {
-                            button.ghost()
-                        })
-                        .clicked()
-                        {
-                            self.preference_page = i;
-                        }
-                    }
+        let mut back = false;
+        let (w, h) = ui.window_size();
+        let narrow = w < 540.;
+        let sidebar_width = if narrow {
+            150.
+        } else if w < 740. {
+            206.
+        } else {
+            228.
+        };
+        let pad = if narrow {
+            12.
+        } else if w < 740. {
+            16.
+        } else {
+            30.
+        };
+        let compact = w - sidebar_width < 570.;
+        let colors = ui.theme();
+        let shell = colors.surface.mix(colors.foreground, 0.028);
+        let rail = colors.surface.mix(colors.foreground, 0.058);
+        ui.row().fill().bg(shell).children(|ui| {
+            ui.column().w(sidebar_width).h_fill().bg(rail).p(10).gap(7).children(|ui| {
+                ui.row().px(1).children(|ui| {
+                    back = ui.button(t("返回", "Back")).ghost().small().icon(IconName::ArrowLeft).clicked();
                 });
+                let query = ui.text_input(&mut self.preference_query)
+                    .w_fill().small().icon(IconName::Search).clearable().max_length(100)
+                    .aria_label(t("搜索设置", "Search settings"))
+                    .placeholder(t("搜索设置", "Find a setting")).response();
+                let matches = preference_matches(&self.preference_query);
+                if ui.key_pressed_on(&query, Key::Enter) && let Some(&page) = matches.first() {
+                    self.preference_page = page;
+                    ui.clear_focus();
+                }
+                {
+                    let nav_h = (h - 87.).max(68.);
+                    ui.scroll().w_fill().h(nav_h).scrollbar_gutter().children(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            for (group, title) in GROUPS.iter().enumerate() {
+                                let list = matches.iter().copied()
+                                    .filter(|&i| SECTIONS[i].group == group).collect::<Vec<_>>();
+                                if list.is_empty() { continue; }
+                                if self.preference_query.trim().is_empty() {
+                                    ui.sidebar_label(t(title.0, title.1));
+                                }
+                                for page in list {
+                                    let section = SECTIONS[page];
+                                    ui.key(page, |ui| {
+                                        ui.row().w_fill().items_center().gap(1).children(|ui| {
+                                            let selected = self.preference_page == page;
+                                            ui.canvas(3., 28.).pointer_events_none().paint(|p| {
+                                                if selected {
+                                                    p.rounded(Rect::new(0., 6., 3., 16.), 1.5, colors.accent);
+                                                }
+                                            });
+                                            ui.sidebar_item(&mut self.preference_page, page, t(section.zh, section.en))
+                                                .icon(section.icon).response();
+                                        });
+                                    });
+                                }
+                            }
+                            if matches.is_empty() {
+                                ui.text(t("未找到匹配的设置", "No matching settings")).muted().text_sm().line_clamp(2);
+                            }
+                        });
+                    });
+                }
+            });
+            ui.canvas(1., h).pointer_events_none().paint(|p| {
+                p.rect(Rect::new(0., 0., 1., h), colors.border);
             });
             ui.key(self.preference_page, |ui| {
                 ui.scroll().w_fill().h(h).scrollbar_gutter().children(|ui| {
-                    ui.column().w_fill().gap(8).children(|ui| {
-                        ui.text(pages[self.preference_page]).font_semibold();
-                        ui.separator();
+                    ui.column().w_fill().max_w(1050.).px(pad).py(pad).gap(13).children(|ui| {
+                        let section = SECTIONS[self.preference_page];
+                        ui.text(t(section.zh, section.en)).text_size(26).font_semibold().line_clamp(1);
+                        ui.text(t(section.hint_zh, section.hint_en)).muted().line_clamp(2);
+                        ui.column().w_fill().bg(colors.surface).bordered().rounded(9).p(14).gap(10).children(|ui| {
                         macro_rules! check {
                             ($field:ident,$zh:literal,$en:literal) => {
                                 changed |=
@@ -365,39 +428,8 @@ impl Editor {
                                     );
                                 }
                             }
-                            0 => {
-                                ui.text(t("界面语言", "Interface language")).muted();
-                                changed |= ui
-                                    .select(
-                                        &mut self.prefs.english,
-                                        &[(false, "简体中文"), (true, "English")],
-                                    )
-                                    .changed();
-                                check!(
-                                    menu_bar,
-                                    "显示菜单栏（F10 暂时显示）",
-                                    "Show menu bar (F10 reveals it temporarily)"
-                                );
-                                check!(
-                                    menu_quick_actions,
-                                    "在菜单栏右侧显示快捷按钮",
-                                    "Show menu-bar quick actions"
-                                );
-                                check!(status, "显示状态栏", "Show status bar");
-                                check!(
-                                    show_full_title,
-                                    "标题显示完整路径",
-                                    "Show full path in title"
-                                );
-                                if crate::updates::SUPPORTED {
-                                    check!(
-                                        auto_updates,
-                                        "自动检查更新",
-                                        "Automatically check for updates"
-                                    );
-                                }
-                            }
-                            1 => self.theme_preferences(ui),
+                            0 => changed |= self.general_preferences_rows(ui, narrow),
+                            1 => self.theme_preferences(ui, compact, narrow),
                             2 => {
                                 check!(toolbar, "显示工具栏", "Show toolbar");
                                 ui.separator();
@@ -836,8 +868,20 @@ impl Editor {
                                 );
                             }
                             13 => changed |= self.indentation_preferences(ui),
+                            15 => {
+                                ui.text(format!("NotepadCP {}", env!("CARGO_PKG_VERSION"))).font_semibold();
+                                ui.text(t("使用 MIT 许可证。基于 Rust 与 CPUI。", "MIT-licensed. Built with Rust and CPUI.")).muted().line_clamp(2);
+                                ui.separator();
+                                if let Some(link) = self.project_links(ui) {
+                                    self.open_project_link(link);
+                                }
+                                if !self.message.is_empty() {
+                                    ui.text(&self.message).muted().text_sm().line_clamp(2);
+                                }
+                            }
                             _ => {}
                         }
+                        });
                     });
                 });
             });
@@ -862,6 +906,72 @@ impl Editor {
             self.prefs.validate_extra();
             self.apply_settings();
         }
+        back
+    }
+
+    fn general_preferences_rows(&mut self, ui: &mut Ui<'_>, narrow: bool) -> bool {
+        let english = self.prefs.english;
+        let t = |zh, en| if english { en } else { zh };
+        ui.text(t("语言", "Language"))
+            .text_sm()
+            .muted()
+            .font_semibold();
+        let mut changed = ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.text(t("界面语言", "Interface language")).w_fill();
+            ui.select(
+                &mut self.prefs.english,
+                &[(false, "简体中文"), (true, "English")],
+            )
+            .w(if narrow { 115. } else { 154. })
+            .aria_label(t("界面语言", "Interface language"))
+            .changed()
+        });
+        ui.separator();
+        ui.text(t("窗口", "Window"))
+            .text_sm()
+            .muted()
+            .font_semibold();
+        changed |= preference_switch(
+            ui,
+            &mut self.prefs.menu_bar,
+            t("显示菜单栏", "Show menu bar"),
+            Some(t(
+                "按 F10 可暂时显示。",
+                "Press F10 to reveal it temporarily.",
+            )),
+        );
+        changed |= preference_switch(
+            ui,
+            &mut self.prefs.menu_quick_actions,
+            t("显示菜单栏快捷按钮", "Show menu-bar quick actions"),
+            None,
+        );
+        changed |= preference_switch(
+            ui,
+            &mut self.prefs.status,
+            t("显示状态栏", "Show status bar"),
+            None,
+        );
+        changed |= preference_switch(
+            ui,
+            &mut self.prefs.show_full_title,
+            t("标题显示完整路径", "Show full path in title"),
+            None,
+        );
+        if crate::updates::SUPPORTED {
+            ui.separator();
+            ui.text(t("更新", "Updates"))
+                .text_sm()
+                .muted()
+                .font_semibold();
+            changed |= preference_switch(
+                ui,
+                &mut self.prefs.auto_updates,
+                t("自动检查更新", "Automatically check for updates"),
+                None,
+            );
+        }
+        changed
     }
 
     // Replace only this method with the theme branch's implementation when integrating.
@@ -979,4 +1089,216 @@ mod legacy_indentation_tests {
         assert_eq!(preferences.indentation_for("text").width, 7);
         assert!(preferences.indentation_for("text").spaces);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Section {
+    group: usize,
+    zh: &'static str,
+    en: &'static str,
+    hint_zh: &'static str,
+    hint_en: &'static str,
+    terms: &'static str,
+    icon: IconName,
+}
+
+const GROUPS: &[(&str, &str)] = &[
+    ("应用", "Application"),
+    ("编辑器", "Editor"),
+    ("文件与工具", "Files & tools"),
+];
+
+macro_rules! section {
+    ($group:literal, $zh:literal, $en:literal, $hint_zh:literal, $hint_en:literal, $terms:literal, $icon:ident) => {
+        Section {
+            group: $group,
+            zh: $zh,
+            en: $en,
+            hint_zh: $hint_zh,
+            hint_en: $hint_en,
+            terms: $terms,
+            icon: IconName::$icon,
+        }
+    };
+}
+
+const SECTIONS: &[Section] = &[
+    section!(
+        0,
+        "常规",
+        "General",
+        "配置应用界面、标题栏和更新。",
+        "Manage the app interface, window title and updates.",
+        "语言 状态栏 菜单栏 更新 language status menu toolbar title update",
+        Settings
+    ),
+    section!(
+        0,
+        "主题",
+        "Themes",
+        "选择浅色和深色配色，或随系统自动切换。",
+        "Choose light and dark palettes or follow your system.",
+        "配色 外观 浅色 深色 主题 appearance light dark mode classic modern palette color",
+        Palette
+    ),
+    section!(
+        0,
+        "工具栏与标签",
+        "Toolbar & tabs",
+        "自定义工具栏及文档标签的布局和行为。",
+        "Customize the toolbar and document tabs.",
+        "关闭 纵向 多行 钉 固定 紧凑 标签 锁定 tab pin close toolbar icon compact",
+        PanelBottom
+    ),
+    section!(
+        1,
+        "编辑 1",
+        "Editing 1",
+        "设置编辑器字体、字号和行距。",
+        "Adjust the editor font, size and spacing.",
+        "font typography spacing 字体 字号 行距",
+        Type
+    ),
+    section!(
+        1,
+        "编辑 2",
+        "Editing 2",
+        "设置光标、当前行、换行与滚动。",
+        "Configure caret, current-line, wrapping and scrolling behavior.",
+        "cursor caret wrap selection scroll right click 光标 插入 行 换行 选区 滚动",
+        FileCode
+    ),
+    section!(
+        1,
+        "边距与标记",
+        "Margins & marks",
+        "控制行号、书签、折叠和参考线。",
+        "Choose visible line numbers, margins, bookmarks and guides.",
+        "bookmark fold numbers ruler whitespace 书签 折叠 行号 标尺 空白",
+        Bookmark
+    ),
+    section!(
+        2,
+        "新建文档",
+        "New document",
+        "为新文件设置格式、语言和默认命名。",
+        "Set the default format, language and name for new files.",
+        "encoding format name new eol line ending encoding 编码 命名 默认 换行",
+        FilePlus
+    ),
+    section!(
+        2,
+        "默认目录",
+        "Default directory",
+        "选择打开或保存文件时使用的目录。",
+        "Choose the starting folder for opening and saving.",
+        "open save path folder 目录 路径 保存 打开",
+        FolderOpen
+    ),
+    section!(
+        2,
+        "最近文件",
+        "Recent files",
+        "设置最近文档列表和显示方式。",
+        "Manage the size and display of your recent file list.",
+        "history clear recent clear 历史 清除 最近",
+        History
+    ),
+    section!(
+        2,
+        "查找",
+        "Searching",
+        "调整搜索匹配及目录扫描的默认值。",
+        "Adjust default search matching and folder scanning.",
+        "regex search find recursive case wrap filter 正则 搜索 匹配 递归 大小写",
+        Search
+    ),
+    section!(
+        2,
+        "会话与备份",
+        "Session & backup",
+        "选择要恢复的内容和草稿备份频率。",
+        "Choose what to restore and how often drafts are backed up.",
+        "session restore backup recovery draft 恢复 备份 草稿",
+        FileArchive
+    ),
+    section!(
+        1,
+        "自动补全",
+        "Auto-completion",
+        "设置建议和自动配对字符。",
+        "Configure suggestions and automatic character pairing.",
+        "completion prefix pair quotes html 括号 标签 引号 补全",
+        Zap
+    ),
+    section!(
+        2,
+        "打印",
+        "Print",
+        "设置编辑器打印默认值。",
+        "Choose the editor's printing defaults.",
+        "print selection 打印 选区",
+        Printer
+    ),
+    section!(
+        1,
+        "缩进",
+        "Indentation",
+        "设置缩进宽度、空格或制表符。",
+        "Manage default and per-language indentation.",
+        "indent language tab spaces width 缩进 宽度 制表符 空格 语言",
+        AlignLeft
+    ),
+    section!(
+        2,
+        "杂项",
+        "Miscellaneous",
+        "调整文档切换和磁盘文件变化检测。",
+        "Configure the document switcher and on-disk change detection.",
+        "mru switcher reload file history detection 切换 重新载入 监视 文件状态",
+        FileConfig
+    ),
+    section!(
+        0,
+        "关于",
+        "About",
+        "查找项目源代码、插件模板和许可证。",
+        "Find the source repositories and license information.",
+        "github source repository plugin template license 源码 插件 模板 许可",
+        Info
+    ),
+];
+
+const SECTION_ORDER: &[usize] = &[0, 1, 2, 15, 3, 4, 13, 5, 11, 6, 7, 8, 9, 10, 12, 14];
+
+fn preference_matches(query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let terms = query.split_whitespace().collect::<Vec<_>>();
+    SECTION_ORDER
+        .iter()
+        .copied()
+        .filter(|&index| {
+            let s = SECTIONS[index];
+            let description =
+                format!("{} {} {} {} {}", s.zh, s.en, s.hint_zh, s.hint_en, s.terms).to_lowercase();
+            terms.iter().all(|term| description.contains(term))
+        })
+        .collect()
+}
+
+fn preference_switch(ui: &mut Ui<'_>, value: &mut bool, label: &str, hint: Option<&str>) -> bool {
+    ui.row()
+        .w_fill()
+        .min_h(32.)
+        .items_center()
+        .gap(9)
+        .children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(label).line_clamp(2);
+                if let Some(hint) = hint {
+                    ui.text(hint).muted().text_sm().line_clamp(2);
+                }
+            });
+            ui.switch(value, "").aria_label(label).changed()
+        })
 }

@@ -21,6 +21,69 @@ pub fn document_switcher_control_is_down() -> bool {
     unsafe { CGEventSourceFlagsState(COMBINED_SESSION) & CONTROL != 0 }
 }
 
+/// Fixed project links for an explicit About or Preferences action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectLink {
+    Source,
+    PluginTemplate,
+}
+
+impl ProjectLink {
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::Source => "https://github.com/notepadcp/notepadcp",
+            Self::PluginTemplate => "https://github.com/notepadcp/plugin-template",
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn open_project_repository(link: ProjectLink) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let open = [111u16, 112, 101, 110, 0];
+    let url: Vec<u16> = link.url().encode_utf16().chain([0]).collect();
+    // The URL is one of two fixed HTTPS constants, never document or user input.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            open.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not open the default browser (shell code {}).",
+            result as isize
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn open_project_repository(link: ProjectLink) -> Result<(), String> {
+    let executable = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = Command::new(executable)
+        .arg(link.url())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not open the default browser: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Launches a directly selected executable, never through a shell or PATH lookup.
 /// Call only after the user confirms the executable and argument string in the Run UI.
 pub fn run(program: &str, args: &str, file: Option<&Path>) -> Result<(), String> {

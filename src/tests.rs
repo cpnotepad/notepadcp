@@ -2093,6 +2093,7 @@ fn optional_scroll_beyond_end_uses_real_pane_geometry_and_clamps_when_reset() {
 fn indentation_settings_fit_compact_editor_and_preserve_selected_profile() {
     use crate::preferences::Indentation;
     let mut s = Desktop::new(620., 405.);
+    s.app.prefs.english = true;
     s.app.prefs.set_indentation(
         "rust",
         Some(Indentation {
@@ -2109,7 +2110,23 @@ fn indentation_settings_fit_compact_editor_and_preserve_selected_profile() {
     assert_eq!(s.app.indentation_language, "rust");
     assert_eq!(s.app.prefs.indentation_for("rust").width, 2);
     assert_eq!(s.app.doc().tab_width(), 2);
-    s.click(220., 180.); // "Use default values" in the compact rendered dialog.
+    let (node, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, item)| {
+            item.label() == Some("Use default values")
+                && item.role() == cpui::accesskit::Role::CheckBox
+        })
+        .expect("inheritance checkbox");
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    }));
+    s.settle();
     assert!(!s.app.prefs.language_indentation.contains_key("rust"));
     assert_eq!(s.app.doc().tab_width(), s.app.prefs.tab);
     assert!(!s.app.doc().is_dirty());
@@ -3994,6 +4011,184 @@ fn vector_tab_controls_use_antialiasing_and_original_hit_targets_at_100_125_150_
             s.click(hit.x + hit.width - 12., y);
             assert!(s.app.document_index(new).is_none());
             assert_eq!(s.app.tabs.len(), count);
+        }
+    }
+}
+
+#[test]
+fn settings_route_navigates_search_results_without_editing_the_active_document() {
+    use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+    fn find_node(s: &Desktop, label: &str, role: Role) -> cpui::accesskit::NodeId {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(label) && node.role() == role)
+            .unwrap_or_else(|| panic!("missing {role:?}: {label}"))
+            .0
+    }
+    let mut s = Desktop::new(640., 390.);
+    s.app.prefs.english = true;
+    s.text("unsaved original");
+    let tab = s.app.tab().id;
+    s.app.prompt(Modal::Settings);
+    s.settle();
+    let themes = find_node(&s, "Themes", Role::Link);
+    assert!(s.ctx.accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: themes,
+        data: None,
+    }));
+    s.settle();
+    assert_eq!(s.app.preference_page, 1);
+    assert_eq!(s.app.modal, Modal::Settings);
+    let bounds = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| node.label() == Some("Search settings"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    s.click(
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    );
+    s.text("backup");
+    s.settle();
+    assert_eq!(s.app.preference_query, "backup");
+    find_node(&s, "Session & backup", Role::Link);
+    assert!(
+        !s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.role() == Role::Link && n.label() == Some("Themes"))
+    );
+    s.key(Key::Enter);
+    s.settle();
+    assert_eq!(s.app.preference_page, 10);
+    s.shortcut("mod-w");
+    s.text("ignored without editor focus");
+    assert_eq!(s.app.tab().id, tab);
+    assert_eq!(s.app.doc().text(), "unsaved original");
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(s.app.preference_query.is_empty());
+    s.text(" kept");
+    assert_eq!(s.app.doc().text(), "unsaved original kept");
+}
+
+#[test]
+fn about_links_dispatch_only_the_two_explicit_github_destinations() {
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
+    use notepadcp_platform::ProjectLink;
+    let mut s = Desktop::new(820., 620.);
+    s.app.prefs.english = true;
+    crate::dialogs::TEST_PROJECT_LINK.with(|last| last.set(None));
+    s.app.prompt(Modal::About);
+    s.settle();
+    assert_eq!(
+        crate::dialogs::TEST_PROJECT_LINK.with(|last| last.get()),
+        None
+    );
+    for (name, target, url) in [
+        (
+            "NotepadCP source code",
+            ProjectLink::Source,
+            "https://github.com/notepadcp/notepadcp",
+        ),
+        (
+            "Plugin development template",
+            ProjectLink::PluginTemplate,
+            "https://github.com/notepadcp/plugin-template",
+        ),
+    ] {
+        let node = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .unwrap()
+            .0;
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        }));
+        s.settle();
+        assert_eq!(
+            crate::dialogs::TEST_PROJECT_LINK.with(|last| last.take()),
+            Some(target)
+        );
+        assert_eq!(target.url(), url);
+        assert_eq!(s.app.modal, Modal::About);
+    }
+    s.snapshot("settings-modern-about");
+}
+
+#[test]
+fn settings_themes_show_all_swatches_at_minimum_width_and_at_desktop_size() {
+    use cpui::{Appearance, Color};
+    for (w, h, dark, suffix) in [
+        (420., 580., false, "420-light"),
+        (640., 390., false, "640-light"),
+        (1180., 820., false, "1180-light"),
+        (1180., 820., true, "1180-dark"),
+    ] {
+        let mut s = Desktop::new(w, h);
+        s.app.prefs.english = true;
+        s.app.select_family("modern", dark);
+        s.app.select_mode(crate::theme::Mode::System);
+        s.ctx.set_system_dark(dark);
+        s.app.preference_page = 1;
+        s.app.prompt(Modal::Settings);
+        s.settle();
+        assert_eq!(s.ctx.appearance(), Appearance::System);
+        let output = s.surface.snapshot();
+        let mut swatches = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.label() == Some("Palette preview"))
+            .map(|(_, n)| n.bounds().expect("visible palette"))
+            .collect::<Vec<_>>();
+        swatches.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        assert_eq!(swatches.len(), 2);
+        for (preview, mode) in swatches.into_iter().zip([false, true]) {
+            assert!(preview.x0 >= 0. && preview.x1 <= w as f64 && preview.width() >= 93.);
+            assert!(preview.y0 >= 0. && preview.y1 <= h as f64);
+            let palette = s.app.current_family(mode).palette(mode);
+            for (i, expected) in [
+                palette.background,
+                palette.foreground,
+                palette.keyword,
+                palette.accent,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = preview.x0 as usize + 9 + i * 24;
+                let y = preview.y0 as usize + 8;
+                let pixel = output.pixels[output.width as usize * y + x] & 0xffffff;
+                assert_eq!(
+                    Color::hex(pixel),
+                    Color::hex(expected),
+                    "missing palette swatch {i} in {suffix}"
+                );
+            }
+        }
+        s.snapshot(&format!("settings-modern-themes-{suffix}"));
+        if suffix == "1180-light" {
+            s.app.preference_page = 0;
+            s.snapshot("settings-modern-general-1180-light");
         }
     }
 }

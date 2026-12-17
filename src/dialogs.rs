@@ -1,8 +1,9 @@
 //! Modal UI. Host actions are dispatched only after an explicit button click.
 use std::path::PathBuf;
 
-use cpui::Ui;
+use cpui::{IconName, Ui};
 use notepadcp_core::{Encoding, Eol, encode};
+use notepadcp_platform::ProjectLink;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -12,6 +13,11 @@ use crate::{
 };
 
 const DIALOG: &str = "notepadcp.active-dialog";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PROJECT_LINK: std::cell::Cell<Option<ProjectLink>> = const { std::cell::Cell::new(None) };
+}
 
 #[derive(Default)]
 enum Action {
@@ -23,6 +29,7 @@ enum Action {
     Program,
     Install,
     Update(crate::updates::Action),
+    ProjectLink(ProjectLink),
     Review(notepadcp_plugins::PluginInfo),
     Uninstall(String),
     Language(Option<String>),
@@ -288,7 +295,7 @@ impl Editor {
                     footer(ui, cancel, tr("应用", "Apply"), true, false)
                 }
                 Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
-                Modal::Settings => self.settings_dialog(ui, done),
+                Modal::Settings => Action::Wait,
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
                     ui.heading("NotepadCP");
@@ -297,7 +304,10 @@ impl Editor {
                     ui.text(tr("MIT 许可", "MIT License"));
                     ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
                     ui.text(tr("许可见 LICENSE；第三方声明见 licenses/THIRD-PARTY-NOTICES.txt。", "See LICENSE and licenses/THIRD-PARTY-NOTICES.txt.")).muted();
-                    if let Some(action) = self.update_panel(ui) {
+                    if !self.message.is_empty() { ui.text(&self.message).muted().text_sm().line_clamp(2); }
+                    if let Some(link) = self.project_links(ui) {
+                        Action::ProjectLink(link)
+                    } else if let Some(action) = self.update_panel(ui) {
                         Action::Update(action)
                     } else {
                         dismiss_button(ui, done)
@@ -512,6 +522,7 @@ impl Editor {
                 self.prompt(Modal::ConfirmPlugin);
             }
             Action::Update(action) => self.update_action(ui, action),
+            Action::ProjectLink(link) => self.open_project_link(link),
             Action::Program | Action::Install => {
                 close(self, ui);
                 self.pick(if matches!(action, Action::Program) {
@@ -691,9 +702,52 @@ impl Editor {
             && !self.prefs.macros.iter().any(|(n, _)| n == name)
     }
 
-    fn settings_dialog(&mut self, ui: &mut Ui<'_>, done: &str) -> Action {
-        self.preferences_view(ui);
-        dismiss_button(ui, done)
+    pub(crate) fn project_links(&self, ui: &mut Ui<'_>) -> Option<ProjectLink> {
+        ui.text(self.tr("项目链接", "Project links"))
+            .font_semibold();
+        ui.column().w_fill().gap(4).children(|ui| {
+            let mut link = None;
+            for (target, label) in [
+                (
+                    ProjectLink::Source,
+                    self.tr("NotepadCP 源码", "NotepadCP source code"),
+                ),
+                (
+                    ProjectLink::PluginTemplate,
+                    self.tr("插件开发模板", "Plugin development template"),
+                ),
+            ] {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if ui
+                        .button(label)
+                        .link()
+                        .small()
+                        .icon_end(IconName::ExternalLink)
+                        .tooltip(target.url())
+                        .clicked()
+                    {
+                        link = Some(target);
+                    }
+                });
+            }
+            link
+        })
+    }
+
+    pub(crate) fn open_project_link(&mut self, link: ProjectLink) {
+        #[cfg(not(test))]
+        if notepadcp_platform::open_project_repository(link).is_err() {
+            self.notify(format!(
+                "{} {}",
+                self.tr(
+                    "无法打开默认浏览器。链接：",
+                    "Could not open the default browser. Link:"
+                ),
+                link.url()
+            ));
+        }
+        #[cfg(test)]
+        TEST_PROJECT_LINK.with(|last| last.set(Some(link)));
     }
 
     fn plugins_dialog(&mut self, ui: &mut Ui<'_>, done: &str) -> Action {

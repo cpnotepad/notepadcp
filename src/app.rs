@@ -247,6 +247,7 @@ pub struct Editor {
     pub closing: bool,
     pub panel_height: f32,
     pub preference_page: usize,
+    pub preference_query: String,
     pub chrome_profile_editor: crate::chrome_preferences::EditProfile,
     pub indentation_language: String,
 }
@@ -316,6 +317,7 @@ impl Editor {
             ),
             completion: None,
             preference_page: 0,
+            preference_query: String::new(),
             chrome_profile_editor: Default::default(),
             indentation_language: String::new(),
             pending_replace_open: None,
@@ -634,6 +636,41 @@ impl Editor {
         }
         self.focus_editor = true;
     }
+    fn editor_surface(&mut self, ui: &mut Ui<'_>) {
+        if !self.fullscreen {
+            if self.prefs.menu_bar || self.menu_revealed {
+                self.menus(ui);
+            }
+            self.update_banner(ui);
+            if self.prefs.toolbar {
+                self.toolbar(ui);
+            }
+        }
+        if self.prefs.show_tabs
+            && !self.prefs.tab_vertical
+            && !self.prefs.tabs_bottom
+            && !self.group_bars_visible()
+        {
+            self.tabs_bar(ui);
+        }
+        if self.search.mode != SearchMode::Hidden {
+            self.search_bar(ui);
+        }
+        self.panes(ui);
+        if self.search.results {
+            self.results(ui);
+        }
+        if self.prefs.show_tabs
+            && !self.prefs.tab_vertical
+            && self.prefs.tabs_bottom
+            && !self.group_bars_visible()
+        {
+            self.tabs_bar(ui);
+        }
+        if self.prefs.status {
+            self.status_bar(ui);
+        }
+    }
 }
 impl App for Editor {
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -649,6 +686,9 @@ impl App for Editor {
         self.tick_updates(ui);
         if self.close_request {
             self.close_request = false;
+            if self.modal == Modal::Settings {
+                self.leave_preferences(ui);
+            }
             if self.modal == Modal::None && self.picker.is_none() {
                 self.exit(ui);
             }
@@ -726,44 +766,18 @@ impl App for Editor {
             ui.set_title(&title);
             self.title = title;
         }
-        if !self.fullscreen {
-            if self.prefs.menu_bar || self.menu_revealed {
-                self.menus(ui);
-            }
-            self.update_banner(ui);
-            if self.prefs.toolbar {
-                self.toolbar(ui);
-            }
-        }
-        if self.prefs.show_tabs
-            && !self.prefs.tab_vertical
-            && !self.prefs.tabs_bottom
-            && !self.group_bars_visible()
-        {
-            self.tabs_bar(ui);
-        }
-        if self.search.mode != SearchMode::Hidden {
-            self.search_bar(ui);
-        }
-        self.panes(ui);
-        if self.search.results {
-            self.results(ui);
-        }
-        if self.prefs.show_tabs
-            && !self.prefs.tab_vertical
-            && self.prefs.tabs_bottom
-            && !self.group_bars_visible()
-        {
-            self.tabs_bar(ui);
-        }
-        if self.prefs.status {
-            self.status_bar(ui);
+        if self.modal == Modal::Settings {
+            self.preferences_route(ui);
+        } else {
+            self.editor_surface(ui);
         }
         if let Some(delay) = self.poll_file_status(now) {
             ui.request_repaint_after(delay);
         }
-        self.document_switcher_view(ui);
-        self.dialogs(ui);
+        if self.modal != Modal::Settings {
+            self.document_switcher_view(ui);
+            self.dialogs(ui);
+        }
         if self.pending_picker || self.show_modal {
             ui.request_repaint();
         }
