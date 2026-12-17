@@ -45,6 +45,6 @@ In **Settings → Preferences → Miscellaneous**, choose whether to check the a
 
 ## Local extensions and settings
 
-Use **Plugins → Plugins Admin → Install JSON manifest**. Review the capabilities before installing. Portable Wasm commands receive selected text only when you invoke them; changed manifest bytes require review again. See [plugin API](plugins.md) and [porting guide](plugin-porting.md).
+Use **Plugins → Plugins Admin → Install JSON manifest**. One plugin can provide themes, syntax rules and text commands. A plugin with Wasm activates only after review of its exact bytes; a command receives the selection only when you invoke it. Earlier preview manifests need to be rebuilt using the current template. They are not modified. See [plugin format](plugins.md) and [porting guide](plugin-porting.md).
 
 Preferences, installed plugins and local recovery data live under `%APPDATA%\NotepadCP` (Windows), `~/Library/Application Support/NotepadCP` (macOS) or `$XDG_CONFIG_HOME/NotepadCP` (Linux default: `~/.config/NotepadCP`). Set `NOTEPADCP_CONFIG_DIR` to an absolute directory to isolate a test profile. Uninstalling leaves the profile in place. Recovery snapshots are unencrypted and are not a substitute for saving.

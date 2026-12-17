@@ -260,7 +260,7 @@ impl Editor {
         let mut choices = prefs
             .theme_choices
             .take()
-            .unwrap_or_else(|| crate::theme::ThemeChoices::migrate(&prefs.theme, &plugins));
+            .unwrap_or_else(|| crate::theme::ThemeChoices::migrate(&prefs.theme));
         choices.normalize();
         let dark_now = choices.mode == crate::theme::Mode::Dark;
         prefs.theme_choices = Some(choices);

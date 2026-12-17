@@ -17,7 +17,7 @@ impl Sandbox {
                 .expect("create an isolated Wasm fixture directory"),
         )
     }
-    fn source(&self, wasm: &[u8], version: u32) -> PathBuf {
+    fn source(&self, wasm: &[u8]) -> PathBuf {
         let mut hex = String::new();
         for byte in wasm {
             write!(&mut hex, "{byte:02x}").unwrap();
@@ -26,7 +26,7 @@ impl Sandbox {
         fs::write(
             &source,
             json!({
-                "api_version": version, "id": "test-wasm", "name": "Wasm test",
+                "format": "notepadcp-plugin", "id": "test-wasm", "name": "Wasm test",
                 "version": "1.0.0", "permissions": ["commands"], "wasm_hex": hex,
                 "commands": [{
                     "id":"test-wasm.add", "name":"Add", "action":{"op":"wasm","export":"command"}
@@ -50,7 +50,7 @@ fn command_is_registered_and_runs_in_isolated_fresh_memory() {
     "#;
     let wasm = wat::parse_str(format!("(module {BUFFER} {body})")).unwrap();
     let tmp = Sandbox::new();
-    let source = tmp.source(&wasm, 2);
+    let source = tmp.source(&wasm);
     let installed = tmp.0.path().join("installed");
     let mut plugins = PluginManager::new();
     assert_eq!(plugins.install(&source, &installed).unwrap(), "test-wasm");
@@ -72,7 +72,7 @@ fn command_is_registered_and_runs_in_isolated_fresh_memory() {
     let blocked = reloaded.plugins().find(|p| p.id == "test-wasm").unwrap();
     assert!(blocked.needs_approval);
     assert!(!blocked.enabled);
-    assert_eq!(blocked.api_version, 2);
+    assert!(blocked.executes_wasm);
     assert_eq!(blocked.command_count, 1);
     assert!(!reloaded.commands().any(|c| c.id == "test-wasm.add"));
     assert!(!reloaded.set_enabled("test-wasm", true));
@@ -88,18 +88,17 @@ fn command_is_registered_and_runs_in_isolated_fresh_memory() {
 #[test]
 fn unsupported_manifests_and_modules_are_not_registered() {
     let cases = [
-        (1, format!("(module {BUFFER} (func (export \"command\") (param i32) (result i32) local.get 0))")),
-        (2, format!("(module (import \"host\" \"unsupported\" (func)) {BUFFER})")),
-        (2, format!("(module {BUFFER} (func $init) (start $init))")),
-        (2, "(module (memory (export \"memory\") 64))".into()),
-        (2, format!("(module {BUFFER} (func (export \"command\") (result i32) i32.const 0))")),
+        format!("(module (import \"host\" \"unsupported\" (func)) {BUFFER})"),
+        format!("(module {BUFFER} (func $init) (start $init))"),
+        "(module (memory (export \"memory\") 64))".into(),
+        format!("(module {BUFFER} (func (export \"command\") (result i32) i32.const 0))"),
     ];
-    for (version, wat) in cases {
+    for wat in cases {
         let wasm = wat::parse_str(wat).unwrap();
         let tmp = Sandbox::new();
         let mut manager = PluginManager::new();
         assert!(manager
-            .install(&tmp.source(&wasm, version), &tmp.0.path().join("installed"))
+            .install(&tmp.source(&wasm), &tmp.0.path().join("installed"))
             .is_err());
         assert!(!manager.commands().any(|cmd| cmd.id == "test-wasm.add"));
     }
@@ -121,7 +120,7 @@ fn malformed_output_and_instruction_limits_fail_without_a_replacement() {
         let tmp = Sandbox::new();
         let mut manager = PluginManager::new();
         manager
-            .install(&tmp.source(&wasm, 2), &tmp.0.path().join("installed"))
+            .install(&tmp.source(&wasm), &tmp.0.path().join("installed"))
             .unwrap();
         assert!(manager.run_command("test-wasm.add", "untouched").is_err());
     }
@@ -131,15 +130,24 @@ fn malformed_output_and_instruction_limits_fail_without_a_replacement() {
 fn built_rust_sdk_example_runs_non_ascii_utf8_unchanged() {
     let tmp = Sandbox::new();
     let mut manager = PluginManager::new();
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugin-sdk/examples/sample-wasm.json");
+    let (path, command) =
+        if let Some(template) = std::env::var_os("NOTEPADCP_TEMPLATE_WASM_MANIFEST") {
+            (
+                PathBuf::from(template),
+                "template-wasm-starter.uppercase-ascii",
+            )
+        } else {
+            (
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../plugin-sdk/examples/sample-wasm.json"),
+                "sample-wasm.upper-ascii",
+            )
+        };
     manager
         .install(&path, &tmp.0.path().join("installed"))
         .unwrap();
     assert_eq!(
-        manager
-            .run_command("sample-wasm.upper-ascii", "hello 世界 🙂")
-            .unwrap(),
+        manager.run_command(command, "hello 世界 🙂").unwrap(),
         "HELLO 世界 🙂"
     );
 }
@@ -151,7 +159,7 @@ fn approval_matches_exact_bytes_and_install_uses_reviewed_snapshot() {
     ))
     .unwrap();
     let tmp = Sandbox::new();
-    let path = tmp.source(&wasm, 2);
+    let path = tmp.source(&wasm);
     let original = fs::read(&path).unwrap();
     let mut dropped = PluginManager::new();
     assert!(dropped.load_dir(tmp.0.path()).is_empty());
@@ -187,4 +195,96 @@ fn approval_matches_exact_bytes_and_install_uses_reviewed_snapshot() {
     assert_ne!(changed.fingerprint, info.fingerprint);
     assert!(reloaded.approve_existing("test-wasm", &changed.fingerprint));
     assert!(reloaded.set_enabled("test-wasm", true));
+}
+
+#[test]
+fn mixed_contributions_remain_disabled_until_entire_package_is_reviewed() {
+    let tmp = Sandbox::new();
+    let example = include_str!("../../plugin-sdk/examples/sample-wasm.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(example).unwrap();
+    manifest["id"] = "mixed-fixture".into();
+    manifest["name"] = "Mixed Fixture".into();
+    manifest["permissions"] = json!(["themes", "syntax", "commands"]);
+    let example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../plugins/notepadcp-themes.json")).unwrap();
+    let mut theme = example["themes"][0].clone();
+    theme["id"] = "mixed-theme".into();
+    manifest["themes"] = json!([theme]);
+    manifest["languages"] = json!([{
+        "id":"mixed-syntax","extensions":["mixed"],"keywords":["hello"]
+    }]);
+    manifest["commands"].as_array_mut().unwrap().push(json!({
+        "id":"mixed-fixture.brackets","name":"Wrap in brackets",
+        "action":{"op":"wrap","before":"[","after":"]"}
+    }));
+    let source = tmp.0.path().join("mixed.json");
+    let content = serde_json::to_vec(&manifest).unwrap();
+    fs::write(&source, &content).unwrap();
+    let mut m = PluginManager::new();
+    assert!(m.load_dir(tmp.0.path()).is_empty());
+    let info = m.plugins().find(|p| p.id == "mixed-fixture").unwrap();
+    assert!(info.needs_approval && !info.enabled && info.executes_wasm);
+    assert!(m.theme("mixed-theme").is_none());
+    assert!(m.detect_language(&PathBuf::from("fixture.mixed")).is_none());
+    assert!(m.run_command("mixed-fixture.brackets", "test").is_err());
+    assert!(!m.set_enabled("mixed-fixture", true));
+    assert!(m.approve_existing("mixed-fixture", &info.fingerprint));
+    assert!(m.set_enabled("mixed-fixture", true));
+    let theme = m.theme("mixed-theme").unwrap();
+    assert!(!theme.palette(false).is_dark());
+    assert!(theme.palette(true).is_dark());
+    assert_eq!(
+        m.detect_language(&PathBuf::from("fixture.mixed")),
+        Some("mixed-syntax")
+    );
+    assert_eq!(
+        m.run_command("mixed-fixture.brackets", "你好").unwrap(),
+        "[你好]"
+    );
+    assert_eq!(
+        m.run_command("sample-wasm.upper-ascii", "hello 世界")
+            .unwrap(),
+        "HELLO 世界"
+    );
+
+    let mut changed = content;
+    changed.push(b'\n');
+    fs::write(&source, &changed).unwrap();
+    let mut changed = PluginManager::new();
+    assert!(changed.load_dir(tmp.0.path()).is_empty());
+    assert!(!changed.approve_existing("mixed-fixture", &info.fingerprint));
+    assert!(changed.theme("mixed-theme").is_none());
+    assert!(changed
+        .run_command("mixed-fixture.brackets", "test")
+        .is_err());
+}
+
+#[test]
+fn wasm_must_match_declared_commands_and_capabilities() {
+    let tmp = Sandbox::new();
+    let example = include_str!("../../plugin-sdk/examples/sample-wasm.json");
+    let base: serde_json::Value = serde_json::from_str(example).unwrap();
+    let target = tmp.0.path().join("installed");
+    let manifest = tmp.0.path().join("fixture.json");
+    let mut no_module = base.clone();
+    no_module.as_object_mut().unwrap().remove("wasm_hex");
+    let mut unused_module = base.clone();
+    unused_module["commands"][0]["action"] = json!({"op":"wrap","before":"(","after":")"});
+    let mut null_value = base.clone();
+    null_value["wasm_hex"] = serde_json::Value::Null;
+    let mut duplicated_capability = base.clone();
+    duplicated_capability["permissions"] = json!(["commands", "commands"]);
+    let mut no_capability = base;
+    no_capability["permissions"] = json!([]);
+    for bad in [
+        no_module,
+        unused_module,
+        null_value,
+        duplicated_capability,
+        no_capability,
+    ] {
+        fs::write(&manifest, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(PluginManager::new().install(&manifest, &target).is_err());
+    }
+    assert!(!target.exists());
 }

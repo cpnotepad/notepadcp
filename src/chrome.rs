@@ -63,7 +63,7 @@ impl Editor {
     }
     pub fn skin_for(&self, dark: bool) -> Skin {
         let family = self.current_family(dark);
-        let t = family.palette(dark).unwrap();
+        let t = family.palette(dark);
         let classic = family.id == "classic";
         let modern = (family.id == "modern")
             .then(|| crate::vscode_palette::ModernPalette::from_system(dark));

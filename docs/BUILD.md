@@ -28,7 +28,7 @@ Before release, compare the extracted installer and portable executable, verify 
 - `src/`: CPUI window, editing surface, dialogs, preferences, actions and app tests.
 - `crates/core/`: document transactions, encodings, search and file I/O.
 - `crates/plugins/`: bounded manifests, lexical highlighters and sandboxed selection commands.
-- `crates/plugin-sdk/`: independent Rust SDK for API v2. See [plugin-porting.md](plugin-porting.md).
+- `crates/plugin-sdk/`: independent Rust SDK for selection commands. See [plugin-porting.md](plugin-porting.md).
 - `crates/platform/`: native printing and explicitly requested process launches.
 - `assets/` and `packaging/`: original icons and reproducible installer/packaging scripts.
 

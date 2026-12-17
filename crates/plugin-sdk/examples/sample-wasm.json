@@ -1,5 +1,5 @@
 {
-  "api_version": 2,
+  "format": "notepadcp-plugin",
   "id": "sample-wasm",
   "name": "Sample WebAssembly Tools",
   "version": "1.0.0",

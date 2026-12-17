@@ -726,23 +726,22 @@ fn old_theme_profiles_and_flat_plugins_remain_usable() {
     assert_eq!(app.prefs.font_size, 22.);
     assert!(!app.skin().dark);
     let solarized = app.plugins.theme("solarized-dusk").unwrap();
-    assert!(solarized.palette(true).is_some());
-    assert!(solarized.palette(false).is_some());
+    assert!(solarized.palette(true).is_dark());
+    assert!(!solarized.palette(false).is_dark());
     let builtin: serde_json::Value =
         serde_json::from_str(include_str!("../plugins/notepadcp-themes.json")).unwrap();
     let mut old = builtin["themes"][0]["dark"].clone();
     old["id"] = "classic-import".into();
-    old["name"] = "Flat v1 theme".into();
-    let fixture = serde_json::json!({"api_version":1,"id":"legacy-colors","name":"Legacy Colors","version":"1","permissions":["themes"],"themes":[old]});
+    old["name"] = "Flat palette".into();
+    let fixture = serde_json::json!({"format":"notepadcp-plugin","id":"legacy-colors","name":"Legacy Colors","version":"1","permissions":["themes"],"themes":[old]});
     let p = dir.path().join("flat.json");
     fs::write(&p, serde_json::to_vec(&fixture).unwrap()).unwrap();
     let mut manager = notepadcp_plugins::PluginManager::new();
-    manager
-        .install(&p, &dir.path().join("flat-plugins"))
-        .unwrap();
-    let legacy = manager.theme("classic-import").unwrap();
-    assert!(legacy.palette(true).is_some());
-    assert!(legacy.palette(false).is_none());
+    let installed = dir.path().join("flat-plugins");
+    assert!(manager.install(&p, &installed).is_err());
+    assert!(!installed.exists());
+    assert!(manager.theme("classic-import").is_none());
+    assert_eq!(fs::read(&p).unwrap(), serde_json::to_vec(&fixture).unwrap());
 }
 
 #[test]
@@ -1306,7 +1305,6 @@ fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
         .theme("solarized-dusk")
         .unwrap()
         .palette(true)
-        .unwrap()
         .background;
     s.app.select_family("modern", false);
     s.app.select_family("modern", true);
@@ -1343,7 +1341,7 @@ fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
         assert_eq!(skin.ui.accent, Color::hex(accent));
         assert_eq!(skin.modern.unwrap().sidebar, Color::hex(sidebar));
         assert_eq!(skin.modern.unwrap().tab_break, Color::hex(tab_border));
-        let p = s.app.current_family(dark).palette(dark).unwrap();
+        let p = s.app.current_family(dark).palette(dark);
         assert_eq!((p.keyword, p.string, p.number), (keyword, string, number));
         s.snapshot(if dark {
             "vscode-dark-2026"
@@ -1351,13 +1349,7 @@ fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
             "vscode-light-2026"
         });
     }
-    let dark = s
-        .app
-        .plugins
-        .theme("classic")
-        .unwrap()
-        .palette(true)
-        .unwrap();
+    let dark = s.app.plugins.theme("classic").unwrap().palette(true);
     assert_eq!(dark.background, 0x202123);
     assert_eq!(
         s.app
@@ -1365,7 +1357,6 @@ fn modern_palettes_match_vscode_stable_defaults_and_follow_system() {
             .theme("solarized-dusk")
             .unwrap()
             .palette(true)
-            .unwrap()
             .background,
         saved_solarized
     );
@@ -1993,7 +1984,7 @@ fn syntax_plugin_changes_refresh_indentation_without_reopening() {
     let initial = s.app.prefs.tab;
     assert_eq!(s.app.doc().tab_width(), initial);
     let file = s.root.path().join("language-manifest.json");
-    fs::write(&file, r#"{"api_version":1,"id":"fixture-syntax","name":"Fixture Syntax","version":"1.0.0","permissions":["syntax"],"languages":[{"id":"test-fixture","extensions":["fixture"],"keywords":["begin"]}]}"#).unwrap();
+    fs::write(&file, r#"{"format":"notepadcp-plugin","id":"fixture-syntax","name":"Fixture Syntax","version":"1.0.0","permissions":["syntax"],"languages":[{"id":"test-fixture","extensions":["fixture"],"keywords":["begin"]}]}"#).unwrap();
 
     s.app.inspect_plugin(&file).unwrap();
     s.app.finish_plugin_review().unwrap();

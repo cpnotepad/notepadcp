@@ -1,4 +1,4 @@
-"""Build the sample v2 manifest from a locally compiled Wasm host command module."""
+"""Build the sample plugin manifest from a locally compiled Wasm host command module."""
 import argparse
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ def main():
     if len(data) > 64 * 1024 or not data.startswith(b'\0asm\x01\0\0\0'):
         parser.error('expected WebAssembly binary version 1, at most 64 KiB')
     manifest = {
-        'api_version': 2, 'id': 'sample-wasm', 'name': 'Sample WebAssembly Tools',
+        'format': 'notepadcp-plugin', 'id': 'sample-wasm', 'name': 'Sample WebAssembly Tools',
         'version': '1.0.0', 'permissions': ['commands'], 'wasm_hex': data.hex(),
         'commands': [{
             'id': 'sample-wasm.upper-ascii', 'name': 'Uppercase ASCII',

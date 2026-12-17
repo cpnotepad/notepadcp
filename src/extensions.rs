@@ -66,7 +66,7 @@ impl Editor {
             }
         }
         self.prefs.disabled.retain(|id| id != &info.id);
-        if info.api_version == 2 {
+        if info.executes_wasm {
             self.prefs
                 .plugin_approvals
                 .insert(info.id, info.fingerprint);

@@ -1,5 +1,5 @@
 {
-  "api_version": 1,
+  "format": "notepadcp-plugin",
   "id": "notepadcp-syntax",
   "name": "NotepadCP Syntax",
   "version": "1.0.0",

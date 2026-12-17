@@ -1,7 +1,7 @@
 //! One family preference per appearance, driven by CPUI's native OS theme signal.
 use crate::app::Editor;
 use cpui::{Appearance, Color, Rect, Theme, Ui};
-use notepadcp_plugins::{Palette, PluginManager, Theme as Family};
+use notepadcp_plugins::{Palette, Theme as Family};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -42,14 +42,10 @@ impl Default for ThemeChoices {
     }
 }
 impl ThemeChoices {
-    pub fn migrate(legacy: &str, plugins: &PluginManager) -> Self {
+    pub fn migrate(legacy: &str) -> Self {
         let mut next = Self::default();
         if !legacy.is_empty() {
-            let dark = legacy == "modern"
-                || (legacy != "classic"
-                    && plugins
-                        .theme(legacy)
-                        .is_some_and(|t| t.palette(false).is_none()));
+            let dark = legacy == "modern";
             next.mode = Mode::manual(dark);
             *next.id_mut(dark) = legacy.into();
         }
@@ -91,7 +87,6 @@ impl Editor {
     pub fn current_family(&self, dark: bool) -> &Family {
         self.plugins
             .theme(self.theme_choices().id(dark))
-            .filter(|t| t.palette(dark).is_some())
             .unwrap_or_else(|| {
                 self.plugins
                     .theme(if dark { "modern" } else { "classic" })
@@ -99,9 +94,7 @@ impl Editor {
             })
     }
     pub fn current_palette(&self) -> &Palette {
-        self.current_family(self.dark_now)
-            .palette(self.dark_now)
-            .unwrap()
+        self.current_family(self.dark_now).palette(self.dark_now)
     }
     pub fn native_appearance(&self) -> Appearance {
         self.theme_choices().mode.appearance()
@@ -139,11 +132,7 @@ impl Editor {
         self.set_theme_choices(next);
     }
     pub fn select_family(&mut self, id: &str, dark: bool) {
-        if !self
-            .plugins
-            .theme(id)
-            .is_some_and(|t| t.palette(dark).is_some())
-        {
+        if self.plugins.theme(id).is_none() {
             return;
         }
         let mut next = self.theme_choices().clone();
@@ -187,7 +176,6 @@ impl Editor {
             let themes = self
                 .plugins
                 .themes()
-                .filter(|t| t.palette(dark).is_some())
                 .map(|t| (t.id.clone(), self.theme_label(&t.id, &t.name)))
                 .collect::<Vec<_>>();
             let fallback = self.current_family(dark);
@@ -196,7 +184,7 @@ impl Editor {
             } else {
                 fallback.id.clone()
             };
-            let palette = self.plugins.theme(&id).unwrap().palette(dark).unwrap();
+            let palette = self.plugins.theme(&id).unwrap().palette(dark);
             if ui.row().items_center().gap(8).children(|ui| {
                 ui.text(caption).w(98);
                 let picked = ui.select(&mut id, &themes).w(175).changed();

@@ -544,10 +544,9 @@ impl Editor {
                         .themes()
                         .filter(|t| !matches!(t.id.as_str(), "classic" | "modern"))
                         .flat_map(|t| {
-                            [false, true].into_iter().filter_map(move |dark| {
-                                t.palette(dark)
-                                    .map(|_| (t.id.clone(), t.name.clone(), dark))
-                            })
+                            [false, true]
+                                .into_iter()
+                                .map(move |dark| (t.id.clone(), t.name.clone(), dark))
                         })
                         .collect();
                     if !themes.is_empty() {

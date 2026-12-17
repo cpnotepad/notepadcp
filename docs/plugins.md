@@ -1,41 +1,106 @@
-# Local plugin API
+# Local plugins
 
-Each plugin is one UTF-8 JSON file. **API v1** is declarative only: palettes, lexical definitions and fixed text actions. **API v2** supports explicitly launched, import-free Wasm selection commands; see the [v2 SDK and porting guide](plugin-porting.md). Neither API grants file, network, process or remote resource access. Plugins do not update automatically.
+[简体中文](#中文)
 
-- **Core Themes**: protected Classic and Modern families, each with light and dark variants.
-- **NotepadCP Themes**: Solarized, with both appearances.
-- **NotepadCP Syntax**: C/C++, Rust, Python, JavaScript/TypeScript, Java, C#, HTML/XML, Markdown, JSON/JSONC, SQL, CSS, Go, shell, PowerShell, YAML, TOML and INI.
-- **NotepadCP Text Tools**: local selection transforms and snippets.
-- Official manifests are embedded in the binary. JSON copies in the distribution are reference examples; byte-identical copies are skipped.
+A plugin is one local UTF-8 JSON manifest. It may combine light/dark palettes,
+lexical definitions, fixed text actions and import-free WebAssembly commands.
+There is no Notepad++ DLL ABI, remote loading or automatic plugin update.
 
-Install a local JSON file from the editor's Plugins pane and confirm the capability review. API v2 is linked to the exact BLAKE3 digest; a module copied into the plugin directory or changed after approval remains inactive until reviewed. Enable/disable there, or uninstall a user plugin. Select an active palette or use automatic/manual language selection. To update a user plugin, uninstall the previous version and install the new file; installation never overwrites a file.
+- **Core Themes:** protected Classic and Modern families, each with light and dark variants.
+- **NotepadCP Themes:** Solarized in both appearances.
+- **NotepadCP Syntax:** built-in rules for 21 languages.
+- **NotepadCP Text Tools:** fixed selection transforms and snippets.
 
-## Declarative v1 manifest fields
+These built-ins are embedded. Byte-identical copies in the distribution are
+reference files, not additional installed plugins.
 
-Required: api_version (integer 1), id, name, version, and permissions (array containing only "themes", "syntax" and/or "commands" for nonempty contributions). Name and version are display strings up to 100 bytes. Plugin, theme and language IDs are at most 64 ASCII bytes starting with a lowercase letter and containing lowercase letters, digits, periods, underscores and hyphens. Theme/language IDs must be globally unique; use a project prefix. Extensions are lowercase and without dots. Overlaps in extensions resolve by lexicographic plugin ID; manual language selection can override autodetection.
+## Install and manage
 
-A v1 theme may contain id and name and one palette (the original flat format) or id, name, and two nested palettes called light and dark. The 0.2.0 editor understands both; the 0.1.0 editor accepts only the original flat format. Each palette requires these twelve fields: background, foreground, selection, gutter_background, gutter_foreground, caret, keyword, comment, string, number, markup, accent. Colors are decimal integers between 0 and 16777215 (RGB 0xRRGGBB; hex literals are not valid JSON). Provide legible contrast against the editor background and selection. A flat palette is available only in its native appearance; a paired theme is available in both. Paired light and dark backgrounds must match their appearance.
+Open **Plugins → Plugins Admin → Install JSON manifest** and review its
+capabilities. A package containing Wasm, including its data contributions,
+stays inactive until approval of the exact BLAKE3 digest. Copying a file into
+the profile does not grant approval. Changes to any byte require review.
+Only explicit command invocation passes the current UTF-8 selection to Wasm.
+It has no access to other documents, system APIs, files, network, processes or
+background callbacks.
 
-The optional languages array contains objects with id and extensions. Optional keys: keywords (array), case_insensitive (boolean, ASCII folding), line_comments (array of delimiters), block_comments (array of [open, close] pairs), quotes (array of delimiters), markup (angle tag coloring), markdown (heading/fence markers). Nonempty delimiters contain no whitespace and are limited to 16 bytes. The lexer does not handle language injection, nested comments, interpolation, full Markdown parsing or arbitrary regexes. Quoted spans understand backslash escaping. Highlight ranges are sorted, nonoverlapping UTF-8 byte ranges.
+Enable, disable or uninstall the package in Plugins Admin. To replace it,
+uninstall the previous version first; installation never overwrites a file.
+During pre-release development, earlier preview manifest formats are not
+supported. Rebuild using the [current template](https://github.com/notepadcp/plugin-template).
+The editor leaves existing manifests and documents untouched.
 
-The engine rejects unknown fields, unsupported permissions, malformed/oversized files, symlink manifests and duplicate IDs. Limits: 256 KiB per manifest, 64 registered manifests including protected defaults, 32 palettes and 64 language definitions per file, inspection of up to 256 directory entries, and up to 100,000 highlight ranges per document. A document over 2 MiB gets no highlighting (not an editor document-size limit). No archives are extracted.
+## Manifest format
+
+Required: `format: "notepadcp-plugin"`, `id`, `name`, `version`, and
+`permissions`. `version` is the individual plugin's label, not an API selector.
+Declare at least one nonempty contribution and match its capability exactly
+without duplicates. Names and versions are nonempty strings of at most 100
+UTF-8 bytes and have no control characters. IDs follow
+`[a-z][a-z0-9._-]{0,63}` and are unique by category across plugins.
+
+| Contribution | Permission | Max per plugin |
+|---|---|---:|
+| `themes` | `themes` | 32 |
+| `languages` | `syntax` | 64 |
+| `commands` | `commands` | 32 |
+
+**Themes.** Each theme has `id`, `name`, `light` and `dark`. Both palettes require
+`background`, `foreground`, `selection`, `gutter_background`, `gutter_foreground`,
+`caret`, `keyword`, `comment`, `string`, `number`, `markup` and `accent`.
+Use decimal RGB integers from 0 to 16777215. Set the corresponding light
+and dark backgrounds and check contrast with the selection and margins.
+
+**Syntax.** A language needs `id` and 1–64 lowercase extensions without dots.
+Optional keys: `keywords`, `case_insensitive` (ASCII folding), `line_comments`,
+`block_comments` pairs, `quotes`, `markup` and `markdown`. Only simple lexical
+rules are supported, not regexes, nested comments or language injection.
+Extension conflicts use lexicographic plugin ID; manual selection is available.
+Ranges are sorted, nonoverlapping UTF-8 byte ranges.
+
+**Commands.** Each has a unique `id`, display `name` and an `action`. Fixed actions:
+
+- `wrap`: literal `before` and `after`, up to 16 KiB combined.
+- `insert_snippet`: literal `text` up to 16 KiB, inserted at the caret when there is no selection.
+- `uppercase`, `lowercase`, `title_case`: Unicode text case transformations.
+- `number_lines`: optional `start` (0–999999, default 1).
+- `sort_lines`: lexical sorting with optional `descending` (default false).
+- `dedupe_lines`: retain the first occurrence of each identical line.
+- `json_pretty`, `json_compact`: preserve keys, string escapes and number spellings.
+
+For an action `{"op":"wasm","export":"my_command"}`, provide a single `wasm_hex`
+field containing the binary module encoded as hex. Include the module only
+when there is a Wasm command. A plugin may contain both fixed and Wasm actions.
+See [the SDK and porting guide](plugin-porting.md) for exports, memory and fuel.
+
+Command input is capped at 256 KiB, output at 1 MiB, and line transformations at
+32,768 lines. An error leaves the document unchanged; one successful command is
+one Undo step. Registry caps: 256 KiB per manifest, 64 loaded manifests, up to
+256 entries examined in the plugin folder. Highlighting stops at 2 MiB or
+100,000 ranges. The host rejects symlink manifests, unknown fields and unsupported
+roles; it does not extract archives.
 
 ## Rust integration
 
-Construct PluginManager::new() and call load_dir(&Path) for the user installation directory (process/report its recoverable errors). Use themes() / theme(id) for palettes, languages() / detect_language(path) for syntax selection, and highlight(path, text) or highlight_language(id, text) for spans. Call prepare_install(source) and present its PluginInfo; call install_prepared only after the user approves to commit the reviewed bytes. On startup, call approve_existing for exact v2 fingerprints and then set_enabled for approved plugins not explicitly disabled. uninstall(id) removes an installed manifest. Fall back to Classic or Modern when a selected theme is disabled.
+Use `PluginManager::prepare_install` to read and validate without activating or
+writing. Display the resulting `PluginInfo`, then call `install_prepared` after
+review to write the exact reviewed bytes. Startup `load_dir` reports recoverable
+errors; `approve_existing` takes the exact trusted fingerprint of a package with
+Wasm and `set_enabled` enables it. List `commands()` and pass only the selected
+text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
+`detect_language(path)` for matching and `highlight_language` for tokens.
 
-## Declarative v1 text commands
+## 中文
 
-The optional `commands` array requires the `commands` permission. As with themes and syntax, permissions must match the nonempty contributions exactly. The permission means “may transform the current selection when explicitly invoked,” not general access to the open document or the OS. NotepadCP Text Tools is a bundled, disableable demonstration plugin.
+一个插件交付一份本地 UTF-8 JSON 清单，固定写
+`format: "notepadcp-plugin"`。`version` 是插件自己的版本。主题、高亮、固定命令
+和受限 Wasm 命令能同包提供；只声明与贡献对应、无重复的 `themes`、`syntax`、
+`commands` 权限。每个主题必须有同一 ID 下的完整浅色和深色配色。请从
+[当前模板](https://github.com/notepadcp/plugin-template) 创建独立插件仓库。
+正式发布前不维护旧预览插件清单兼容；遇到旧格式请用模板重建，程序不删不改原文件。
 
-Each command contains an `id` (globally unique with the same format as language IDs), a `name`, and an `action` object. Up to 32 commands may appear in one manifest. The action `op` must be one of:
-
-- `wrap`: literal `before` and `after` strings (16 KiB combined), e.g. `{"op":"wrap","before":"**","after":"**"}`.
-- `insert_snippet`: literal `text` up to 16 KiB. The result replaces a selection or inserts at the caret if nothing is selected.
-- `uppercase`, `lowercase`, `title_case`: Unicode letter case transformations; title case is a simple text transformation, not language-specific typography.
-- `number_lines`: an optional integer `start` from 0 to 999999 (default 1).
-- `sort_lines`: bytewise lexical ordering with optional `descending` (default false).
-- `dedupe_lines`: keeps the first instance of each identical line.
-- `json_pretty`, `json_compact`: validate a single strict JSON value and change only whitespace outside strings, keeping keys, numeric literals and string escapes unchanged.
-
-Selections are limited to 256 KiB, results to 1 MiB and line transforms to 32,768 lines. Commands cannot execute arbitrary code, evaluate templates, access other documents, run external programs, follow links, or perform filesystem/network I/O. `PluginManager::commands()` lists IDs and names of enabled commands. Call `run_command(id, selection)` with only the selected text and apply the returned string as a single undoable edit; on error leave the document unchanged. Disabled commands are neither listed nor runnable.
+从「插件 → 插件管理 → 安装 JSON 清单」安装，可禁用、启用或卸载。包含 Wasm 的
+整份清单按原始字节计算 BLAKE3 并审核；未审核或字节改变时不会生效。只有用户
+主动执行命令才把选区传给新建的 Wasm 实例。没有其他文档、文件、网络、进程或
+系统权限。成功编辑可一次撤销，失败不改文档。不加载 Notepad++ DLL，不执行
+后台回调；已有插件需移植纯文本算法和数据，详见[移植指南](plugin-porting.md)。

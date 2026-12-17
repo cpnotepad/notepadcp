@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Versioned plugins: declarative v1; import-free, bounded Wasm commands in v2.
+//! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
 mod theme;
 pub use theme::{Palette, Theme};
@@ -80,23 +80,37 @@ struct Language {
 }
 
 #[derive(Debug, Deserialize)]
+enum ManifestFormat {
+    #[serde(rename = "notepadcp-plugin")]
+    NotepadCpPlugin,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    api_version: u32,
+    #[serde(rename = "format")]
+    _format: ManifestFormat,
     id: String,
     name: String,
     version: String,
-    permissions: BTreeSet<String>,
+    permissions: Vec<String>,
     #[serde(default)]
     themes: Vec<Theme>,
     #[serde(default)]
     languages: Vec<Language>,
     #[serde(default)]
     commands: Vec<TextCommand>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_when_present")]
     wasm_hex: Option<String>,
     #[serde(skip)]
     portable: Option<portable::Portable>,
+}
+
+fn string_when_present<'de, D>(value: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(value).map(Some)
 }
 
 fn id(s: &str) -> bool {
@@ -119,12 +133,18 @@ impl Manifest {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(error("manifest exceeds 256 KiB"));
         }
-        let mut m: Self =
-            serde_json::from_slice(bytes).map_err(|e| error(format!("invalid manifest: {e}")))?;
-        if !matches!(m.api_version, 1 | 2) || !id(&m.id) || !label(&m.name) || !label(&m.version) {
-            return Err(error(
-                "expected API version 1 or 2, valid id, name and version",
-            ));
+        let mut m: Self = serde_json::from_slice(bytes).map_err(|e| {
+            let detail = e.to_string();
+            if detail.starts_with("unknown field `api_version`")
+                || detail.starts_with("missing field `format`")
+            {
+                error("unsupported plugin manifest format; rebuild with the current NotepadCP plugin template")
+            } else {
+                error(format!("invalid NotepadCP plugin manifest: {e}"))
+            }
+        })?;
+        if !id(&m.id) || !label(&m.name) || !label(&m.version) {
+            return Err(error("expected valid plugin id, name and version"));
         }
         let required: BTreeSet<String> = [
             (!m.themes.is_empty()).then_some("themes"),
@@ -135,9 +155,10 @@ impl Manifest {
         .flatten()
         .map(str::to_owned)
         .collect();
-        if required.is_empty() || required != m.permissions {
+        let declared: BTreeSet<_> = m.permissions.iter().cloned().collect();
+        if required.is_empty() || required != declared || declared.len() != m.permissions.len() {
             return Err(error(
-                "permissions must exactly match contributions: themes, syntax, commands",
+                "permissions must exactly match contributions, without duplicates: themes, syntax, commands",
             ));
         }
         if m.themes.len() > 32 || m.languages.len() > 64 || m.commands.len() > 32 {
@@ -189,26 +210,18 @@ impl Manifest {
             }
             command.validate()?;
         }
-        let any_wasm = m.commands.iter().any(|c| c.wasm_export().is_some());
-        if m.api_version == 1 {
-            if m.wasm_hex.is_some() || any_wasm {
-                return Err(error("Wasm requires plugin API version 2"));
-            }
-        } else {
-            if !any_wasm
-                || m.commands.iter().any(|c| c.wasm_export().is_none())
-                || !m.themes.is_empty()
-                || !m.languages.is_empty()
-            {
-                return Err(error("API version 2 requires only Wasm commands"));
-            }
-            let hex = m.wasm_hex.take().ok_or_else(|| error("missing wasm_hex"))?;
-            m.portable = Some(portable::Portable::new(
-                &hex,
-                m.commands.iter().filter_map(TextCommand::wasm_export),
-            )?);
+        let exports = || m.commands.iter().filter_map(TextCommand::wasm_export);
+        match (m.wasm_hex.take(), exports().next().is_some()) {
+            (Some(hex), true) => m.portable = Some(portable::Portable::new(&hex, exports())?),
+            (None, true) => return Err(error("Wasm commands require wasm_hex")),
+            (Some(_), false) => return Err(error("wasm_hex requires at least one Wasm command")),
+            (None, false) => {}
         }
         Ok(m)
+    }
+
+    fn executes_wasm(&self) -> bool {
+        self.portable.is_some()
     }
 }
 
@@ -227,7 +240,7 @@ pub struct PluginInfo {
     pub permissions: BTreeSet<String>,
     pub enabled: bool,
     pub builtin: bool,
-    pub api_version: u32,
+    pub executes_wasm: bool,
     pub fingerprint: String,
     pub command_count: usize,
     pub needs_approval: bool,
@@ -255,13 +268,13 @@ impl PluginInfo {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
-            permissions: manifest.permissions.clone(),
+            permissions: manifest.permissions.iter().cloned().collect(),
             enabled,
             builtin,
-            api_version: manifest.api_version,
+            executes_wasm: manifest.executes_wasm(),
             fingerprint,
             command_count: manifest.commands.len(),
-            needs_approval: manifest.api_version == 2 && !approved,
+            needs_approval: manifest.executes_wasm() && !approved,
         }
     }
 }
@@ -317,7 +330,7 @@ impl PluginManager {
         let Some(e) = self.plugins.get_mut(id) else {
             return false;
         };
-        if e.manifest.api_version != 2 || e.fingerprint != fingerprint {
+        if !e.manifest.executes_wasm() || e.fingerprint != fingerprint {
             return false;
         }
         e.approved = true;
@@ -356,7 +369,7 @@ impl PluginManager {
         let (manifest, command) = self
             .plugins
             .values()
-            .filter(|p| p.enabled)
+            .filter(|p| p.enabled && p.approved)
             .find_map(|p| {
                 p.manifest
                     .commands
@@ -494,7 +507,7 @@ impl PluginManager {
                 }
                 let manifest = Manifest::parse(&bytes)?;
                 self.check_add(&manifest)?;
-                let approved = manifest.api_version == 1;
+                let approved = !manifest.executes_wasm();
                 self.plugins.insert(
                     manifest.id.clone(),
                     Entry {
@@ -518,7 +531,7 @@ impl PluginManager {
         let bytes = read_manifest(source)?;
         let manifest = Manifest::parse(&bytes)?;
         self.check_add(&manifest)?;
-        let approved = manifest.api_version == 1;
+        let approved = !manifest.executes_wasm();
         let info =
             PluginInfo::from_manifest(&manifest, fingerprint(&bytes), false, false, approved);
         Ok(PluginInstall {

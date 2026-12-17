@@ -195,7 +195,7 @@ impl Editor {
                     let info=review.info();
                     ui.text(&info.name).font_semibold().truncate().w_fill();
                     stat(ui,tr("插件 ID","Plugin ID"),&info.id);
-                    stat(ui,tr("清单版本","Manifest version"),format!("{} · API v{}",info.version,info.api_version));
+                    stat(ui,tr("插件版本","Plugin version"),&info.version);
                     let roles=info.permissions.iter().map(|p|match p.as_str(){
                         "themes"=>tr("主题配色","Theme palettes"),
                         "syntax"=>tr("词法高亮","Syntax highlighting"),
@@ -204,7 +204,7 @@ impl Editor {
                     }).collect::<Vec<_>>().join(" · ");
                     stat(ui,tr("能力","Capabilities"),roles);
                     if info.command_count>0 {stat(ui,tr("命令","Commands"),info.command_count);}
-                    if info.api_version==2 {
+                    if info.executes_wasm {
                         ui.text(tr("选区内容仅在你主动调用该命令时交给隔离的 WebAssembly。无文件、网络、进程权限，不会自动执行。","Only explicit invocation sends selected text to isolated WebAssembly. No file, network, or process access; never runs automatically.")).muted().text_sm();
                         ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();
                     }else{
@@ -673,9 +673,13 @@ impl Editor {
                     ui.column().w_fill().gap(3).py(5).children(|ui| {
                         ui.text(&info.name).font_semibold().w_fill().truncate();
                         ui.text(format!(
-                            "{}  ·  API v{}  ·  {}",
+                            "{}  ·  {}  ·  {}",
                             info.version,
-                            info.api_version,
+                            if info.executes_wasm {
+                                "Wasm"
+                            } else {
+                                tr("数据插件", "Data plugin")
+                            },
                             if info.builtin {
                                 tr("内置", "Built-in")
                             } else {

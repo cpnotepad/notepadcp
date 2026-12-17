@@ -3,8 +3,7 @@
 The [Notepad++ plugin developer guide](https://npp-user-manual.org/docs/plugins/#how-to-develop-a-plugin)
 and [communication reference](https://npp-user-manual.org/docs/plugin-communication/)
 describe a Windows DLL, a function array and window-message callbacks. NotepadCP
-API v2 provides a portable replacement for **selection commands**, not the DLL
-ABI. Keep the original license and port the algorithm rather than carrying over
+offers a portable alternative for **selection commands**, not the DLL ABI. Keep the original license and port the algorithm rather than carrying over
 the HWND, Scintilla and Win32 glue.
 
 | Notepad++ concept | NotepadCP equivalent |
@@ -14,14 +13,16 @@ the HWND, Scintilla and Win32 glue.
 | GetCurrentScintilla / SCI_GETSELTEXT | The current selection is passed as UTF-8 bytes when the user invokes a command. No window handle is granted. |
 | SCI_REPLACESEL | Return UTF-8 replacement bytes. Application applies them as one undoable edit. |
 | ShortcutKey | Users choose shortcuts in the host; keep command IDs stable between versions. A guest cannot claim or intercept system hotkeys. |
-| setInfo, beNotified, messageProc, NPPN_READY | No callbacks in v2. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
-| Docking windows, settings, COM / Win32, file and network APIs | No portable equivalent in v2. Port the pure transformation first. |
-| Lexilla lexer provider | Prefer API v1 declarative lexical rules for supported keywords, comments and strings. API v2 does not load native lexers. |
+| setInfo, beNotified, messageProc, NPPN_READY | No callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
+| Docking windows, settings, COM / Win32, file and network APIs | No portable equivalent. Port the pure transformation first. |
+| Lexilla lexer provider | Use declarative lexical rules for supported keywords, comments and strings. Native lexers are not loaded. |
 | Plugins Admin | Install, enable, disable and uninstall a local JSON. No online marketplace, DLL installation or automatic updating. |
 
-Do not use API v2 for a theme or simple text transform that works with API v1.
-Modules in v2 cannot compose multiple capabilities; ship a separate v1 manifest
-with a distinct id for theme or highlighting contributions.
+Use data for themes, syntax rules and fixed text transformations. Wasm is
+optional for a custom transformation. All contributions can live in one
+manifest with the exact corresponding permissions. If a popular theme or
+highlighter should also work without Wasm review, publish it as a separate
+data-only plugin from the [template](https://github.com/notepadcp/plugin-template).
 
 ## Build and install the Rust sample
 
@@ -60,11 +61,11 @@ For C or C++, use a freestanding wasm32 compiler configuration without WASI or
 the native Windows headers; implement the same memory and typed exports. No
 additional ABI or runtime is granted to another source language.
 
-API version is integer 2. Keep `permissions: ["commands"]`, at least one
-command and at most 32. Each command's action is
-`{"op":"wasm","export":"upper_ascii"}`. A Wasm manifest is a single file; external
-paths, archives and URLs are not resolved. IDs use v1's lowercase ASCII rules.
-Names and version strings are nonempty and limited to 100 UTF-8 bytes.
+Use `format: "notepadcp-plugin"` and include `"commands"` in `permissions`.
+The manifest may have up to 32 commands. At least one action must be
+`{"op":"wasm","export":"upper_ascii"}` to include a module. See the
+[plugin format](plugins.md) for allowable combinations, IDs and file limits.
+External files, archives and URLs are not resolved.
 
 The host accepts only import-free modules without a start function. Limits:
 64 KiB binary, 256 KiB manifest, 2 MiB guest linear memory, 1,024 table entries,
@@ -73,11 +74,10 @@ interpreter work, not milliseconds. The module receives no filesystem, network,
 clock, other buffers, system APIs, host calls or persistent storage. Malformed
 manifests, imports, start functions, and invalid export types are rejected
 at install. Loading a file from the plugin folder does not authorize its code.
-A stored review authorizes the exact BLAKE3 fingerprint, not merely a plugin
-ID or version. Changed bytes, including changed formatting, require a new
-review before that version can run. Traps, exhaustion, invalid memory ranges
-and invalid UTF-8 result
-in an error without replacement. A user must explicitly invoke each command.
+Approval is for the exact BLAKE3 fingerprint, not merely a plugin ID or version.
+Changed bytes, including formatting, disable all its contributions pending a
+new review. A trap, exhausted budget, invalid memory range or invalid UTF-8
+cannot replace the selection. Only explicit invocation runs a command.
 
 Run `cargo test --locked -p notepadcp-plugins --test portable` for the Rust
 sample and boundary tests. If an existing plugin depends on unsupported host

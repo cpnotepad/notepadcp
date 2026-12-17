@@ -83,12 +83,13 @@ fn lexer_returns_utf8_boundaries_and_manual_override() {
         .highlight_language("rust", &" ".repeat(MAX_HIGHLIGHT_BYTES + 1))
         .is_empty());
 }
-const PLUGIN: &str = r##"{"api_version":1,"id":"testing-only","name":"Testing","version":"1","permissions":["syntax"],"languages":[{"id":"test-config","extensions":["testcfg"],"line_comments":["#"],"keywords":["yes"]}]}"##;
+const PLUGIN: &str = r##"{"format":"notepadcp-plugin","id":"testing-only","name":"Testing","version":"1","permissions":["syntax"],"languages":[{"id":"test-config","extensions":["testcfg"],"line_comments":["#"],"keywords":["yes"]}]}"##;
 
 #[test]
 fn installation_reload_and_uninstall() {
     let t = fixture_dir();
     let env_path = std::env::var_os("NOTEPADCP_TEMPLATE_MANIFEST").map(PathBuf::from);
+    let verify_template = env_path.is_some();
     let (id, lang, sample, source) = if let Some(path) = env_path {
         ("example-notepadcp-plugin", "sample-config", "setting", path)
     } else {
@@ -101,6 +102,15 @@ fn installation_reload_and_uninstall() {
     assert_eq!(m.install(&source, &installed).unwrap(), id);
     assert!(m.install(&source, &installed).is_err());
     assert_eq!(m.highlight_language(lang, sample).len(), 1);
+    if verify_template {
+        let theme = m.theme("sample-night").unwrap();
+        assert!(!theme.palette(false).is_dark());
+        assert!(theme.palette(true).is_dark());
+        assert_eq!(
+            m.run_command("sample.bold", "测试 hello").unwrap(),
+            "**测试 hello**"
+        );
+    }
     assert!(m.set_enabled(id, false));
     assert!(m.highlight_language(lang, sample).is_empty());
     let mut loaded = PluginManager::new();
@@ -118,7 +128,7 @@ fn malformed_and_oversized_files_do_not_block_valid_plugin() {
     fs::write(&mpath, PLUGIN.replace("\"syntax\"", "\"network\"")).unwrap();
     fs::write(
         t.path().join("version.json"),
-        PLUGIN.replace("\"api_version\":1", "\"api_version\":2"),
+        PLUGIN.replace("\"notepadcp-plugin\"", "\"unsupported-plugin\""),
     )
     .unwrap();
     fs::write(
@@ -137,8 +147,33 @@ fn malformed_and_oversized_files_do_not_block_valid_plugin() {
     assert_eq!(m.highlight_language("test-config", "yes").len(), 1);
 }
 
+#[test]
+fn legacy_numeric_manifests_are_rejected_and_left_on_disk() {
+    let t = fixture_dir();
+    let install = t.path().join("installed");
+    let mut manager = PluginManager::new();
+    for legacy in [1, 2] {
+        let path = t.path().join(format!("legacy-{legacy}.json"));
+        let json = PLUGIN.replace(
+            r#""format":"notepadcp-plugin""#,
+            &format!(r#""api_version":{legacy}"#),
+        );
+        fs::write(&path, &json).unwrap();
+        let error = manager.install(&path, &install).unwrap_err().to_string();
+        assert!(
+            error.contains("current NotepadCP plugin template"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), json);
+    }
+    assert!(!install.exists());
+    assert_eq!(manager.load_dir(t.path()).len(), 2);
+    assert_eq!(manager.highlight_language("test-config", "yes").len(), 0);
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 2);
+}
+
 const COMMAND_PLUGIN: &str = r#"{
-    "api_version":1, "id":"commands-test","name":"Command Test","version":"1",
+    "format":"notepadcp-plugin", "id":"commands-test","name":"Command Test","version":"1",
     "permissions":["commands"],"commands":[{
         "id":"test.braces","name":"Wrap in braces",
         "action":{"op":"wrap","before":"{","after":"}"}

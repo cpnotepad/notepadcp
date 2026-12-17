@@ -45,6 +45,6 @@
 
 ## 插件与数据目录
 
-在「插件 → 插件管理 → 安装 JSON 清单」选择本地文件，审核后安装。Wasm 插件只能在主动发出命令时处理选区；清单字节改变后须重新审核。详情见 [插件 API](plugins.md)、[移植指南](plugin-porting.md)。
+在「插件 → 插件管理 → 安装 JSON 清单」选择本地文件。一个插件能同时提供主题、高亮和文本命令；包含 Wasm 时，整份清单要核对并批准后才启用，命令仅在你主动调用时接收选区。旧预览清单须用当前模板重建，原文件不删不改。详见 [插件格式](plugins.md#中文)、[移植指南](plugin-porting.md)。
 
 首选项、安装的插件及本地草稿位于 Windows 的 `%APPDATA%\NotepadCP`、macOS 的 `~/Library/Application Support/NotepadCP`、Linux 的 `$XDG_CONFIG_HOME/NotepadCP`（默认 `~/.config/NotepadCP`）。设置绝对路径环境变量 `NOTEPADCP_CONFIG_DIR` 可隔离一个试用配置。卸载不删设置。恢复文件未加密，不代替保存。

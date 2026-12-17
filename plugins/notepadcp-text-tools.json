@@ -1,5 +1,5 @@
 {
-  "api_version": 1,
+  "format": "notepadcp-plugin",
   "id": "notepadcp-text-tools",
   "name": "NotepadCP Text Tools",
   "version": "1.0.0",
