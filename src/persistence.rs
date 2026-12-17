@@ -45,6 +45,8 @@ pub struct OpenFile {
 #[serde(default)]
 pub struct Preferences {
     pub window_pinned: bool,
+    pub auto_updates: bool,
+    pub ignored_update: String,
     pub theme: String,
     pub theme_choices: Option<crate::theme::ThemeChoices>,
     pub english: bool,
@@ -108,6 +110,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             window_pinned: false,
+            auto_updates: true,
+            ignored_update: String::new(),
             theme: String::new(),
             theme_choices: None,
             english: false,

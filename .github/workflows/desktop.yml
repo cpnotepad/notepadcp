@@ -55,6 +55,10 @@ jobs:
             choco install nsis --no-progress --yes
           }
       - name: Build, test and smoke the Windows executable
+        env:
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_PUBLIC_KEY || '' }}
+          NOTEPADCP_UPDATE_FEED_URL: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_FEED_URL || '' }}
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN || '' }}
         run: |
           $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
           ./packaging/windows.ps1 -SmokeInstaller

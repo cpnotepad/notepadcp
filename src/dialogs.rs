@@ -22,6 +22,7 @@ enum Action {
     Discard,
     Program,
     Install,
+    Update(crate::updates::Action),
     Review(notepadcp_plugins::PluginInfo),
     Uninstall(String),
     Language(Option<String>),
@@ -98,6 +99,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::Settings => ("首选项", "Preferences"),
         Modal::Plugins => ("插件管理", "Plugin Manager"),
         Modal::About => ("关于 NotepadCP", "About NotepadCP"),
+        Modal::ConfirmUpdate => ("安装更新？", "Install update?"),
         Modal::Run => ("运行程序", "Run program"),
         Modal::Print => ("打印", "Print"),
         Modal::SaveMacro => ("保存录制的宏", "Save recorded macro"),
@@ -253,7 +255,15 @@ impl Editor {
                     ui.text("GNU General Public License v3.0 only");
                     ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
                     ui.text(tr("第三方声明见 licenses/CPUI-NOTICE。", "See licenses/CPUI-NOTICE for third-party credits.")).muted();
-                    dismiss_button(ui, done)
+                    if let Some(action) = self.update_panel(ui) {
+                        Action::Update(action)
+                    } else {
+                        dismiss_button(ui, done)
+                    }
+                }
+                Modal::ConfirmUpdate => {
+                    ui.text(tr("退出前会逐个询问是否保存未保存的文档。确认后打开安装程序，不会自动重启编辑器。", "You'll be asked to save unsaved documents before closing. Setup opens after confirmation, and the editor won't restart automatically.")).muted();
+                    footer(ui, cancel, tr("安装并退出", "Install and Quit"), self.update_install_confirmable(), false)
                 }
                 Modal::Run => {
                     ui.text(tr("可执行文件（绝对路径）", "Executable (absolute path)")).font_semibold();
@@ -383,6 +393,11 @@ impl Editor {
         if mode == Modal::SessionPlan {
             self.pending_session = None;
         }
+        if mode == Modal::ConfirmUpdate {
+            self.updates.cancel_install();
+            self.prompt(Modal::About);
+            return;
+        }
         if matches!(mode, Modal::ConfirmPlugin | Modal::ReviewPlugin) {
             self.plugin_review = None;
             self.prompt(Modal::Plugins);
@@ -425,6 +440,7 @@ impl Editor {
                 ui.close_dialog(DIALOG);
                 self.prompt(Modal::ConfirmPlugin);
             }
+            Action::Update(action) => self.update_action(ui, action),
             Action::Program | Action::Install => {
                 close(self, ui);
                 self.pick(if matches!(action, Action::Program) {
@@ -434,6 +450,10 @@ impl Editor {
                 });
             }
             Action::Accept => match mode {
+                Modal::ConfirmUpdate => {
+                    close(self, ui);
+                    self.request_update_exit(ui);
+                }
                 Modal::SessionPlan => {
                     close(self, ui);
                     if let Some((session, destination)) = self.pending_session.take() {

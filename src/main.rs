@@ -20,6 +20,7 @@ mod preferences;
 mod search;
 mod session;
 mod theme;
+mod updates;
 mod view;
 mod workspace;
 

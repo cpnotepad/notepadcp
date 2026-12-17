@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   sign:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,10 +42,13 @@ jobs:
           set -euo pipefail
           [[ "$DESKTOP_RUN" =~ ^[0-9]+$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' > /dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN" > "$RUNNER_TEMP/desktop-run.json"
           jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
             .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo
-            and .path == ".github/workflows/desktop.yml" and .conclusion == "success"
+            and .head_branch == "main" and .path == ".github/workflows/desktop.yml"
+            and .status == "completed" and .conclusion == "success"
             and (.event == "push" or .event == "workflow_dispatch")' "$RUNNER_TEMP/desktop-run.json"
           artifact="NotepadCP-windows-x64-$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN/artifacts" |
@@ -56,9 +59,14 @@ jobs:
           UPDATE_VERSION: ${{ inputs.version }}
           UPDATE_SEQUENCE: ${{ inputs.sequence }}
           ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+          EXPECTED_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
           NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
           NOTEPADCP_UPDATE_SIGNING_PEM: ${{ secrets.NOTEPADCP_UPDATE_SIGNING_PEM }}
         run: |
+          set -euo pipefail
+          [[ "$EXPECTED_ORIGIN" =~ ^https://[a-z0-9.-]+$ ]]
+          [[ "$ARTIFACT_PREFIX" == "$EXPECTED_ORIGIN" || "$ARTIFACT_PREFIX" == "$EXPECTED_ORIGIN/"* ]]
+          [[ "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" == "$UPDATE_VERSION" ]]
           python3 scripts/sign-update.py --bundle "$RUNNER_TEMP/verified-desktop" \
             --version "$UPDATE_VERSION" --sequence "$UPDATE_SEQUENCE" \
             --artifact-prefix "$ARTIFACT_PREFIX" --commit "$GITHUB_SHA" \

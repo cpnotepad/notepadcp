@@ -7,6 +7,14 @@ use std::path::Path;
 impl Preferences {
     pub(crate) fn validate_extra(&mut self) {
         self.toolbar_size = self.toolbar_size.min(2);
+        if self.ignored_update.len() > 64
+            || !self
+                .ignored_update
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            self.ignored_update.clear();
+        }
         self.edge_column = self.edge_column.min(400);
         self.recent_limit = self.recent_limit.min(50);
         self.recent.truncate(self.recent_limit);
@@ -113,6 +121,13 @@ impl Editor {
                                     "标题显示完整路径",
                                     "Show full path in title"
                                 );
+                                if crate::updates::SUPPORTED {
+                                    check!(
+                                        auto_updates,
+                                        "自动检查更新",
+                                        "Automatically check for updates"
+                                    );
+                                }
                             }
                             1 => self.theme_preferences(ui),
                             2 => {

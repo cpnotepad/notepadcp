@@ -1587,6 +1587,8 @@ name = "notepadcp"
 version = "0.2.0"
 dependencies = [
  "cpui",
+ "ed25519-dalek",
+ "hex",
  "notepadcp-core",
  "notepadcp-platform",
  "notepadcp-plugins",
@@ -1595,6 +1597,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "unicode-segmentation",
  "unicode-width",

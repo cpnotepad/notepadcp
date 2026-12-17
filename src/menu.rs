@@ -145,6 +145,7 @@ commands! {
  Previous=>("上一个文档","Previous Document","mod-shift-tab",""),
  Pin=>("固定标签页","Pin Tab","","pin"),
  About=>("关于 NotepadCP","About NotepadCP","f1",""),
+ CheckUpdate=>("检查更新…","Check for Updates…","",""),
 }
 use Cmd::*;
 pub const TOOLBAR: &[&[Cmd]] = &[
@@ -595,7 +596,12 @@ impl Editor {
                     }
                 }
             }
-            _ => self.items(ui, &[Shortcuts, About]),
+            _ => {
+                self.items(ui, &[Shortcuts, About]);
+                if crate::updates::SUPPORTED {
+                    self.items(ui, &[CheckUpdate]);
+                }
+            }
         }
     }
     pub fn menus(&mut self, ui: &mut Ui<'_>) {

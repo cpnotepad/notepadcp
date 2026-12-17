@@ -58,6 +58,7 @@ pub trait Transport {
 pub struct Checkpoint {
     pub sequence: u64,
     pub sha256: [u8; 32],
+    pub version: Version,
 }
 #[derive(Debug)]
 pub struct Check {
@@ -211,6 +212,11 @@ impl UpdateChannel {
             identity: h.finalize().into(),
         })
     }
+    /// Stable, non-secret identifier for checkpoint storage. A trust change
+    /// creates a separate checkpoint, not an implicit key rotation.
+    pub fn cache_key(&self) -> String {
+        hex::encode(self.identity)
+    }
     pub fn check(
         &self,
         transport: &impl Transport,
@@ -249,9 +255,11 @@ impl UpdateChannel {
         let checkpoint = Checkpoint {
             sequence: m.sequence,
             sha256: Sha256::digest(&payload).into(),
+            version: m.version.clone(),
         };
         if last_seen.is_some_and(|p| {
             p.sequence > checkpoint.sequence
+                || p.version.cmp_precedence(&checkpoint.version).is_gt()
                 || (p.sequence == checkpoint.sequence && p != &checkpoint)
         }) {
             return Err(Error::Invalid("update metadata rollback or sequence reuse"));
@@ -574,6 +582,11 @@ mod tests {
         assert!(check(&Mock::feed(envelope(&modified)), Some(&initial.checkpoint)).is_err());
         modified["sequence"] = json!(8);
         assert!(check(&Mock::feed(envelope(&modified)), Some(&initial.checkpoint)).is_ok());
+        modified["version"] = json!("1.2.2");
+        modified["installer"]["url"] =
+            json!(format!("{ORIGIN}/NotepadCP-1.2.2-windows-x64-setup.exe"));
+        modified["portable"]["url"] = json!(format!("{ORIGIN}/NotepadCP-1.2.2-windows-x64.zip"));
+        assert!(check(&Mock::feed(envelope(&modified)), Some(&initial.checkpoint)).is_err());
         let same = channel()
             .check(
                 &Mock::feed(envelope(&manifest())),

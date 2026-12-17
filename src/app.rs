@@ -38,6 +38,7 @@ pub enum Modal {
     Settings,
     Plugins,
     About,
+    ConfirmUpdate,
     Run,
     Print,
     SaveMacro,
@@ -157,6 +158,7 @@ pub struct Editor {
     pub icons: Icons,
     pub plugins: PluginManager,
     pub prefs: Preferences,
+    pub updates: crate::updates::Updates,
     pub dir: PathBuf,
     pub no_session: bool,
     pub next_backup: Instant,
@@ -266,6 +268,7 @@ impl Editor {
             icons: Icons::new(),
             plugins,
             prefs,
+            updates: crate::updates::Updates::new(&dir),
             dir,
             no_session,
             next_backup: now + Duration::from_secs(4),
@@ -563,6 +566,7 @@ impl App for Editor {
         }
         self.update_appearance(ui);
         self.poll_files(ui);
+        self.tick_updates(ui);
         if self.close_request {
             self.close_request = false;
             if self.modal == Modal::None && self.picker.is_none() {
@@ -634,6 +638,7 @@ impl App for Editor {
         }
         if !self.fullscreen {
             self.menus(ui);
+            self.update_banner(ui);
             if self.prefs.toolbar {
                 self.toolbar(ui);
             }

@@ -1,20 +1,30 @@
 # Windows x64 update channel
 
-NotepadCP discovers only authenticated, newer Windows x64 releases. This
-mechanism checks and stages downloads, not installs them. Portable bundles are
-ZIPs staged next to, not over, the running app; setup packages are EXEs that
-the user can elect to run. The engine never opens an executable or archive.
-The app should choose the default kind only from its own installer marker or
-allow the user to choose portable. Check and download on workers; normal
-editing must not depend on network availability.
+NotepadCP checks for authenticated, newer Windows x64 releases when the build
+has a trusted channel. Open **Help → Check for Updates** or **About** to
+check manually. **Preferences → General** can turn off automatic checks.
+Background checks run shortly after startup and then no more often than once
+per day on success (ten-minute retry on errors). A session-free start skips
+automatic network work. Offline or unconfigured editors remain fully usable.
+
+Nothing is downloaded or installed from a metadata check alone. A verified
+portable ZIP is offered in its own folder; extract it into a new folder next
+to the older copy. Its existing files are not touched. The per-user installer
+is recognized only at the fixed application path with a compatible NotepadCP
+receipt. For this installation, **Install and Quit** asks about all unsaved
+buffers before starting setup. Cancel keeps the editor and prepared download
+open. The installer waits for the identified editor process, and opens its
+normal wizard; it does not kill or restart the editor.
 
 ## App integration
 
-Use build-provided `NOTEPADCP_UPDATE_PUBLIC_KEY` (32 raw Ed25519 public bytes
+Set build-provided `NOTEPADCP_UPDATE_PUBLIC_KEY` (32 raw Ed25519 public bytes
 encoded as 64 lowercase hex characters), `NOTEPADCP_UPDATE_FEED_URL` and
 `NOTEPADCP_UPDATE_ARTIFACT_ORIGIN`. Never accept a key from the feed itself.
-Without a configured trusted channel, skip networking. A custom channel can
-be supported by explicit trust setup with its own matching key and state.
+Put the public values in repository Actions variables for the authorized
+build. The protected signing environment must use the same public key.
+Fork/PR builds do not receive these variables. Absent one or more values,
+the app skips networking; it does not ask for nor bundle a GitHub token.
 
 `UpdateChannel::new` requires direct HTTPS URLs with a DNS name and an exact
 artifact origin. The `network` feature supplies `HttpsTransport` using
@@ -26,8 +36,10 @@ The public metadata endpoint and binaries are anonymous; private CI artifacts
 do not become updater-visible unless the owner separately authorizes hosting.
 
 Call `check` using UTC Unix seconds and a persisted per-channel `Checkpoint`;
-persist the returned checkpoint after every valid check, even if no update is
-offered. Reject rollback and equal-sequence substitution. Repeated checks of
+persist the returned checkpoint after a valid check, even if nothing newer is
+offered. Reject both sequence and release-version rollback, and equal-sequence
+substitution. A channel-specific lock serializes checkpoint writes from multiple
+instances. If it cannot be read or saved, no new offer is authorized. Repeated checks of
 the same bytes at the same sequence are permitted. Expired metadata fails
 closed. A fresh installation has only the signed validity window until its
 first successful checkpoint; retain that checkpoint on upgrades. Protect
@@ -38,12 +50,13 @@ A successful metadata check does not download an installer. After a user
 chooses to download, `stage` streams into a new temporary file in an
 app-owned, private staging directory, validates signed bytes and size, and
 atomically moves it to the expected versioned filename without overwrite.
-Before offering activation, use `verify_staged` with that exact path, kind
-and previous authenticated offer. Show version, type and identity to the
-user; require a separate explicit choice to run an installer. Prefer handing
-off the verified download location over launching from code. A mutable file
-cannot be guaranteed unchanged after a check; do not use a directory another
-user can modify. Ed25519 manifests do not replace Windows Authenticode.
+The app re-checks metadata age, the current checkpoint, and the exact file
+before invoking verified setup by full path without a shell. It holds a
+Windows read handle denying write and deletion during handoff. The portable
+file is verified again before its folder is opened. Failed staging or launch
+does not change installed files. See the [installer transaction notes](installer-transaction.md)
+for staged replacement and rollback scope. Ed25519 manifests do not replace
+Windows Authenticode.
 
 ## Signing and recovery
 
@@ -57,6 +70,8 @@ version, validity and both direct HTTPS URLs with lengths and SHA-256 hashes.
 Current metadata validity is seven days from signing, with a 14-day verifier
 maximum. Republishing identical signed bytes before expiry is permitted;
 renewing timestamps requires a new sequence. Artifacts should be immutable.
+A live distribution must renew its signed metadata before expiry, even if
+no new binary was published. This repository does not deploy such a feed.
 
 The release owner generates Ed25519 keys on a trusted offline machine.
 Use OpenSSL to export the public key as SubjectPublicKeyInfo DER; for Ed25519
@@ -74,8 +89,9 @@ in a newly authenticated app distribution; existing clients cannot safely
 learn an untrusted replacement key from the network.
 
 Before setting the secret, create the `release-signing` environment with
-required reviewers and restricted deployment branches/tags for authorized
-`main` and stable version tags. Only reviewed commits should be permitted.
+required reviewers and restrict deployment to `main`. Only reviewed commits
+should be permitted; the signer only accepts current `main` and a successful
+desktop workflow for that exact SHA on that branch.
 The manual `Sign private Windows update metadata` workflow checks a
 successful desktop workflow of the same repository and exact ref commit,
 downloads the matching immutable private CI artifact, verifies the desktop

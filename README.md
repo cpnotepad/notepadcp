@@ -8,7 +8,8 @@ A native, cross-platform text editor inspired by Notepad++. Built in Rust with [
 - **Familiar editing.** Tabs, split views, bookmarks, folds, multiple carets, column editing, word completion, regular-expression search and recorded macros.
 - **Pick up where you left off.** File sessions, recovery snapshots, keyboard shortcuts and configurable editing preferences.
 - **Third-party extensions.** Local themes, syntax highlighters and text commands. Explicitly approved WebAssembly commands can transform a selection without system access.
+- **Verified updates.** Windows x64 checks a configured trusted update channel. Downloads and installation are always your choice.
 
-[User guide](docs/USAGE.md) · [Plugin template](https://github.com/notepadcp/plugin-template) · [Compatibility](docs/compatibility.md) · [Build and verification](docs/BUILD.md)
+[User guide](docs/USAGE.md) · [Plugin template](https://github.com/notepadcp/plugin-template) · [Compatibility](docs/compatibility.md) · [Windows updates](docs/windows-updates.md) · [Build and verification](docs/BUILD.md)
 
 [GPL-3.0-only](LICENSE). NotepadCP is independent of Notepad++. It does not load Notepad++ DLLs.

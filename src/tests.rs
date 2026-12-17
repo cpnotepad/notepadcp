@@ -1083,3 +1083,84 @@ fn all_open_results_paginate_and_reveal_a_match_below_the_viewport() {
     assert!(s.app.tab().view.y > 0.);
     s.snapshot("search-paginated");
 }
+
+#[test]
+fn update_preferences_and_about_respect_an_offline_editor_session() {
+    let mut s = Desktop::new(900., 630.);
+    assert!(s.app.prefs.auto_updates);
+    s.app.prefs.auto_updates = false;
+    s.app.prefs.ignored_update = "多".repeat(100);
+    assert!(s.app.save_settings());
+    let reloaded = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(!reloaded.prefs.auto_updates);
+    assert!(reloaded.prefs.ignored_update.is_empty());
+    s.app.doc_mut().insert("retain the unsaved edit");
+    let _ = s.shortcut("f1");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::About);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(!s.app.dir.join("updates").exists());
+    assert_eq!(s.app.doc().text(), "retain the unsaved edit");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn install_confirmation_and_dirty_exit_cancellation_keep_draft_and_disarm_setup() {
+    fn click(s: &mut Desktop, text: &str) {
+        let (node, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, item)| {
+                item.label() == Some(text) && item.role() == cpui::accesskit::Role::Button
+            })
+            .unwrap_or_else(|| panic!("missing update button: {text}"));
+        assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+            action: cpui::accesskit::Action::Click,
+            target_tree: cpui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        }));
+        s.settle();
+    }
+
+    let mut s = Desktop::new(1000., 680.);
+    s.open("untouched.txt", "saved");
+    s.app.doc_mut().insert("new text");
+    let draft = s.app.doc().text().to_owned();
+    s.app.updates.use_fixture();
+    s.shortcut("f1");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::About);
+    click(&mut s, "安装并退出…");
+    assert_eq!(s.app.modal, Modal::ConfirmUpdate);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::About);
+    assert_eq!(s.app.doc().text(), draft);
+    click(&mut s, "安装并退出…");
+    click(&mut s, "安装并退出");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.flow, crate::files::Flow::Idle);
+    assert!(!s.app.closing);
+    assert_eq!(s.app.doc().text(), draft);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("untouched.txt")).unwrap(),
+        "saved"
+    );
+    // Ordinary exit remains ordinary even though a verified update is staged.
+    s.shortcut("alt-f4");
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    click(&mut s, "不保存");
+    assert!(s.app.closing);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("untouched.txt")).unwrap(),
+        "saved"
+    );
+}

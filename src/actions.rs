@@ -275,6 +275,7 @@ impl Editor {
             Previous => self.activate((self.current + self.tabs.len() - 1) % self.tabs.len()),
             Pin => self.toggle_tab_pin(self.current),
             About => self.prompt(Modal::About),
+            CheckUpdate => self.update_action(ui, crate::updates::Action::Check),
         }
         ui.request_repaint();
     }
