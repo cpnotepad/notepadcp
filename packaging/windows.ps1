@@ -4,7 +4,8 @@ param(
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')]
     [string]$Target = 'x86_64-pc-windows-msvc',
     [string]$MakeNsis,
-    [switch]$SkipGuiSmoke
+    [switch]$SkipGuiSmoke,
+    [switch]$SmokeInstaller
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,53 @@ function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
     }
 }
 
+# Only run an actual install on a fresh, GitHub-hosted VM. The regular local
+# build never touches an existing installation or the user's default profile.
+function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scratch) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Installer smoke requires a disposable GitHub-hosted Windows runner.'
+    }
+    $root = Join-Path $env:LOCALAPPDATA 'Programs\NotepadCP'
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP'
+    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $key)) {
+        throw 'An existing NotepadCP installation was detected; leaving it untouched.'
+    }
+    $binary = Join-Path $root 'NotepadCP.exe'
+    $marker = Join-Path $root '.notepadcp-package'
+    $un = Join-Path $root 'Uninstall.exe'
+    $sentinel = Join-Path $root 'preserve-for-test.txt'
+    $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Expected).Hash
+    foreach ($pass in 1,2) {
+        $proc = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+        if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $un -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $key) -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash) {
+            throw "Installer pass $pass did not install the expected application."
+        }
+        if ($pass -eq 1) {
+            [IO.File]::WriteAllText($sentinel, 'unrelated-file')
+        } elseif ([IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
+            throw 'Reinstall changed an unrelated file.'
+        }
+    }
+    [IO.Directory]::CreateDirectory($Scratch) | Out-Null
+    Test-NotepadCPGui $binary $Scratch
+    $proc = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "Uninstaller exited with code $($proc.ExitCode)." }
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        if (-not (Test-Path -LiteralPath $binary) -and -not (Test-Path -LiteralPath $marker) -and
+            -not (Test-Path -LiteralPath $key)) { break }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ((Test-Path -LiteralPath $binary) -or (Test-Path -LiteralPath $marker) -or
+        (Test-Path -LiteralPath $key) -or [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
+        throw 'Uninstall did not remove owned files or did not preserve the unrelated fixture.'
+    }
+    Write-Host 'Windows installer smoke passed (install, same-version reinstall, launch, uninstall and preserve unrelated file).'
+}
+
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repo 'dist' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
@@ -88,15 +136,16 @@ try {
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Built executable not found: $binary" }
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $binary -Destination $stage
-    foreach ($path in @('LICENSE', 'README.md', 'licenses', 'plugins')) {
+    foreach ($path in @('LICENSE', 'README.md', 'README.zh-CN.md', 'licenses', 'plugins')) {
         Copy-Item -LiteralPath (Join-Path $repo $path) -Destination $stage -Recurse
     }
     if (-not (Test-Path -LiteralPath (Join-Path $stage 'plugins\notepadcp-text-tools.json') -PathType Leaf)) {
         throw 'Missing required bundled text-tools plugin manifest.'
     }
     New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repo 'docs\plugins.md') -Destination (Join-Path $stage 'docs')
-    Copy-Item -LiteralPath (Join-Path $repo 'docs\compatibility.md') -Destination (Join-Path $stage 'docs')
+    foreach ($doc in @('BUILD.md','USAGE.md','USAGE.zh-CN.md','plugins.md','plugin-porting.md','compatibility.md','preferences-matrix.md')) {
+        Copy-Item -LiteralPath (Join-Path (Join-Path $repo 'docs') $doc) -Destination (Join-Path $stage 'docs')
+    }
     if (-not $SkipGuiSmoke) { Test-NotepadCPGui (Join-Path $stage 'NotepadCP.exe') $work }
 
     $prefix = "NotepadCP-$version-windows-x64"
@@ -109,10 +158,13 @@ try {
     if ($MakeNsis) {
         $icon = Join-Path $repo 'assets\NotepadCP.ico'
         $setupPath = Join-Path $work $setup
-        Invoke-CheckedNative $MakeNsis @('/V3', "/DPAYLOAD=$stage", "/DOUTPUT=$setupPath", "/DVERSION=$version", "/DICON=$icon", (Join-Path $PSScriptRoot 'installer.nsi'))
+        if (-not (Test-Path -LiteralPath (Join-Path $stage 'NotepadCP.exe') -PathType Leaf)) { throw 'NSIS staged application missing.' }
+        Invoke-CheckedNative $MakeNsis @('/WX', '/V3', '/INPUTCHARSET', 'UTF8', "/DPAYLOAD=$stage", "/DOUTPUT=$setupPath", "/DVERSION=$version", "/DICON=$icon", (Join-Path $PSScriptRoot 'installer.nsi'))
         if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) { throw 'NSIS returned success but no installer was produced.' }
+        if ($SmokeInstaller) { Test-NotepadCPInstaller $setupPath (Join-Path $stage 'NotepadCP.exe') (Join-Path $work 'installer-smoke') }
         $artifacts += $setup
     } else {
+        if ($SmokeInstaller) { throw 'Installer smoke requires Unicode NSIS.' }
         Write-Warning 'Official Unicode NSIS was not found. Generated only the portable ZIP. Install NSIS or supply -MakeNsis to also build setup.exe.'
         if (Test-Path -LiteralPath (Join-Path $OutputDirectory $setup)) {
             throw 'A previous setup.exe exists in this destination. Use a fresh output directory or rebuild with NSIS.'

@@ -62,7 +62,7 @@ additional ABI or runtime is granted to another source language.
 
 API version is integer 2. Keep `permissions: ["commands"]`, at least one
 command and at most 32. Each command's action is
-`{"op":"wasm","export":"upper_ascii"}`. The manifest is a single file; external
+`{"op":"wasm","export":"upper_ascii"}`. A Wasm manifest is a single file; external
 paths, archives and URLs are not resolved. IDs use v1's lowercase ASCII rules.
 Names and version strings are nonempty and limited to 100 UTF-8 bytes.
 

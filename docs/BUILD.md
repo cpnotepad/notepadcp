@@ -1,0 +1,35 @@
+# Build and verify NotepadCP
+
+This project is Rust and CPUI, not Scintilla or a WebView. The current build and native verification status is listed in [compatibility.md](compatibility.md) and the exact GitHub Actions run. Do not treat a cross-compiled package as a Windows runtime test.
+
+## Workspace
+
+Use current stable Rust and the native desktop linker. CPUI is pinned; keep the lockfile in sync.
+
+```sh
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo run --locked --bin NotepadCP -- --no-session
+```
+
+The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. Linux and macOS build checks do not publish installers.
+
+## Windows x64
+
+On Windows install current Rust with the x64 MSVC target, the Visual Studio C++ Build Tools/Windows SDK and Unicode NSIS 3. From PowerShell run `./packaging/windows.ps1`. Tests and the native release build run before the visible-window/clean-close smoke test. The script builds a portable ZIP; NSIS adds the installation EXE. The private CI workflow also archives corresponding source and publishes SHA-256 checksums as an Actions artifact, not as a Release.
+
+Linux can cross-build for Windows GNU using the x64 target, MinGW-w64 (including windres), NSIS 3, Bash, Python 3 and Git. Commit any changes and run `./packaging/windows-cross.sh`; it verifies the payload and includes matching source. This route does not launch a Windows window. The Windows manifest includes user-level execution, long paths and per-monitor DPI metadata.
+
+Before release, compare the extracted installer and portable executable, verify source against the exact Git revision, run native Windows install/upgrade/uninstall smoke against a new profile and manually check drag-and-drop, Unicode filenames, IME, clipboard, multi-monitor DPI and printing. Test user settings preservation and existing file conflict handling with disposable fixtures.
+
+## Source and dependencies
+
+- `src/`: CPUI window, editing surface, dialogs, preferences, actions and app tests.
+- `crates/core/`: document transactions, encodings, search and file I/O.
+- `crates/plugins/`: bounded manifests, lexical highlighters and sandboxed selection commands.
+- `crates/plugin-sdk/`: independent Rust SDK for API v2. See [plugin-porting.md](plugin-porting.md).
+- `crates/platform/`: native printing and explicitly requested process launches.
+- `assets/` and `packaging/`: original icons and reproducible installer/packaging scripts.
+
+Use `python3 scripts/notices.py --check` after dependency changes. Workflows, lockfile, resource definitions and scripts are needed in corresponding source. Main project code and the original editor art are [GPL-3.0-only](../LICENSE); CPUI is Apache-2.0, and the portable SDK is MIT. Retain [dependency notices](../licenses/THIRD-PARTY-NOTICES.txt) and the [CPUI notice](../licenses/CPUI-NOTICE). Do not redistribute this program without a GPL-compliant way for recipients to obtain exact corresponding source. No affiliation with, endorsement by, or compatibility with the binary interfaces of [Notepad++](https://github.com/notepad-plus-plus/notepad-plus-plus) is implied.

@@ -57,7 +57,7 @@ jobs:
       - name: Build, test and smoke the Windows executable
         run: |
           $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
-          ./packaging/windows.ps1
+          ./packaging/windows.ps1 -SmokeInstaller
           if (-not (Get-ChildItem dist/*-setup.exe -File)) { throw 'NSIS setup package missing' }
           git archive --format=zip --prefix=NotepadCP/ -o dist/NotepadCP-source.zip HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Could not archive source' }

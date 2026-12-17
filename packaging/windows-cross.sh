@@ -33,7 +33,10 @@ with tempfile.TemporaryDirectory(prefix="ncp-") as temp:
     payload = work / "NotepadCP"
     payload.mkdir()
     shutil.copy2(binary, payload)
-    for item in ["LICENSE", "README.md", "docs/plugins.md", "docs/compatibility.md"]:
+    for item in ["LICENSE", "README.md", "README.zh-CN.md",
+                 "docs/BUILD.md","docs/USAGE.md","docs/USAGE.zh-CN.md",
+                 "docs/plugins.md", "docs/plugin-porting.md",
+                 "docs/compatibility.md","docs/preferences-matrix.md"]:
         (payload / item).parent.mkdir(exist_ok=True)
         shutil.copy2(item, payload / item)
     for directory in ("licenses", "plugins"):

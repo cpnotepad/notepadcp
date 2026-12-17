@@ -2,26 +2,42 @@
   "api_version": 1,
   "id": "notepadcp-themes",
   "name": "NotepadCP Themes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "permissions": [
     "themes"
   ],
   "themes": [
     {
       "id": "solarized-dusk",
-      "name": "Solarized Dusk",
-      "background": 11062,
-      "foreground": 14870492,
-      "selection": 2379866,
-      "gutter_background": 472642,
-      "gutter_foreground": 10270132,
-      "caret": 16643811,
-      "keyword": 12953587,
-      "comment": 10532022,
-      "string": 12834933,
-      "number": 16766836,
-      "markup": 8249067,
-      "accent": 8443362
+      "name": "Solarized",
+      "light": {
+        "background": 16643811,
+        "foreground": 4807779,
+        "selection": 14867652,
+        "gutter_background": 15657173,
+        "gutter_foreground": 5663858,
+        "caret": 472642,
+        "keyword": 8016128,
+        "comment": 5401192,
+        "string": 2451034,
+        "number": 9518394,
+        "markup": 6771347,
+        "accent": 1336721
+      },
+      "dark": {
+        "background": 11062,
+        "foreground": 14870492,
+        "selection": 2379866,
+        "gutter_background": 472642,
+        "gutter_foreground": 10270132,
+        "caret": 16643811,
+        "keyword": 12953587,
+        "comment": 10532022,
+        "string": 12834933,
+        "number": 16766836,
+        "markup": 8249067,
+        "accent": 8443362
+      }
     }
   ]
 }

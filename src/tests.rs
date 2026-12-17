@@ -683,9 +683,24 @@ fn old_theme_profiles_and_flat_plugins_remain_usable() {
     assert_eq!(app.theme_choices().mode, Mode::Light);
     assert_eq!(app.prefs.font_size, 22.);
     assert!(!app.skin().dark);
-    let dusky = app.plugins.theme("solarized-dusk").unwrap();
-    assert!(dusky.palette(true).is_some());
-    assert!(dusky.palette(false).is_none());
+    let solarized = app.plugins.theme("solarized-dusk").unwrap();
+    assert!(solarized.palette(true).is_some());
+    assert!(solarized.palette(false).is_some());
+    let builtin: serde_json::Value =
+        serde_json::from_str(include_str!("../plugins/notepadcp-themes.json")).unwrap();
+    let mut old = builtin["themes"][0]["dark"].clone();
+    old["id"] = "classic-import".into();
+    old["name"] = "Flat v1 theme".into();
+    let fixture = serde_json::json!({"api_version":1,"id":"legacy-colors","name":"Legacy Colors","version":"1","permissions":["themes"],"themes":[old]});
+    let p = dir.path().join("flat.json");
+    fs::write(&p, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let mut manager = notepadcp_plugins::PluginManager::new();
+    manager
+        .install(&p, &dir.path().join("flat-plugins"))
+        .unwrap();
+    let legacy = manager.theme("classic-import").unwrap();
+    assert!(legacy.palette(true).is_some());
+    assert!(legacy.palette(false).is_none());
 }
 
 #[test]
@@ -828,10 +843,25 @@ fn actual_wasm_command_requires_review_then_respects_selection_undo_and_revocati
     s.settle();
     assert_eq!(s.app.modal, Modal::None);
     s.app.inspect_plugin(&path).unwrap();
-    s.app.finish_plugin_review().unwrap();
-    s.app.modal = Modal::None;
-    s.app.show_modal = false;
     s.settle();
+    let (button, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, item)| item.label() == Some("允许并安装"))
+        .expect("visible approval control");
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: button,
+        data: None,
+    }));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::Plugins);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
     assert!(
         s.app
             .plugins

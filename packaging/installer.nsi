@@ -9,10 +9,18 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"
+!endif
+
+; File accepts a compiler-host path, unlike SetOutPath/Delete which describe
+; the Windows install target. Native MakeNSIS does not split mixed separators.
+!ifdef NSIS_WIN32_MAKENSIS
+  !define NCP_SOURCE_SEP "\"
+!else
+  !define NCP_SOURCE_SEP "/"
 !endif
 
 Name "NotepadCP ${VERSION}"
@@ -27,7 +35,7 @@ ShowUninstDetails show
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "${PAYLOAD}/LICENSE"
+!insertmacro MUI_PAGE_LICENSE "${PAYLOAD}${NCP_SOURCE_SEP}LICENSE"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -49,7 +57,7 @@ Section "$(CoreName)" SEC_MAIN
   SetOutPath "$INSTDIR"
   ; Stage to a sibling and atomically replace the old EXE without killing it.
   ClearErrors
-  File /oname=NotepadCP.new.exe "${PAYLOAD}/NotepadCP.exe"
+  File /oname=NotepadCP.new.exe "${PAYLOAD}${NCP_SOURCE_SEP}NotepadCP.exe"
   IfErrors replace_failed
   System::Call 'kernel32::MoveFileExW(w "$INSTDIR\NotepadCP.new.exe", w "$INSTDIR\NotepadCP.exe", i 9) i .r0'
   StrCmp $0 0 replace_failed
@@ -58,20 +66,26 @@ Section "$(CoreName)" SEC_MAIN
   IfErrors write_failed
   FileWrite $0 "NotepadCP ${VERSION}"
   FileClose $0
-  File "${PAYLOAD}/LICENSE"
-  File "${PAYLOAD}/README.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}LICENSE"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}README.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}README.zh-CN.md"
   SetOutPath "$INSTDIR\licenses"
-  File "${PAYLOAD}/licenses/Apache-2.0.txt"
-  File "${PAYLOAD}/licenses/CPUI-NOTICE"
-  File "${PAYLOAD}/licenses/THIRD-PARTY-NOTICES.txt"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}Apache-2.0.txt"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}CPUI-NOTICE"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}licenses${NCP_SOURCE_SEP}THIRD-PARTY-NOTICES.txt"
   SetOutPath "$INSTDIR\plugins"
-  File "${PAYLOAD}/plugins/notepadcp-core-themes.json"
-  File "${PAYLOAD}/plugins/notepadcp-syntax.json"
-  File "${PAYLOAD}/plugins/notepadcp-themes.json"
-  File "${PAYLOAD}/plugins/notepadcp-text-tools.json"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-core-themes.json"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-syntax.json"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-themes.json"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}plugins${NCP_SOURCE_SEP}notepadcp-text-tools.json"
   SetOutPath "$INSTDIR\docs"
-  File "${PAYLOAD}/docs/plugins.md"
-  File "${PAYLOAD}/docs/compatibility.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}plugins.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}compatibility.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}BUILD.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}USAGE.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}USAGE.zh-CN.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}plugin-porting.md"
+  File "${PAYLOAD}${NCP_SOURCE_SEP}docs${NCP_SOURCE_SEP}preferences-matrix.md"
   IfErrors write_failed
 
   SetOutPath "$INSTDIR"
@@ -155,6 +169,7 @@ Section "Uninstall"
   IfErrors uninstall_failed
   remove_payload:
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\README.zh-CN.md"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\licenses\Apache-2.0.txt"
   Delete "$INSTDIR\licenses\CPUI-NOTICE"
@@ -165,6 +180,11 @@ Section "Uninstall"
   Delete "$INSTDIR\plugins\notepadcp-text-tools.json"
   Delete "$INSTDIR\docs\plugins.md"
   Delete "$INSTDIR\docs\compatibility.md"
+  Delete "$INSTDIR\docs\BUILD.md"
+  Delete "$INSTDIR\docs\USAGE.md"
+  Delete "$INSTDIR\docs\USAGE.zh-CN.md"
+  Delete "$INSTDIR\docs\plugin-porting.md"
+  Delete "$INSTDIR\docs\preferences-matrix.md"
   ; Deliberately nonrecursive: custom plugins, settings and unrelated files survive.
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR\plugins"
