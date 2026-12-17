@@ -31,6 +31,8 @@ impl Cmd {
                 | Next
                 | MoveTabLeft
                 | MoveTabRight
+                | TabOrderNext
+                | TabOrderPrevious
         )
     }
 }

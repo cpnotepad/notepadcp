@@ -348,6 +348,12 @@ pub struct DiskMarker {
     windows_id: Option<FileId>,
 }
 impl DiskMarker {
+    /// Last known modification time captured while opening, saving or
+    /// observing this file. Reading it does not probe the filesystem again.
+    pub fn modified_time(&self) -> Option<std::time::SystemTime> {
+        self.modified
+    }
+
     fn from_metadata(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let identity = {

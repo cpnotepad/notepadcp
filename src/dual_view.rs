@@ -78,18 +78,24 @@ impl Editor {
     pub fn close_clone_view(&mut self) -> bool {
         let id = self.tab().id;
         let side = usize::from(self.right);
-        let other_has_document = self
-            .pane_groups
-            .as_ref()
-            .is_some_and(|groups| groups[1 - side].ids.contains(&id));
-        if !other_has_document {
+        if !self.detach_clone_presentation(side, id) {
             return false;
         }
-        self.remove_pane_member(side, id);
-        let tab = self.tab_mut();
-        tab.present_on(1 - side);
-        tab.clone_view = None;
         self.sync_pane_projection(side);
+        true
+    }
+
+    pub(crate) fn detach_clone_presentation(&mut self, side: usize, id: u64) -> bool {
+        let other_has_document = self.pane_groups.as_ref().is_some_and(|groups| {
+            groups[side].ids.contains(&id) && groups[1 - side].ids.contains(&id)
+        });
+        let Some(index) = self.document_index(id).filter(|_| other_has_document) else {
+            return false;
+        };
+        self.remove_pane_member(side, id);
+        self.tabs[index].present_on(1 - side);
+        self.tabs[index].clone_view = None;
+        self.changed_settings = true;
         true
     }
 

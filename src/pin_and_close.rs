@@ -48,7 +48,7 @@ impl Editor {
             });
         }
         match flow {
-            Flow::Idle => false,
+            Flow::Idle | Flow::CloseSelection => false,
             Flow::Exit => true,
             Flow::SaveAll => t.dirty(),
             _ if !self.can_close_tab(index) => false,

@@ -20,6 +20,7 @@ mod files;
 mod keymap;
 mod menu;
 mod multi;
+mod open_documents;
 mod pane_membership;
 mod persistence;
 mod pin_and_close;

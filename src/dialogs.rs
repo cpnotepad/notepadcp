@@ -26,6 +26,7 @@ enum Action {
     Review(notepadcp_plugins::PluginInfo),
     Uninstall(String),
     Language(Option<String>),
+    Documents(crate::open_documents::ManagerAction),
 }
 
 fn footer(ui: &mut Ui<'_>, cancel: &str, accept: &str, enabled: bool, dangerous: bool) -> Action {
@@ -91,6 +92,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::None => ("", ""),
         Modal::Column => ("列编辑器", "Column Editor"),
         Modal::ConfirmClose => ("保存修改？", "Save changes?"),
+        Modal::OpenDocuments => ("已打开的文档", "Open Documents"),
         Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
@@ -275,6 +277,7 @@ impl Editor {
                     ui.text(tr("未选择行时，从光标所在行插入到文档末尾。","With no selection, continues from the caret to the last line.")).muted().text_sm();
                     footer(ui,cancel,tr("确定","OK"),!self.tab().read_only && self.column.valid(self.doc()),false)
                 }
+                Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
                 Modal::Settings => self.settings_dialog(ui, done),
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
@@ -460,6 +463,26 @@ impl Editor {
             Action::Discard if mode == Modal::ConfirmClose => {
                 ui.close_dialog(DIALOG);
                 self.answer_close(ui, false);
+            }
+            Action::Documents(action) => {
+                use crate::open_documents::ManagerAction;
+                let pane = self.open_documents.pane;
+                match action {
+                    ManagerAction::Activate(id) => {
+                        close(self, ui);
+                        self.activate_document_row(pane, id);
+                    }
+                    ManagerAction::ApplySort(ids) => self.apply_document_order(pane, ids),
+                    ManagerAction::Save(ids) => {
+                        close(self, ui);
+                        self.begin_document_selection(ui, pane, &ids, true);
+                    }
+                    ManagerAction::Close(ids) => {
+                        close(self, ui);
+                        self.begin_document_selection(ui, pane, &ids, false);
+                    }
+                    ManagerAction::Done => close(self, ui),
+                }
             }
             Action::Language(value) => {
                 self.set_tab_language(value);

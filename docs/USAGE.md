@@ -66,6 +66,23 @@ dark. Editing the other mode doesn't switch the current window. Toolbar and
 tab behavior is shared. Theme defaults remain intact unless you override them,
 and you can reset either profile on its own.
 
+### Window manager
+
+**Window → Windows…** shows the open documents in the active split. Click a
+column heading to sort the list. **Sort Tabs** applies that order to the tab
+bar, keeping the pinned group first. **Ctrl-click** (**Command-click** on
+macOS) toggles individual rows; **Shift-click** selects a range. Double-click
+or press **Activate** to switch to the selected document.
+
+**Save Selected** saves changed, writable selections only. **Close Selected**
+uses the usual save confirmation; canceling leaves the selected documents
+open. A selected clone closes only on the current side when it still exists
+in the other view. Modification time is the last known disk time in UTC.
+
+Use **Ctrl+Page Up** and **Ctrl+Page Down** to switch to the next and previous
+tabs in the active pane's order, respectively. Unlike Ctrl+Tab, this does
+not use the recently-used order.
+
 ## Search and replace
 
 Choose Normal, Extended or Regular Expression in the search bar. Extended recognizes typed escapes such as literal line breaks; in regular-expression mode you can let a dot match newlines. **Replace All in All Opened Documents** previews matches across writable open tabs and asks before editing. It changes open buffers only, applies once to a cloned file, and can be undone per document. It doesn't save files for you.

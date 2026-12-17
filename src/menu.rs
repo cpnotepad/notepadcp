@@ -149,6 +149,19 @@ commands! {
  Install=>("安装本地插件…","Install Local Plugin…","",""),
  Next=>("下一个文档","Next Document","ctrl-tab",""),
  Previous=>("上一个文档","Previous Document","ctrl-shift-tab",""),
+ TabOrderNext=>("转到右侧标签","Next Tab in Order","ctrl-pageup",""),
+ TabOrderPrevious=>("转到左侧标签","Previous Tab in Order","ctrl-pagedown",""),
+ OpenDocumentsDialog=>("窗口…","Windows…","",""),
+ SortTabNameUp=>("名称 A 到 Z","Name A to Z","",""),
+ SortTabNameDown=>("名称 Z 到 A","Name Z to A","",""),
+ SortTabPathUp=>("路径 A 到 Z","Path A to Z","",""),
+ SortTabPathDown=>("路径 Z 到 A","Path Z to A","",""),
+ SortTabKindUp=>("类型 A 到 Z","Type A to Z","",""),
+ SortTabKindDown=>("类型 Z 到 A","Type Z to A","",""),
+ SortTabBytesUp=>("内容从短到长","Content Length Ascending","",""),
+ SortTabBytesDown=>("内容从长到短","Content Length Descending","",""),
+ SortTabModifiedUp=>("修改时间从旧到新","Modified Time Ascending","",""),
+ SortTabModifiedDown=>("修改时间从新到旧","Modified Time Descending","",""),
  MoveTabLeft=>("左移标签","Move Tab Left","ctrl-shift-pageup",""),
  MoveTabRight=>("右移标签","Move Tab Right","ctrl-shift-pagedown",""),
  Pin=>("固定标签页","Pin Tab","","pin"),
@@ -205,6 +218,9 @@ impl Editor {
             CloseRight => self.has_flow_targets(crate::files::Flow::CloseRight),
             CloseUnchanged => self.has_flow_targets(crate::files::Flow::CloseUnchanged),
             Next | Previous => self.has_switchable_documents(),
+            TabOrderNext | TabOrderPrevious => self
+                .tab_member_neighbor(self.active_tab_bar_pane(), c == TabOrderNext, true)
+                .is_some(),
             MoveTabLeft | MoveTabRight => self
                 .tab_member_neighbor(self.active_tab_bar_pane(), c == MoveTabRight, false)
                 .is_some_and(|(active, other)| self.tabs[active].pinned == self.tabs[other].pinned),
@@ -615,18 +631,44 @@ impl Editor {
                 self.plugins_menu(ui);
             }
             11 => {
+                ui.submenu(self.tr("排序方式", "Sort By")).children(|ui| {
+                    self.items(
+                        ui,
+                        &[
+                            SortTabNameUp,
+                            SortTabNameDown,
+                            SortTabPathUp,
+                            SortTabPathDown,
+                            SortTabKindUp,
+                            SortTabKindDown,
+                            SortTabBytesUp,
+                            SortTabBytesDown,
+                            SortTabModifiedUp,
+                            SortTabModifiedDown,
+                        ],
+                    );
+                });
                 self.items(
                     ui,
-                    &[Next, Previous, MoveTabLeft, MoveTabRight, Pin, Documents],
+                    &[
+                        OpenDocumentsDialog,
+                        Next,
+                        Previous,
+                        MoveTabLeft,
+                        MoveTabRight,
+                        Pin,
+                        Documents,
+                    ],
                 );
                 ui.menu_separator();
-                for i in 0..self.tabs.len() {
+                let pane = self.active_tab_bar_pane();
+                for row in self.document_rows(pane).into_iter().take(22) {
                     if ui
-                        .menu_item(format!("{}  {}", i + 1, self.tabs[i].name))
-                        .checked(i == self.current)
+                        .menu_item(row.label())
+                        .checked(self.tab().id == row.id)
                         .clicked()
                     {
-                        self.activate(i);
+                        self.activate_document_row(pane, row.id);
                     }
                 }
             }
@@ -730,7 +772,7 @@ impl Editor {
             }
             if members.len() > 22 {
                 ui.menu_separator();
-                self.items(ui, &[Documents]);
+                self.items(ui, &[OpenDocumentsDialog]);
             }
         });
         if ui
@@ -795,7 +837,10 @@ impl Editor {
             // The canvas also owns unmodified PageUp/PageDown. Recognize
             // the explicit tab-move chord before that claim and consume only
             // its named key so the buffer cannot move as a side effect.
-            let move_tab = matches!(c, MoveTabLeft | MoveTabRight);
+            let move_tab = matches!(
+                c,
+                MoveTabLeft | MoveTabRight | TabOrderNext | TabOrderPrevious
+            );
             if self.binding(c).is_some_and(|s| {
                 if move_tab {
                     ui.input().shortcuts.contains(&s)
@@ -804,7 +849,7 @@ impl Editor {
                 }
             }) {
                 if move_tab {
-                    ui.take_key(if c == MoveTabLeft {
+                    ui.take_key(if matches!(c, MoveTabLeft | TabOrderNext) {
                         Key::PageUp
                     } else {
                         Key::PageDown

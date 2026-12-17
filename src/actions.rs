@@ -254,6 +254,27 @@ impl Editor {
             Plugins => self.prompt(Modal::Plugins),
             Install => self.pick(Picker::Plugin),
             Next | Previous => self.switch_document_immediately(cmd == Next),
+            OpenDocumentsDialog => self.open_document_manager(),
+            TabOrderNext | TabOrderPrevious => self.step_document_tab(cmd == TabOrderNext),
+            SortTabNameUp | SortTabNameDown | SortTabPathUp | SortTabPathDown | SortTabKindUp
+            | SortTabKindDown | SortTabBytesUp | SortTabBytesDown | SortTabModifiedUp
+            | SortTabModifiedDown => {
+                use crate::open_documents::{Field, Order};
+                let order = match cmd {
+                    SortTabNameUp => Order::new(Field::Name, false),
+                    SortTabNameDown => Order::new(Field::Name, true),
+                    SortTabPathUp => Order::new(Field::Path, false),
+                    SortTabPathDown => Order::new(Field::Path, true),
+                    SortTabKindUp => Order::new(Field::Kind, false),
+                    SortTabKindDown => Order::new(Field::Kind, true),
+                    SortTabBytesUp => Order::new(Field::Bytes, false),
+                    SortTabBytesDown => Order::new(Field::Bytes, true),
+                    SortTabModifiedUp => Order::new(Field::Modified, false),
+                    SortTabModifiedDown => Order::new(Field::Modified, true),
+                    _ => unreachable!(),
+                };
+                self.sort_open_documents(order);
+            }
             MoveTabLeft | MoveTabRight => {
                 self.move_tab_neighbor(self.active_tab_bar_pane(), cmd == MoveTabRight, false);
             }

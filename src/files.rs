@@ -6,7 +6,7 @@ use crate::{
 use cpui::{FileDialog, FileDialogOutcome, Ui};
 use notepadcp_core::{CopyOverwrite, Document, Encoding, same_file};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -22,6 +22,7 @@ pub enum Flow {
     CloseLeft,
     CloseRight,
     CloseUnchanged,
+    CloseSelection,
     Exit,
     SaveAll,
 }
@@ -655,8 +656,65 @@ impl Editor {
         if flow == Flow::Close && self.close_clone_view() {
             return;
         }
-        let targets = self.flow_ids(flow);
-        if targets.is_empty() && flow != Flow::Exit {
+        self.start_flow(ui, flow, self.flow_ids(flow), Vec::new(), false);
+    }
+
+    pub(crate) fn begin_document_selection(
+        &mut self,
+        ui: &mut Ui<'_>,
+        pane: Option<usize>,
+        ids: &[u64],
+        save: bool,
+    ) {
+        if self.flow != Flow::Idle || self.picker.is_some() {
+            return;
+        }
+        let wanted: BTreeSet<_> = ids.iter().copied().collect();
+        let members = self.visible_document_indices(pane);
+        let mut targets = VecDeque::new();
+        let mut detach = Vec::new();
+        for index in members {
+            let tab = &self.tabs[index];
+            if !wanted.contains(&tab.id) {
+                continue;
+            }
+            if save {
+                if tab.dirty() && !tab.read_only {
+                    targets.push_back(tab.id);
+                }
+            } else if self.can_close_tab(index) {
+                if let Some(side) = pane
+                    && self
+                        .pane_groups
+                        .as_ref()
+                        .is_some_and(|groups| groups[1 - side].ids.contains(&tab.id))
+                {
+                    detach.push((side, tab.id));
+                } else {
+                    targets.push_back(tab.id);
+                }
+            }
+        }
+        let flow = if save {
+            Flow::SaveAll
+        } else {
+            Flow::CloseSelection
+        };
+        self.start_flow(ui, flow, targets, detach, true);
+    }
+
+    fn start_flow(
+        &mut self,
+        ui: &mut Ui<'_>,
+        flow: Flow,
+        targets: VecDeque<u64>,
+        detach: Vec<(usize, u64)>,
+        resume_documents: bool,
+    ) {
+        if targets.is_empty() && detach.is_empty() && flow != Flow::Exit {
+            if resume_documents {
+                self.return_to_document_manager();
+            }
             return;
         }
         // An untouched, sole unnamed tab never produces a close target.
@@ -679,6 +737,8 @@ impl Editor {
             self.right,
         ));
         self.flow_targets = targets;
+        self.flow_detach = detach;
+        self.flow_resume_documents = resume_documents;
         self.flow_closing = if flow == Flow::SaveAll {
             vec![]
         } else {
@@ -727,6 +787,8 @@ impl Editor {
         }
         let flow = self.flow;
         let to_close = std::mem::take(&mut self.flow_closing);
+        let detach = std::mem::take(&mut self.flow_detach);
+        let resume = std::mem::take(&mut self.flow_resume_documents);
         self.restore_flow_focus();
         self.flow = Flow::Idle;
         self.modal = Modal::None;
@@ -736,6 +798,12 @@ impl Editor {
                 ui.quit();
             }
             return;
+        }
+        if let Some(side) = detach.first().map(|&(side, _)| side) {
+            for (view, id) in detach {
+                self.detach_clone_presentation(view, id);
+            }
+            self.sync_pane_projection(side);
         }
         if !to_close.is_empty() {
             let old = self.current;
@@ -787,7 +855,11 @@ impl Editor {
             self.context_tab = self.context_tab.min(self.tabs.len() - 1);
             self.changed_settings = true;
         }
-        self.focus_editor = true;
+        if resume {
+            self.return_to_document_manager();
+        } else {
+            self.focus_editor = true;
+        }
     }
 
     pub fn answer_close(&mut self, ui: &mut Ui<'_>, save: bool) {
@@ -821,12 +893,16 @@ impl Editor {
         self.copy_overwrite = None;
         self.flow_targets.clear();
         self.flow_closing.clear();
+        self.flow_detach.clear();
+        let resume = std::mem::take(&mut self.flow_resume_documents);
         self.flow = Flow::Idle;
         self.modal = Modal::None;
         self.show_modal = false;
         self.restore_flow_focus();
         if reopen != Modal::None {
             self.prompt(reopen);
+        } else if resume {
+            self.return_to_document_manager();
         } else {
             self.focus_editor = true;
         }

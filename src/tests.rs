@@ -3344,3 +3344,172 @@ fn menu_bar_quick_actions_create_choose_and_close_without_losing_unsaved_work() 
     assert_eq!(s.app.tab().name, "alpha.txt");
     assert!(s.app.doc().text().contains("unsaved"));
 }
+
+#[test]
+fn open_document_sort_is_active_pane_only_and_preserves_pins_and_buffer_identity() {
+    use crate::open_documents::{Field, Order};
+    let mut s = Desktop::new(980., 620.);
+    let z = s.root.path().join("z-last.rs");
+    let a = s.root.path().join("a-first.txt");
+    let m = s.root.path().join("m-middle.txt");
+    for (p, body, age) in [(&z, "z no edits", 500), (&a, "a", 300), (&m, "mid", 100)] {
+        fs::write(p, body).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age))
+            .unwrap();
+        assert!(s.app.open_path(p));
+    }
+    s.app.toggle_tab_pin(0);
+    let first = s.app.tabs[0].id;
+    let current = s.app.tab().id;
+    let text = s.app.doc().text().to_owned();
+    s.app
+        .sort_open_documents(Order::new(Field::Modified, false));
+    let names = |s: &Desktop| {
+        s.app
+            .tabs
+            .iter()
+            .map(|tab| tab.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&s), ["z-last.rs", "m-middle.txt", "a-first.txt"]);
+    assert_eq!(s.app.tab().id, current);
+    assert_eq!(s.app.doc().text(), text);
+    assert!(s.app.tabs[0].pinned);
+    s.app.sort_open_documents(Order::new(Field::Bytes, false));
+    assert_eq!(names(&s), ["z-last.rs", "a-first.txt", "m-middle.txt"]);
+    s.app.move_to_other_view();
+    let right = s.app.tab().id;
+    s.app
+        .activate_in_pane(s.app.document_index(first).unwrap(), 0);
+    let left_before = s.app.pane_groups.as_ref().unwrap()[0].ids.clone();
+    s.app.focus_pane(1);
+    s.app.sort_open_documents(Order::new(Field::Name, true));
+    assert_eq!(s.app.pane_groups.as_ref().unwrap()[0].ids, left_before);
+    assert_eq!(s.app.tab().id, right);
+    s.app.focus_pane(0);
+    s.settle();
+    s.ctx.input.push_key(Key::PageUp);
+    s.shortcut("ctrl-pageup");
+    assert_eq!(s.app.tab().name, "a-first.txt");
+    assert_eq!(s.app.doc().cursor(), 0);
+    s.ctx.input.push_key(Key::PageDown);
+    s.shortcut("ctrl-pagedown");
+    assert_eq!(s.app.tab().id, first);
+    assert_eq!(fs::read_to_string(z).unwrap(), "z no edits");
+    assert_eq!(fs::read_to_string(a).unwrap(), "a");
+    assert_eq!(fs::read_to_string(m).unwrap(), "mid");
+}
+
+fn click_document_manager_button(desk: &mut Desktop, label: &str) {
+    let node = desk
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find_map(|(id, n)| {
+            (n.role() == cpui::accesskit::Role::Button && n.label() == Some(label)).then_some(id)
+        })
+        .unwrap_or_else(|| panic!("missing document manager button: {label}"));
+    assert!(
+        desk.ctx
+            .accessibility_action(cpui::accesskit::ActionRequest {
+                action: cpui::accesskit::Action::Click,
+                target_tree: cpui::accesskit::TreeId::ROOT,
+                target_node: node,
+                data: None,
+            })
+    );
+    desk.settle();
+}
+
+#[test]
+fn open_documents_grid_sorts_then_saves_only_selected_and_confirms_close() {
+    let mut s = Desktop::new(760., 570.);
+    s.app.prefs.english = true;
+    s.open("Zulu.txt", "zz");
+    let zulu = s.app.tab().id;
+    s.text("unsaved z ");
+    s.open("alpha.rs", "fn main() {}");
+    let alpha = s.app.tab().id;
+    s.text("// saved selected\n");
+    let alpha_content = s.app.doc().text().to_owned();
+    s.app.open_document_manager();
+    s.app.open_documents.sorting = Some(cpui::Sort::ascending(0));
+    s.settle();
+    s.snapshot("open-documents-manager");
+    click_document_manager_button(&mut s, "Sort Tabs");
+    assert_eq!(s.app.tabs[0].id, alpha);
+    assert_eq!(s.app.tab().id, alpha);
+    assert_eq!(s.app.open_documents.selected, [alpha].into_iter().collect());
+
+    click_document_manager_button(&mut s, "Save Selected");
+    assert_eq!(s.app.modal, Modal::OpenDocuments);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("alpha.rs")).unwrap(),
+        alpha_content
+    );
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("Zulu.txt")).unwrap(),
+        "zz"
+    );
+    assert!(s.app.tabs[s.app.document_index(zulu).unwrap()].dirty());
+
+    s.app.open_documents.selected = [alpha, zulu].into_iter().collect();
+    s.settle();
+    click_document_manager_button(&mut s, "Close Selected");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert_eq!(s.app.tabs.len(), 2);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 2);
+    assert_eq!(s.app.modal, Modal::OpenDocuments);
+    assert!(s.app.tabs[s.app.document_index(zulu).unwrap()].dirty());
+
+    s.app.open_documents.selected = [alpha].into_iter().collect();
+    s.app.open_documents.focused = Some(alpha);
+    s.settle();
+    click_document_manager_button(&mut s, "Close Selected");
+    assert_eq!(s.app.tabs.len(), 1);
+    assert_eq!(s.app.tab().id, zulu);
+    assert!(s.app.tab().dirty());
+}
+
+#[test]
+fn open_documents_closing_a_clone_leaves_the_shared_buffer_and_undo_available() {
+    let mut s = Desktop::new(920., 610.);
+    s.app.prefs.english = true;
+    s.open("cloned.txt", "shared text");
+    let id = s.app.tab().id;
+    s.text("draft ");
+    let content = s.app.doc().text().to_owned();
+    s.app.clone_to_other_view();
+    s.app.new_tab();
+    let other = s.app.tab().id;
+    s.text("new in right pane");
+    s.app.activate_in_pane(s.app.document_index(id).unwrap(), 1);
+    s.app.open_document_manager();
+    s.settle();
+    assert_eq!(s.app.open_documents.pane, Some(1));
+    click_document_manager_button(&mut s, "Close Selected");
+    assert_eq!(s.app.modal, Modal::OpenDocuments);
+    let index = s.app.document_index(id).unwrap();
+    assert_eq!(s.app.tabs[index].doc.text(), content);
+    assert!(s.app.tabs[index].dirty());
+    assert!(s.app.pane_members(0).contains(&index));
+    assert!(!s.app.pane_members(1).contains(&index));
+    assert_eq!(s.app.tab().id, other);
+    s.key(Key::Escape);
+    s.settle();
+    s.app.activate_in_pane(index, 0);
+    s.settle();
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "shared text");
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("cloned.txt")).unwrap(),
+        "shared text"
+    );
+}
