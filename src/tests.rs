@@ -610,7 +610,7 @@ fn preferences_sections_render_at_small_size_and_tab_position_is_live() {
     let mut s = Desktop::new(640., 390.);
     s.app.prompt(Modal::Settings);
     s.settle();
-    for page in 0..13 {
+    for page in 0..15 {
         s.app.preference_page = page;
         s.settle();
         assert_eq!(s.app.modal, Modal::Settings);

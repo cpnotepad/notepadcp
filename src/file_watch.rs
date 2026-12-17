@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Best-effort background observation of already-open local files.
 use crate::app::{Editor, Modal, Tab};
 use crate::files::Flow;

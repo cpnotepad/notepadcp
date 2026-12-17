@@ -37,6 +37,10 @@ Open **Settings → Preferences** for theme, interface language, tab bar, typing
 
 When opening an old document, NotepadCP recognizes Unicode BOMs, then tries UTF-8, then Windows-1252. If text looks wrong, first use **Encoding** to reopen with the source encoding. Changing the destination encoding instead cannot repair incorrectly decoded characters.
 
+## When an open file changes elsewhere
+
+In **Settings → Preferences → Miscellaneous**, choose whether to check the active file, all open files, or none. When a local file changes, keep your open copy or reload from disk. Silent reload is optional and never replaces unsaved edits. You can also move the visible caret to the end on reload. Large, remote or unsupported files still use manual **File → Reload**.
+
 ## Local extensions and settings
 
 Use **Plugins → Plugins Admin → Install JSON manifest**. Review the capabilities before installing. Portable Wasm commands receive selected text only when you invoke them; changed manifest bytes require review again. See [plugin API](plugins.md) and [porting guide](plugin-porting.md).

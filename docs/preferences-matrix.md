@@ -27,7 +27,7 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Performance | Fixed bounds on highlights/search, CPU renderer | Exposed performance strategies and configurable large-file threshold |
 | Cloud & Link | None | No cloud configuration sync or live-URL hotlink options |
 | Search Engine | None | No automatic external browser search |
-| MISC. | Existing document/session controls elsewhere | Change history, MRU order, tray, updater and other upstream settings |
+| MISC. | File Status Auto-Detection for the active file/all open files/off, prompt or silent reload for clean documents, optional move to end | Change history, MRU order, tray and platform-specific settings |
 | Style Configurator | Existing theme and lexer palette selection; JSON theme authoring | Full per-language/per-token live style editor and XML compatibility |
 | Shortcut Mapper | Existing command keyboard mapper with conflict detection | Additional key-per-command, legacy XML, macro/plugin-specific remapping unless implemented separately |
 | Other toggles and settings | Existing View commands for whitespace, guides, wrapping, zoom, panels, toolbar/status and line numbers | Context menu XML and advanced configuration-file compatibility |
