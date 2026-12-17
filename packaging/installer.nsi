@@ -475,6 +475,8 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\NotepadCP" 0 uninstall_failed
+  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR" uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR\docs" uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR\licenses" uninstall_failed

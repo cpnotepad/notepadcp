@@ -9,3 +9,12 @@ The installer stages all incoming files under a freshly created private name in 
 This is a recoverable in-process transaction, not a journaled power-loss recovery mechanism. Locking serializes installer/uninstaller within the Windows logon session; arbitrary same-user concurrent writes and filesystem or power failures are not supported. Redistributed binaries are still governed by the license; package signature verification is done by the app before it launches setup, not by NSIS itself.
 
 The hosted Windows-VM smoke exercises clean install, identical reinstall, preservation of unrelated data, refusal of bad or unrelated wait PID, EXE lock failure, rollback after a later payload lock, valid wait-for-exit upgrade, GUI launch and close, refusal of a foreign marker, and ordinary uninstall. The Linux MakeNSIS fixture verifies the compiler and packaged payload, not Windows API behavior.
+
+The Windows smoke checks both the normal uninstaller entry point and the
+exit code of an identical temporary copy running directly with NSIS's
+`_?=` option. NSIS's normal launcher starts a separate process; the
+launcher status is not proof that the actual uninstall succeeded or refused.
+A refusal must leave all installed files, registration values and shortcuts
+unchanged. A successful ordinary uninstall must remove only owned payload,
+registration and shortcuts and preserve synthetic custom files and the
+separate editor profile.

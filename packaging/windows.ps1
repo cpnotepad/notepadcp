@@ -149,6 +149,79 @@ function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
     }
 }
 
+function Get-NotepadCPInstallationState([string]$Root, [string]$Registration) {
+    # Everything here belongs to the test's disposable installation.
+    $files = @(Get-ChildItem -LiteralPath $Root -Force -Recurse | Sort-Object FullName | ForEach-Object {
+        $path = [IO.Path]::GetRelativePath($Root, $_.FullName)
+        if ($_.PSIsContainer) { "D $path" }
+        else { "F $path $((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" }
+    })
+    $key = Get-Item -LiteralPath $Registration
+    try {
+        $values = @($key.GetValueNames() | Sort-Object | ForEach-Object {
+            [pscustomobject]@{ name = $_; kind = [string]$key.GetValueKind($_); value = $key.GetValue($_) }
+        })
+    } finally { $key.Dispose() }
+    $shortcuts = @(Get-NotepadCPOwnedShortcuts | ForEach-Object {
+        $sha = if (Test-Path -LiteralPath $_ -PathType Leaf) { (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash } else { '' }
+        [pscustomobject]@{ path = $_; hash = $sha }
+    })
+    return (ConvertTo-Json -InputObject ([pscustomobject]@{ files = $files; values = $values; shortcuts = $shortcuts }) -Depth 8 -Compress)
+}
+
+function Get-NotepadCPOwnedShortcuts {
+    $menu = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    return @(
+        (Join-Path $menu 'NotepadCP\NotepadCP.lnk'),
+        (Join-Path $menu 'NotepadCP\Uninstall NotepadCP.lnk')
+    )
+}
+
+function Invoke-NotepadCPUninstallerCore([string]$Uninstaller, [string]$Root, [string]$Scratch) {
+    $dir = Join-Path $Scratch ('uninstaller verifier ' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($dir) | Out-Null
+    $copy = Join-Path $dir 'Uninstall.exe'
+    Copy-Item -LiteralPath $Uninstaller -Destination $copy
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $copy).Hash -ne
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $Uninstaller).Hash) {
+        throw 'The uninstaller verifier copy is not the installed executable.'
+    }
+
+    # NSIS normally self-copies and starts a new process. With _?= it runs
+    # the installed uninstaller code in this exact process and reports its
+    # exit code. Run an identical scratch copy so the real installed file is
+    # not locked. NSIS requires the directory last and unquoted, even with spaces.
+    $launch = New-Object System.Diagnostics.ProcessStartInfo
+    $launch.FileName = $copy
+    $launch.WorkingDirectory = $dir
+    $launch.Arguments = "/S _?=$Root"
+    $launch.UseShellExecute = $false
+    $process = [Diagnostics.Process]::Start($launch)
+    if ($null -eq $process) { throw 'Could not start the uninstaller verification process.' }
+    try {
+        if (-not $process.WaitForExit(15000)) { throw 'The real NSIS uninstaller process did not finish.' }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+
+function Assert-NotepadCPUninstallRefused([string]$Uninstaller, [string]$Root, [string]$Registration, [string]$Scratch) {
+    $before = Get-NotepadCPInstallationState $Root $Registration
+    # Check the normal user-facing entry point as a separate operation. Its
+    # launcher's exit code is not the NSIS child's exit code.
+    $launcher = Start-Process -FilePath $Uninstaller -ArgumentList '/S' -Wait -PassThru
+    try {
+        if ((Get-NotepadCPInstallationState $Root $Registration) -cne $before) {
+            throw "The normal uninstaller changed files, Windows registration or shortcuts after refusal (launcher exit $($launcher.ExitCode))."
+        }
+    } finally { $launcher.Dispose() }
+    $actual = Invoke-NotepadCPUninstallerCore $Uninstaller $Root $Scratch
+    if ($actual -ne 1) { throw "The actual NSIS uninstaller did not explicitly refuse invalid ownership (exit $actual)." }
+    if ((Get-NotepadCPInstallationState $Root $Registration) -cne $before) {
+        throw 'The actual NSIS uninstaller changed files, registration or shortcuts after refusing ownership.'
+    }
+    Write-Host 'Uninstaller ownership refusal verified: launcher untouched; actual process exit 1 and all state unchanged.'
+}
+
 # Only run an actual install on a fresh, GitHub-hosted VM. The regular local
 # build never touches an existing installation or the user's default profile.
 function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scratch) {
@@ -164,6 +237,8 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     $marker = Join-Path $root '.notepadcp-package'
     $un = Join-Path $root 'Uninstall.exe'
     $sentinel = Join-Path $root 'preserve-for-test.txt'
+    $customPlugin = Join-Path $root 'plugins\preserve-for-test.json'
+    $customPluginText = '{"user_owned":"preserve this independent plugin file"}'
     $readme = Join-Path $root 'README.md'
     $owned = 'NotepadCP-Installer-v1'
     $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Expected).Hash
@@ -187,31 +262,27 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
         }
         if ($pass -eq 1) {
             [IO.File]::WriteAllText($sentinel, 'unrelated-file')
-        } elseif ([IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
-            throw 'Reinstall changed an unrelated file.'
+            [IO.File]::WriteAllText($customPlugin, $customPluginText)
+        } elseif ([IO.File]::ReadAllText($sentinel) -ne 'unrelated-file' -or
+            [IO.File]::ReadAllText($customPlugin) -cne $customPluginText) {
+            throw 'Reinstall changed an unrelated file or custom plugin.'
         }
     }
     $oldVersion = (Get-ItemProperty -LiteralPath $key).DisplayVersion
     # Unsupported preview ownership is not a valid claim on the directory.
     # Test the former version marker and a noncanonical suffix; restore the
     # current marker only after both attempts leave the fixture untouched.
-    $beforeOwnershipPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
     foreach ($unsupported in @("NotepadCP $oldVersion", ($owned + [char]10))) {
         [IO.File]::WriteAllText($marker, $unsupported, [Text.Encoding]::ASCII)
-        foreach ($program in @($Setup, $un)) {
-            $refused = Start-Process -FilePath $program -ArgumentList '/S' -Wait -PassThru
-            if ($refused.ExitCode -eq 0 -or
-                [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $unsupported -or
-                (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
-                [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file' -or
-                (Get-ItemProperty -LiteralPath $key).DisplayVersion -cne $oldVersion) {
-                throw 'Setup or uninstall accepted a noncanonical ownership marker.'
+        $beforeOwnership = Get-NotepadCPInstallationState $root $key
+        $refused = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+        try {
+            if ($refused.ExitCode -ne 1) { throw "Setup did not refuse noncanonical ownership (exit $($refused.ExitCode))." }
+            if ((Get-NotepadCPInstallationState $root $key) -cne $beforeOwnership) {
+                throw 'Setup changed files, Windows registration or shortcuts despite invalid ownership.'
             }
-            $afterOwnershipPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
-            if (@(Compare-Object $beforeOwnershipPaths $afterOwnershipPaths).Count -ne 0) {
-                throw 'An operation with invalid ownership added or removed files.'
-            }
-        }
+        } finally { $refused.Dispose() }
+        Assert-NotepadCPUninstallRefused $un $root $key $Scratch
     }
     [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
     # Emulate a byte-distinct previous image under the current ownership
@@ -219,7 +290,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     [IO.File]::AppendAllText($binary, 'NotepadCP-rollback-smoke-overlay', [Text.Encoding]::ASCII)
     [IO.File]::AppendAllText($readme, 'NotepadCP-old-document-fixture', [Text.Encoding]::ASCII)
     $before = @{}
-    foreach ($file in @($binary, $readme, $marker, $un, $sentinel)) {
+    foreach ($file in @($binary, $readme, $marker, $un, $sentinel, $customPlugin)) {
         $before[$file] = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
     }
     foreach ($arguments in @('/S /WAITPID=-1',('/S /WAITPID=' + $PID))) {
@@ -291,28 +362,49 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     } finally { Remove-NotepadCPSmokeProcess $editor $oldWindow }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
         [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned -or
-        [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
-        throw 'Upgrade did not publish the new application and preserve the unrelated fixture.'
+        [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file' -or
+        [IO.File]::ReadAllText($customPlugin) -cne $customPluginText) {
+        throw 'Upgrade did not publish the new application and preserve the unrelated fixtures.'
     }
     Test-NotepadCPGui $binary $Scratch
     [IO.File]::WriteAllText($marker, 'not-our-marker', [Text.Encoding]::ASCII)
-    $refused = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
-    if ($refused.ExitCode -eq 0 -or [IO.File]::ReadAllText($marker) -cne 'not-our-marker' -or
-        -not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Uninstaller accepted an unrelated ownership marker.' }
+    Assert-NotepadCPUninstallRefused $un $root $key $Scratch
     [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
+
+    # Valid ownership uses the standard entry point, including NSIS's
+    # temporary copy. Follow the end state, not just the launcher's status.
+    $profilePath = Join-Path $waitProfile 'preferences.json'
+    $profileHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profilePath).Hash
     $proc = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
-    if ($proc.ExitCode -ne 0) { throw "Uninstaller exited with code $($proc.ExitCode)." }
+    try {
+        if ($proc.ExitCode -ne 0) { throw "Uninstaller launcher exited with code $($proc.ExitCode)." }
+    } finally { $proc.Dispose() }
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         if (-not (Test-Path -LiteralPath $binary) -and -not (Test-Path -LiteralPath $marker) -and
-            -not (Test-Path -LiteralPath $key)) { break }
+            -not (Test-Path -LiteralPath $un) -and -not (Test-Path -LiteralPath $key)) { break }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
     if ((Test-Path -LiteralPath $binary) -or (Test-Path -LiteralPath $marker) -or
-        (Test-Path -LiteralPath $key) -or [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file') {
-        throw 'Uninstall did not remove owned files or did not preserve the unrelated fixture.'
+        (Test-Path -LiteralPath $un) -or (Test-Path -LiteralPath $key)) {
+        throw 'Normal uninstall did not remove all owned app files and Windows registration.'
     }
-    Write-Host 'Windows installer smoke passed (install, same-version reinstall, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, uninstall and preservation).'
+    foreach ($shortcut in (Get-NotepadCPOwnedShortcuts)) {
+        if (Test-Path -LiteralPath $shortcut) { throw "Normal uninstall did not remove the owned shortcut: $shortcut" }
+    }
+    if ([IO.File]::ReadAllText($sentinel) -ne 'unrelated-file' -or
+        [IO.File]::ReadAllText($customPlugin) -cne $customPluginText -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $profilePath).Hash -ne $profileHash) {
+        throw 'Normal uninstall changed or removed an unrelated file, custom plugin or editor profile.'
+    }
+    $expectedRemaining = @('plugins','plugins\preserve-for-test.json','preserve-for-test.txt') | Sort-Object
+    $remaining = @(Get-ChildItem -LiteralPath $root -Force -Recurse | ForEach-Object {
+        [IO.Path]::GetRelativePath($root, $_.FullName)
+    } | Sort-Object)
+    if (@(Compare-Object $expectedRemaining $remaining).Count -ne 0) {
+        throw 'Normal uninstall left owned payload files or removed unrelated paths.'
+    }
+    Write-Host 'Windows installer smoke passed (install, same-version reinstall, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, exact ownership refusal, uninstall and preservation).'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
