@@ -11,7 +11,7 @@ Unicode true
   !error "Define OUTPUT as an absolute path for the installer."
 !endif
 !ifndef VERSION
-  !define VERSION "0.2.3"
+  !define VERSION "0.2.4"
 !endif
 !ifndef ICON
   !define ICON "../assets/NotepadCP.ico"
@@ -356,16 +356,7 @@ SectionEnd
   FileClose $1
   StrLen $4 $3
   IntCmp $2 $4 0 owner_done owner_done
-  StrCmpS $3 "${PackageMarker}" owner_ok
-  StrCmpS $3 "${PackageMarker}$\n" owner_ok
-  ReadRegStr $4 HKCU "${UninstallKey}" "DisplayName"
-  StrCmpS $4 "NotepadCP" 0 owner_done
-  ReadRegStr $4 HKCU "${UninstallKey}" "InstallLocation"
-  StrCmp $4 "$INSTDIR" 0 owner_done
-  ReadRegStr $4 HKCU "${UninstallKey}" "DisplayVersion"
-  StrCmp $4 "" owner_done
-  StrCmpS $3 "NotepadCP $4" 0 owner_done
-  owner_ok:
+  StrCmpS $3 "${PackageMarker}" 0 owner_done
     StrCpy $0 1
   owner_done:
 !macroend

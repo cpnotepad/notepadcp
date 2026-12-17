@@ -60,11 +60,11 @@ impl Tab {
 
 impl Preferences {
     pub(crate) fn current_line_indicator(&self) -> CurrentLine {
-        self.current_line.unwrap_or(if self.mark_current {
-            CurrentLine::Background
-        } else {
-            CurrentLine::None
-        })
+        self.current_line.unwrap_or_default()
+    }
+
+    pub(crate) fn new_line_ending_index(&self) -> u8 {
+        self.new_eol.unwrap_or(u8::from(cfg!(windows)))
     }
 
     pub(crate) fn default_indentation(&self) -> Indentation {
@@ -408,7 +408,6 @@ impl Editor {
                                     .small()
                                     .changed()
                                 {
-                                    self.prefs.font_size_custom = true;
                                     changed = true;
                                 }
                                 number!(
@@ -442,7 +441,6 @@ impl Editor {
                                     )
                                     .changed()
                                 {
-                                    self.prefs.mark_current = indicator != CurrentLine::None;
                                     self.prefs.current_line = Some(indicator);
                                     surface_changed = true;
                                 }
@@ -511,8 +509,7 @@ impl Editor {
                             }
                             6 => {
                                 ui.text(t("换行符", "Line endings")).muted();
-                                let old = if self.prefs.new_crlf { 1 } else { 0 };
-                                let mut eol = self.prefs.new_eol.unwrap_or(old);
+                                let mut eol = self.prefs.new_line_ending_index();
                                 if ui
                                     .select(
                                         &mut eol,

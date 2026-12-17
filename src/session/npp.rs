@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A data-only reader for saved-file entries in the Notepad++ session format.
-use super::{MAX_FILES, MAX_SESSION, PANE_FORMAT, Session, local_path};
+use super::{FORMAT, MAX_FILES, MAX_SESSION, Session, local_path};
 use crate::{
     persistence::OpenFile,
     session_panes::{PaneLayout, StoredPane, StoredViewport},
@@ -273,7 +273,7 @@ impl Data {
             file.marks.dedup();
         }
         Ok(Session {
-            format: PANE_FORMAT.into(),
+            format: FORMAT.into(),
             files,
             active: groups[side].active.clone(),
             panes: Some(PaneLayout {

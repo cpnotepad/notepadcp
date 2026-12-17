@@ -191,10 +191,31 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             throw 'Reinstall changed an unrelated file.'
         }
     }
-    # Emulate a working older image that is byte-distinct, and a registered
-    # legacy marker. Appending non-executed overlay bytes leaves the PE runnable.
     $oldVersion = (Get-ItemProperty -LiteralPath $key).DisplayVersion
-    [IO.File]::WriteAllText($marker, "NotepadCP $oldVersion", [Text.Encoding]::ASCII)
+    # Unsupported preview ownership is not a valid claim on the directory.
+    # Test the former version marker and a noncanonical suffix; restore the
+    # current marker only after both attempts leave the fixture untouched.
+    $beforeOwnershipPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
+    foreach ($unsupported in @("NotepadCP $oldVersion", ($owned + [char]10))) {
+        [IO.File]::WriteAllText($marker, $unsupported, [Text.Encoding]::ASCII)
+        foreach ($program in @($Setup, $un)) {
+            $refused = Start-Process -FilePath $program -ArgumentList '/S' -Wait -PassThru
+            if ($refused.ExitCode -eq 0 -or
+                [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $unsupported -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
+                [IO.File]::ReadAllText($sentinel) -ne 'unrelated-file' -or
+                (Get-ItemProperty -LiteralPath $key).DisplayVersion -cne $oldVersion) {
+                throw 'Setup or uninstall accepted a noncanonical ownership marker.'
+            }
+            $afterOwnershipPaths = @(Get-ChildItem -LiteralPath $root -Force -Name | Sort-Object)
+            if (@(Compare-Object $beforeOwnershipPaths $afterOwnershipPaths).Count -ne 0) {
+                throw 'An operation with invalid ownership added or removed files.'
+            }
+        }
+    }
+    [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
+    # Emulate a byte-distinct previous image under the current ownership
+    # marker. Appending non-executed overlay bytes leaves the PE runnable.
     [IO.File]::AppendAllText($binary, 'NotepadCP-rollback-smoke-overlay', [Text.Encoding]::ASCII)
     [IO.File]::AppendAllText($readme, 'NotepadCP-old-document-fixture', [Text.Encoding]::ASCII)
     $before = @{}

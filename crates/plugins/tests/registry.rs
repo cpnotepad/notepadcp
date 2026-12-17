@@ -172,6 +172,48 @@ fn legacy_numeric_manifests_are_rejected_and_left_on_disk() {
     assert_eq!(fs::read_dir(t.path()).unwrap().count(), 2);
 }
 
+#[test]
+fn imported_udl_is_used_as_syntax_data_under_the_current_format() {
+    let t = fixture_dir();
+    let source = if let Some(path) = std::env::var_os("NOTEPADCP_TEMPLATE_UDL_MANIFEST") {
+        PathBuf::from(path)
+    } else {
+        let p = t.path().join("udl.json");
+        fs::write(
+            &p,
+            r##"{
+            "format":"notepadcp-plugin","id":"fixture-udl-cjk","name":"Fixture",
+            "version":"1.0.0","permissions":["syntax"],"languages":[{
+                "id":"fixture-udl-cjk","extensions":["fixturezh"],"keywords":["设置"],
+                "line_comments":["#"],"quotes":["'"]
+            }]
+        }"##,
+        )
+        .unwrap();
+        p
+    };
+    let mut m = PluginManager::new();
+    assert_eq!(
+        m.install(&source, &t.path().join("installed")).unwrap(),
+        "fixture-udl-cjk"
+    );
+    let input = "设置 # 中文\n'字符'";
+    let result: Vec<_> = m
+        .highlight(Path::new("test.fixturezh"), input)
+        .into_iter()
+        .map(|hit| (&input[hit.range], hit.kind))
+        .collect();
+    assert_eq!(
+        result,
+        [
+            ("设置", TokenKind::Keyword),
+            ("# 中文", TokenKind::Comment),
+            ("'字符'", TokenKind::String)
+        ]
+    );
+    assert!(m.command_ids_for("fixture-udl-cjk").is_empty());
+}
+
 const COMMAND_PLUGIN: &str = r#"{
     "format":"notepadcp-plugin", "id":"commands-test","name":"Command Test","version":"1",
     "permissions":["commands"],"commands":[{

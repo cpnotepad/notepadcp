@@ -49,11 +49,9 @@ pub struct Preferences {
     pub window_pinned: bool,
     pub auto_updates: bool,
     pub ignored_update: String,
-    pub theme: String,
-    pub theme_choices: Option<crate::theme::ThemeChoices>,
+    pub theme_choices: crate::theme::ThemeChoices,
     pub english: bool,
     pub font_size: f32,
-    pub font_size_custom: bool,
     pub editor_family: String,
     pub line_gap: usize,
     pub tab: usize,
@@ -80,12 +78,10 @@ pub struct Preferences {
     pub file_watch_silent: bool,
     pub file_watch_tail: bool,
     pub recover: bool,
-    pub mark_current: bool,
     pub current_line: Option<crate::preferences::CurrentLine>,
     pub line_frame_width: usize,
     pub keep_right_click_selection: bool,
     pub highlight_word: bool,
-    pub new_crlf: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,
     pub macros: Vec<(String, Vec<Edit>)>,
     pub file_filter: String,
@@ -127,11 +123,9 @@ impl Default for Preferences {
             window_pinned: false,
             auto_updates: true,
             ignored_update: String::new(),
-            theme: String::new(),
-            theme_choices: None,
+            theme_choices: Default::default(),
             english: false,
             font_size: crate::appearance_io::DEFAULT_EDITOR_PX,
-            font_size_custom: false,
             editor_family: String::new(),
             line_gap: 2,
             tab: 4,
@@ -158,12 +152,10 @@ impl Default for Preferences {
             file_watch_silent: false,
             file_watch_tail: false,
             recover: true,
-            mark_current: true,
             current_line: None,
             line_frame_width: 1,
             keep_right_click_selection: false,
             highlight_word: true,
-            new_crlf: cfg!(windows),
             shortcuts: Default::default(),
             macros: vec![],
             file_filter: "*.*".into(),
@@ -212,15 +204,7 @@ impl Preferences {
             .unwrap_or_default();
         prefs.tab = prefs.tab.clamp(1, 16);
         prefs.font_size = prefs.font_size.clamp(8., 48.);
-        if prefs.theme_choices.is_none() && !prefs.font_size_custom {
-            // Legacy preference files stored the same 15px for both untouched
-            // and explicitly chosen 15px. Other legacy sizes stay as chosen.
-            if prefs.font_size == 15. {
-                prefs.font_size = crate::appearance_io::DEFAULT_EDITOR_PX;
-            } else if prefs.font_size != crate::appearance_io::DEFAULT_EDITOR_PX {
-                prefs.font_size_custom = true;
-            }
-        }
+        prefs.theme_choices.normalize();
         prefs.line_gap = prefs.line_gap.min(12);
         if !crate::appearance_io::EDITOR_FAMILIES.contains(&prefs.editor_family.as_str()) {
             prefs.editor_family.clear();

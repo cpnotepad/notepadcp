@@ -8,8 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const FORMAT: &str = "NotepadCP/session/1";
-const PANE_FORMAT: &str = "NotepadCP/session/2";
+const FORMAT: &str = "NotepadCP/session/2";
 const MAX_SESSION: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 100;
@@ -90,6 +89,9 @@ impl Session {
     }
     fn read_json(bytes: &[u8]) -> Result<Self, String> {
         let data: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if data.format != FORMAT {
+            return Err("Unsupported NotepadCP session format; open the original files and save a new session".into());
+        }
         if !data.valid_format()
             || data.files.is_empty()
             || data
@@ -115,11 +117,11 @@ impl Session {
         Ok(data)
     }
     fn valid_format(&self) -> bool {
-        match (self.format.as_str(), &self.panes) {
-            (FORMAT, None) => true,
-            (PANE_FORMAT, Some(panes)) => panes.valid_for(&self.files),
-            _ => false,
-        }
+        self.format == FORMAT
+            && self
+                .panes
+                .as_ref()
+                .is_none_or(|layout| layout.valid_for(&self.files))
     }
     pub fn capture(editor: &Editor) -> Self {
         let mut seen = BTreeSet::new();
@@ -152,7 +154,7 @@ impl Session {
             .map(Path::to_path_buf);
         let panes = crate::session_panes::PaneLayout::capture(editor, &files);
         Self {
-            format: if panes.is_some() { PANE_FORMAT } else { FORMAT }.into(),
+            format: FORMAT.into(),
             files,
             active,
             panes,
@@ -344,10 +346,34 @@ mod tests {
         );
         fs::write(
             &file,
-            r#"{"format":"NotepadCP/session/1","files":[{"path":"somewhere/file"}],"active":null}"#,
+            r#"{"format":"NotepadCP/session/2","files":[{"path":"somewhere/file"}],"active":null}"#,
         )
         .unwrap();
         assert!(Session::read(&file).is_err());
+    }
+
+    #[test]
+    fn legacy_preview_session_is_refused_without_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = tmp.path().join("working.txt");
+        fs::write(&doc, "keep my file").unwrap();
+        let mut editor = Editor::open(tmp.path().join("config"), true, vec![doc.clone()]);
+        editor.doc_mut().insert("keep my draft ");
+        let mut old = serde_json::to_value(Session::capture(&editor)).unwrap();
+        old["format"] = "NotepadCP/session/1".into();
+        let original = serde_json::to_vec(&old).unwrap();
+        let file = tmp.path().join("old.session.json");
+        fs::write(&file, &original).unwrap();
+        assert!(
+            Session::read(&file)
+                .err()
+                .unwrap()
+                .contains("Unsupported NotepadCP session format")
+        );
+        assert!(Session::capture(&editor).save(&file).is_err());
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert_eq!(fs::read_to_string(doc).unwrap(), "keep my file");
+        assert_eq!(editor.doc().text(), "keep my draft keep my file");
     }
 }
 

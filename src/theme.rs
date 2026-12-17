@@ -42,15 +42,6 @@ impl Default for ThemeChoices {
     }
 }
 impl ThemeChoices {
-    pub fn migrate(legacy: &str) -> Self {
-        let mut next = Self::default();
-        if !legacy.is_empty() {
-            let dark = legacy == "modern";
-            next.mode = Mode::manual(dark);
-            *next.id_mut(dark) = legacy.into();
-        }
-        next
-    }
     pub fn id(&self, dark: bool) -> &str {
         if dark { &self.dark } else { &self.light }
     }
@@ -79,10 +70,7 @@ impl ThemeChoices {
 
 impl Editor {
     pub fn theme_choices(&self) -> &ThemeChoices {
-        self.prefs
-            .theme_choices
-            .as_ref()
-            .expect("theme migrated at startup")
+        &self.prefs.theme_choices
     }
     pub fn current_family(&self, dark: bool) -> &Family {
         self.plugins
@@ -122,8 +110,7 @@ impl Editor {
             Mode::Light => false,
             Mode::System => self.dark_now,
         };
-        self.prefs.theme = next.id(self.dark_now).into();
-        self.prefs.theme_choices = Some(next);
+        self.prefs.theme_choices = next;
         self.changed_settings = true;
     }
     pub fn select_mode(&mut self, mode: Mode) {

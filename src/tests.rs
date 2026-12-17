@@ -711,20 +711,33 @@ fn native_appearance_switches_between_all_four_palettes_and_stays_persisted() {
 }
 
 #[test]
-fn old_theme_profiles_and_flat_plugins_remain_usable() {
+fn only_current_theme_preferences_and_paired_palettes_are_used() {
     use crate::theme::Mode;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("preferences.json");
-    std::fs::write(&file, r#"{"theme":"modern","font_size":23}"#).unwrap();
-    let app = Editor::open(dir.path().into(), true, vec![]);
-    assert_eq!(app.theme_choices().mode, Mode::Dark);
-    assert_eq!(app.prefs.font_size, 23.);
-    assert!(app.skin().dark);
-    std::fs::write(&file, r#"{"theme":"classic","font_size":22}"#).unwrap();
-    let app = Editor::open(dir.path().into(), true, vec![]);
-    assert_eq!(app.theme_choices().mode, Mode::Light);
-    assert_eq!(app.prefs.font_size, 22.);
-    assert!(!app.skin().dark);
+    fs::write(
+        &file,
+        r#"{"theme":"modern","mark_current":false,"new_crlf":true,"font_size_custom":false,"font_size":15,"line_gap":7}"#,
+    )
+    .unwrap();
+    let mut app = Editor::open(dir.path().into(), true, vec![]);
+    assert_eq!(app.theme_choices().mode, Mode::System);
+    assert_eq!(app.prefs.font_size, 15.);
+    assert_eq!(app.prefs.line_gap, 7);
+    assert_eq!(
+        app.prefs.current_line_indicator(),
+        crate::preferences::CurrentLine::Background
+    );
+    assert_eq!(app.prefs.new_line_ending_index(), u8::from(cfg!(windows)));
+    assert!(app.save_settings());
+    let prefs: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for old in ["theme", "mark_current", "new_crlf", "font_size_custom"] {
+        assert!(
+            prefs.get(old).is_none(),
+            "{old} is no longer a serialized preference"
+        );
+    }
+    assert_eq!(prefs["theme_choices"]["mode"], "system");
     let solarized = app.plugins.theme("solarized-dusk").unwrap();
     assert!(solarized.palette(true).is_dark());
     assert!(!solarized.palette(false).is_dark());
@@ -826,11 +839,9 @@ fn classic_default_editor_type_is_compact_and_explicit_font_and_line_gap_persist
     let mut s = Desktop::new(1200., 740.);
     s.samples();
     assert_eq!(s.app.prefs.font_size, 13.);
-    assert!(!s.app.prefs.font_size_custom);
     let compact = s.app.tab().view.line_height();
     s.snapshot("classic-13px");
     s.app.prefs.font_size = 15.;
-    s.app.prefs.font_size_custom = true;
     s.app.apply_settings();
     s.settle();
     assert!(s.app.tab().view.line_height() > compact);
@@ -843,20 +854,10 @@ fn classic_default_editor_type_is_compact_and_explicit_font_and_line_gap_persist
     s.app.save_settings();
     let next = Editor::open(s.app.dir.clone(), true, vec![]);
     assert_eq!(next.prefs.font_size, 15.);
-    assert!(next.prefs.font_size_custom);
     assert_eq!(next.prefs.line_gap, 7);
     assert_eq!(next.prefs.editor_family, "Consolas");
     s.shortcut("mod-0");
     assert_eq!(s.app.prefs.font_size, 13.);
-    assert!(!s.app.prefs.font_size_custom);
-    let legacy = s.root.path().join("legacy");
-    fs::create_dir_all(&legacy).unwrap();
-    fs::write(
-        legacy.join("preferences.json"),
-        r#"{"theme":"classic","font_size":15.0}"#,
-    )
-    .unwrap();
-    assert_eq!(Editor::open(legacy, true, vec![]).prefs.font_size, 13.);
 }
 
 #[test]
@@ -2333,10 +2334,9 @@ fn caret_shape_and_line_indicator_render_and_persist_at_editor_scale() {
     assert_eq!(reopened.prefs.caret_shape, CaretShape::Block);
     assert_eq!(reopened.prefs.current_line_indicator(), CurrentLine::Frame);
     assert_eq!(reopened.prefs.line_frame_width, 3);
-    let legacy: crate::persistence::Preferences =
-        serde_json::from_str(r#"{"mark_current":false}"#).unwrap();
-    assert_eq!(legacy.current_line_indicator(), CurrentLine::None);
-    assert_eq!(legacy.caret_shape, CaretShape::Thin);
+    let defaults = crate::persistence::Preferences::default();
+    assert_eq!(defaults.current_line_indicator(), CurrentLine::Background);
+    assert_eq!(defaults.caret_shape, CaretShape::Thin);
 }
 
 #[test]

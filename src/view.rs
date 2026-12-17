@@ -553,7 +553,6 @@ impl Editor {
             }
             if let Some(pinch) = ui.pinch_on(&resp) {
                 self.prefs.font_size = (self.prefs.font_size * pinch.factor).clamp(8., 48.);
-                self.prefs.font_size_custom = true;
                 self.apply_settings();
             }
             if resp.hovered() || self.tabs[index].view.drag.is_some() {

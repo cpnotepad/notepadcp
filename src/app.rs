@@ -243,7 +243,7 @@ pub struct Editor {
 impl Editor {
     pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
         let mut plugins = PluginManager::new();
-        let mut prefs = Preferences::read(&dir);
+        let prefs = Preferences::read(&dir);
         let failures = if dir.is_absolute() && dir.join("plugins").exists() {
             plugins.load_dir(&dir.join("plugins"))
         } else {
@@ -257,13 +257,7 @@ impl Editor {
         for id in &prefs.disabled {
             plugins.set_enabled(id, false);
         }
-        let mut choices = prefs
-            .theme_choices
-            .take()
-            .unwrap_or_else(|| crate::theme::ThemeChoices::migrate(&prefs.theme));
-        choices.normalize();
-        let dark_now = choices.mode == crate::theme::Mode::Dark;
-        prefs.theme_choices = Some(choices);
+        let dark_now = prefs.theme_choices.mode == crate::theme::Mode::Dark;
         let now = Instant::now();
         let search = Search {
             recursive: prefs.search_recursive,
@@ -482,16 +476,10 @@ impl Editor {
     pub fn new_tab(&mut self) {
         self.untitled += 1;
         let name = format!("{} {}", self.tr("新文件", "new"), self.untitled);
-        let eol = if self.prefs.new_crlf {
-            Eol::CrLf
-        } else {
-            Eol::Lf
-        };
-        let eol = match self.prefs.new_eol {
-            Some(0) => Eol::Lf,
-            Some(1) => Eol::CrLf,
-            Some(2) => Eol::Cr,
-            _ => eol,
+        let eol = match self.prefs.new_line_ending_index() {
+            1 => Eol::CrLf,
+            2 => Eol::Cr,
+            _ => Eol::Lf,
         };
         let encoding = Encoding::ALL[self.prefs.new_encoding.min(Encoding::ALL.len() - 1)];
         let language = self

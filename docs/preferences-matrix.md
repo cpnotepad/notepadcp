@@ -32,4 +32,4 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Shortcut Mapper | Existing command keyboard mapper with conflict detection | Additional key-per-command, legacy XML, macro/plugin-specific remapping unless implemented separately |
 | Other toggles and settings | Existing View commands for whitespace, guides, wrapping, zoom, panels, toolbar/status and line numbers | Context menu XML and advanced configuration-file compatibility |
 
-Preferences use the application profile. Legacy `new_crlf` is honored when the newer line-ending value is absent. Recent histories are trimmed to the configured limit. An invalid configured folder falls back to the active document/workspace without creating directories.
+Preferences use the application profile. When no new-document line ending is chosen, Windows uses CRLF and macOS/Linux use LF. Recent histories are trimmed to the configured limit. An invalid configured folder falls back to the active document/workspace without creating directories.
