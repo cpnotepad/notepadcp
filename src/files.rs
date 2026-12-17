@@ -64,7 +64,10 @@ impl Editor {
                     .file_name(self.tab().name.clone()),
                 Picker::LoadSession => FileDialog::open_file()
                     .title(self.tr("载入会话", "Load Session"))
-                    .filter("JSON", &["json"]),
+                    .filter(
+                        self.tr("文件会话", "File sessions"),
+                        &["json", "xml", "nps"],
+                    ),
                 Picker::SaveSession => FileDialog::save_file()
                     .title(self.tr("保存会话", "Save Session"))
                     .filter("JSON", &["json"])
@@ -317,13 +320,15 @@ impl Editor {
                 }
             }
             Picker::Folder => self.open_folder(&path),
-            Picker::LoadSession => match crate::session::Session::read(&path) {
-                Ok(s) => {
-                    self.pending_session = Some((s, None));
-                    self.prompt(Modal::SessionPlan);
+            Picker::LoadSession => {
+                match crate::session::Session::read_import(&path, self.tab().view.line_height()) {
+                    Ok(s) => {
+                        self.pending_session = Some((s, None));
+                        self.prompt(Modal::SessionPlan);
+                    }
+                    Err(e) => self.notify(e),
                 }
-                Err(e) => self.notify(e),
-            },
+            }
             Picker::SaveSession => {
                 let s = crate::session::Session::capture(self);
                 if s.files.is_empty() {

@@ -39,6 +39,8 @@ pub struct OpenFile {
     pub language: Option<String>,
     pub encoding: String,
     pub pinned: bool,
+    #[serde(skip)] // Transient metadata from a user-confirmed legacy import.
+    pub read_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

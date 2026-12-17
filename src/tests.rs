@@ -2048,7 +2048,7 @@ fn indentation_settings_fit_compact_editor_and_preserve_selected_profile() {
     assert!(!s.app.prefs.language_indentation.contains_key("text"));
 }
 
-fn click_replace_button(s: &mut Desktop, label: &str) {
+fn click_accessible_button(s: &mut Desktop, label: &str) {
     let (node, _) = s
         .ctx
         .accessibility()
@@ -2057,7 +2057,7 @@ fn click_replace_button(s: &mut Desktop, label: &str) {
         .find(|(_, item)| {
             item.label() == Some(label) && item.role() == cpui::accesskit::Role::Button
         })
-        .unwrap_or_else(|| panic!("missing replacement button {label}"));
+        .unwrap_or_else(|| panic!("missing accessible button {label}"));
     assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
         action: cpui::accesskit::Action::Click,
         target_tree: cpui::accesskit::TreeId::ROOT,
@@ -2087,18 +2087,18 @@ fn replace_all_open_buttons_confirm_read_only_and_clone_write_nothing_to_disk() 
     s.app.search.replacement = "${2}${1}".into();
     s.app.search.options.regex = true;
     s.settle();
-    click_replace_button(&mut s, "Replace All in All Opened Documents…");
+    click_accessible_button(&mut s, "Replace All in All Opened Documents…");
     assert_eq!(s.app.modal, Modal::ConfirmReplaceOpen);
     let plan = s.app.pending_replace_open.as_ref().unwrap();
     assert_eq!(
         (plan.matches, plan.document_count(), plan.skipped_read_only),
         (3, 2, 1)
     );
-    click_replace_button(&mut s, "Cancel");
+    click_accessible_button(&mut s, "Cancel");
     assert!(s.app.pending_replace_open.is_none());
     assert_eq!(s.app.tabs[0].doc.text(), "item item");
-    click_replace_button(&mut s, "Replace All in All Opened Documents…");
-    click_replace_button(&mut s, "Confirm Replace All");
+    click_accessible_button(&mut s, "Replace All in All Opened Documents…");
+    click_accessible_button(&mut s, "Confirm Replace All");
     assert_eq!(s.app.tabs[0].doc.text(), "emit emit");
     assert_eq!(s.app.tabs[1].doc.text(), "emit drafts");
     assert_eq!(s.app.tabs[2].doc.text(), "item protected");
@@ -2169,4 +2169,98 @@ fn replace_open_preview_rejects_stale_or_unsafe_batches() {
     );
     assert_eq!(good.text(), "foo");
     assert!(!good.can_undo());
+}
+
+#[test]
+fn legacy_session_dialog_loads_saved_files_and_keeps_dirty_buffers_and_originals() {
+    let mut s = Desktop::new(640., 390.);
+    s.app.prefs.english = true;
+    s.open("resident.txt", "existing");
+    let resident = s.app.tab().id;
+    s.app.doc_mut().insert("my edit");
+    let resident_draft = s.app.doc().text().to_owned();
+    let folder = s.root.path().canonicalize().unwrap();
+    let shared = folder.join("Named & pinned.txt");
+    let missing = folder.join("not-present.txt");
+    let backup = folder.join("automatic-backup.txt");
+    let named_text = "0123456789\nBookmark index\nThird line\n";
+    fs::write(&shared, named_text).unwrap();
+    fs::write(&backup, "private backup should not be opened").unwrap();
+    let attr = |p: &std::path::Path| quick_xml::escape::escape(p.to_string_lossy()).into_owned();
+    let xml = format!(
+        r#"<?xml version="1.0"?>
+<NotepadPlus><Session activeView="1">
+  <mainView activeIndex="0">
+    <File filename="{shared}" startPos="2" endPos="4" tabPinned="yes" userReadOnly="yes" lang="Python" backupFilePath="{backup}"><Mark line="1" /></File>
+    <File filename="{missing}" />
+    <File filename="new 1" backupFilePath="{backup}" />
+    <File filename="\\placeholder.invalid\share\listed.txt" />
+  </mainView>
+  <subView activeIndex="0"><File filename="{shared}" startPos="8" endPos="5" /></subView>
+</Session></NotepadPlus>"#,
+        shared = attr(&shared),
+        missing = attr(&missing),
+        backup = attr(&backup)
+    );
+    let manifest = folder.join("session.nps");
+    fs::write(&manifest, &xml).unwrap();
+    let pick = |s: &mut Desktop| {
+        s.app.pick(Picker::LoadSession);
+        let request = s.frame().file_dialog.unwrap().0;
+        s.ctx.input.file_dialog = Some((request, vec![manifest.clone()]));
+        s.settle();
+        assert_eq!(s.app.modal, Modal::SessionPlan);
+        let (plan, _) = s.app.pending_session.as_ref().unwrap();
+        assert_eq!(
+            plan.files.len(),
+            2,
+            "preview includes missing named paths without reading them"
+        );
+        assert_eq!(plan.legacy_skipped, Some(2));
+        assert_eq!(s.app.tabs.len(), 1);
+        assert_eq!(s.app.doc().text(), resident_draft);
+    };
+    pick(&mut s);
+    s.key(Key::Escape);
+    s.settle();
+    assert!(s.app.pending_session.is_none());
+    assert_eq!(s.app.tabs.len(), 1);
+    pick(&mut s);
+    s.snapshot("legacy-session-compact-preview");
+    click_accessible_button(&mut s, "Load Session");
+    assert_eq!(
+        s.app.tabs.len(),
+        2,
+        "duplicated viewport shares the same document"
+    );
+    assert_eq!(s.app.tab().id, resident);
+    assert_eq!(s.app.doc().text(), resident_draft);
+    let loaded = s
+        .app
+        .tabs
+        .iter()
+        .position(|tab| tab.doc.path() == Some(shared.as_path()))
+        .unwrap();
+    let tab = &s.app.tabs[loaded];
+    let id = tab.id;
+    assert!(tab.pinned && tab.read_only);
+    assert_eq!(tab.language.as_deref(), Some("python"));
+    assert_eq!(tab.doc.bookmarks().iter().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(tab.doc.text(), named_text);
+    let groups = s.app.pane_groups.as_ref().unwrap();
+    assert!(groups[0].ids.contains(&id) && groups[1].ids.contains(&id));
+    s.app.activate_in_pane(loaded, 0);
+    assert_eq!((s.app.doc().anchor(), s.app.doc().cursor()), (2, 4));
+    s.app.activate_in_pane(loaded, 1);
+    assert_eq!((s.app.doc().anchor(), s.app.doc().cursor()), (8, 5));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), xml);
+    assert_eq!(fs::read_to_string(&shared).unwrap(), named_text);
+    assert_eq!(
+        fs::read_to_string(&backup).unwrap(),
+        "private backup should not be opened"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("resident.txt")).unwrap(),
+        "existing"
+    );
 }

@@ -360,3 +360,140 @@ mod tests {
         assert!(expand("$(FULL_CURRENT_PATH)", None).is_err());
     }
 }
+
+/// Checks a named file from a legacy session only after the user approves the
+/// list. Never follow symbolic links, Windows reparse points, or mapped drives.
+pub fn safe_import_file(path: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        use windows_sys::Win32::{
+            Storage::FileSystem::GetDriveTypeW,
+            System::WindowsProgramming::{
+                DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+            },
+        };
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+            return false;
+        };
+        if path
+            .components()
+            .any(|c| matches!(c, Component::Normal(name) if legacy_nonfile_windows_name(name)))
+        {
+            return false;
+        }
+        let drive = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+        // SAFETY: the stack buffer is a NUL-terminated drive root such as C:\.
+        if !matches!(
+            unsafe { GetDriveTypeW(drive.as_ptr()) },
+            DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+        ) {
+            return false;
+        }
+    }
+    let parents = path
+        .ancestors()
+        .filter(|p| p.has_root())
+        .collect::<Vec<_>>();
+    for (index, component) in parents.into_iter().enumerate().rev() {
+        let Ok(meta) = std::fs::symlink_metadata(component) else {
+            return false;
+        };
+        if meta.file_type().is_symlink()
+            || (index == 0 && !meta.is_file())
+            || (index != 0 && !meta.is_dir())
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(any(windows, test))]
+fn legacy_nonfile_windows_name(name: &std::ffi::OsStr) -> bool {
+    // https://learn.microsoft.com/windows/win32/fileio/naming-a-file
+    let name = name.to_string_lossy();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    name.contains(':')
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        || ["COM", "LPT"].into_iter().any(|prefix| {
+            let Some(index) = stem.strip_prefix(prefix) else {
+                return false;
+            };
+            matches!(
+                index,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+#[cfg(test)]
+mod legacy_import_tests {
+    use super::safe_import_file;
+    use std::path::Path;
+    #[test]
+    fn blocks_windows_device_names_without_resolving_them() {
+        for name in [
+            "NUL",
+            "nul.txt",
+            "coM².txt",
+            "LPT1",
+            "AUX .dat",
+            "file:stream",
+        ] {
+            assert!(super::legacy_nonfile_windows_name(std::ffi::OsStr::new(
+                name
+            )));
+        }
+        for name in ["new.txt", "auxiliary.txt", "Com10.md", "文档.txt"] {
+            assert!(!super::legacy_nonfile_windows_name(std::ffi::OsStr::new(
+                name
+            )));
+        }
+    }
+
+    #[test]
+    fn validates_local_entire_path_before_legacy_import() {
+        let drive_root = std::env::temp_dir().canonicalize().unwrap();
+        assert!(!safe_import_file(&drive_root));
+        assert!(!safe_import_file(Path::new("relative.txt")));
+        assert!(!safe_import_file(
+            &drive_root.join("x").join("..").join("fixture")
+        ));
+        #[cfg(unix)]
+        {
+            let file = std::env::current_exe().unwrap().canonicalize().unwrap();
+            assert!(safe_import_file(&file));
+        }
+        #[cfg(windows)]
+        {
+            assert!(!safe_import_file(Path::new(
+                r"\\placeholder.invalid\share\file.txt"
+            )));
+            assert!(!safe_import_file(Path::new(r"\\.\NUL")));
+        }
+    }
+}

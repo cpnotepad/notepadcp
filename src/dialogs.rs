@@ -217,6 +217,12 @@ impl Editor {
                         if path.exists(){ui.text(tr("将覆盖已有会话文件。","Replaces the existing session file.")).font_semibold();}
                     } else {
                         ui.text(tr("只打开来自可信来源的会话。当前标签不会被替换。", "Load trusted sessions only. Current tabs stay open.")).muted();
+                        if let Some(skipped)=session.legacy_skipped {
+                            ui.text(tr("Notepad++ 会话只会打开已保存的本地文件，不读取自动备份或网络路径。", "Notepad++ sessions open saved local files only. Backups and network paths aren't read.")).muted().text_sm();
+                            if skipped != 0 {
+                                ui.text(format!("{} {skipped}",tr("已跳过不支持的条目：", "Unsupported entries skipped:"))).muted().text_sm();
+                            }
+                        }
                     }
                     let height=(ui.window_size().1 - 260.).clamp(90.,300.);
                     ui.scroll().w_fill().h(height).scrollbar_gutter().children(|ui| {

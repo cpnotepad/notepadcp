@@ -1,8 +1,5 @@
 //! Explicit, data-only file sessions. Opening one never closes or reloads an existing tab.
-use crate::{
-    app::Editor,
-    persistence::{self, OpenFile},
-};
+use crate::{app::Editor, persistence::OpenFile};
 use notepadcp_core::{Document, Encoding};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,6 +13,7 @@ const PANE_FORMAT: &str = "NotepadCP/session/2";
 const MAX_SESSION: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 100;
+mod npp;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
@@ -24,6 +22,8 @@ pub struct Session {
     pub active: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panes: Option<crate::session_panes::PaneLayout>,
+    #[serde(skip)]
+    pub legacy_skipped: Option<usize>,
 }
 pub(crate) fn local_path(p: &Path) -> bool {
     if !p.is_absolute()
@@ -47,14 +47,49 @@ pub(crate) fn local_path(p: &Path) -> bool {
     }
     !p.as_os_str().to_string_lossy().starts_with("//")
 }
+fn read_session_bytes(p: &Path) -> Result<Vec<u8>, String> {
+    if !local_path(p) {
+        return Err("Choose an absolute local path".into());
+    }
+    use std::io::Read;
+    let meta = fs::symlink_metadata(p).map_err(|_| "Invalid session file")?;
+    if !meta.is_file() || meta.len() > MAX_SESSION {
+        return Err("Invalid or oversized session file".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(p)
+        .map_err(|_| "Invalid session file")?
+        .take(MAX_SESSION + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read session file")?;
+    if bytes.len() as u64 > MAX_SESSION {
+        return Err("Session exceeds 2 MiB".into());
+    }
+    Ok(bytes)
+}
 impl Session {
     pub fn read(p: &Path) -> Result<Self, String> {
-        if !local_path(p) {
-            return Err("Choose an absolute local path".into());
+        Self::read_json(&read_session_bytes(p)?)
+    }
+    pub fn read_import(p: &Path, line_height: f32) -> Result<Self, String> {
+        let bytes = read_session_bytes(p)?;
+        if bytes.starts_with(&[0xff, 0xfe])
+            || bytes.starts_with(&[0xfe, 0xff])
+            || bytes
+                .strip_prefix(&[0xef, 0xbb, 0xbf])
+                .unwrap_or(&bytes)
+                .iter()
+                .copied()
+                .find(|b| !b.is_ascii_whitespace())
+                == Some(b'<')
+        {
+            npp::read(&bytes, line_height)
+        } else {
+            Self::read_json(&bytes)
         }
-        let bytes =
-            persistence::bounded_read(p, MAX_SESSION).ok_or("Invalid or oversized session file")?;
-        let data: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    }
+    fn read_json(bytes: &[u8]) -> Result<Self, String> {
+        let data: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if !data.valid_format()
             || data.files.is_empty()
             || data
@@ -104,6 +139,7 @@ impl Session {
                     language: t.language.clone(),
                     encoding: t.doc.encoding().label().into(),
                     pinned: t.pinned,
+                    read_only: false,
                 })
             })
             .take(MAX_FILES)
@@ -120,6 +156,7 @@ impl Session {
             files,
             active,
             panes,
+            legacy_skipped: None,
         }
     }
     pub fn save(&self, p: &Path) -> Result<(), String> {
@@ -159,8 +196,22 @@ impl Session {
     }
 }
 impl Editor {
-    pub fn import_session(&mut self, session: Session) -> usize {
-        self.import_with_panes(session.files, session.active, session.panes)
+    pub fn import_session(&mut self, mut session: Session) -> usize {
+        let mut skipped = session.legacy_skipped.unwrap_or_default();
+        if session.legacy_skipped.is_some() {
+            let old_count = session.files.len();
+            session
+                .files
+                .retain(|file| notepadcp_platform::safe_import_file(&file.path));
+            skipped += old_count - session.files.len();
+            session.active = session
+                .active
+                .filter(|path| session.files.iter().any(|f| &f.path == path));
+            if let Some(panes) = &mut session.panes {
+                panes.retain_files(&session.files);
+            }
+        }
+        skipped + self.import_with_panes(session.files, session.active, session.panes)
     }
     pub fn import_with_panes(
         &mut self,
@@ -232,6 +283,7 @@ impl Editor {
             }
             tab.language = file.language;
             tab.pinned = file.pinned;
+            tab.read_only = file.read_only;
             if tab.doc.set_selection(file.cursor, file.cursor).is_err() {
                 tab.doc
                     .jump(file.line.min(tab.doc.line_count() - 1), 0, false);

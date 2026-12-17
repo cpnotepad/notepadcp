@@ -15,7 +15,7 @@ the app does not use a CPUI logo or imply endorsement. No font file is shipped.
 Font parsing/shaping and Unicode data may be present; see their component licenses.
 Published author contact details below originate in public upstream release files.
 
-Locked Cargo normal-dependency inventory (160 registry packages)
+Locked Cargo normal-dependency inventory (161 registry packages)
 The SHA-256 keys below reference complete, exactly deduplicated text bodies.
 - accesskit 0.25.2 | MIT OR Apache-2.0
   Published authors: The AccessKit contributors
@@ -396,6 +396,9 @@ The SHA-256 keys below reference complete, exactly deduplicated text bodies.
   Published source: https://github.com/dtolnay/proc-macro2
   LICENSE-APACHE: 85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179
   LICENSE-MIT: 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
+- quick-xml 0.41.0 | MIT
+  Published source: https://github.com/tafia/quick-xml
+  LICENSE-MIT.md: 12bfa73c9eacbe1e22c772b2cba1f5e3195ae9fafc7773f50493a3e6e306da01
 - quote 1.0.47 | MIT OR Apache-2.0
   Published authors: David Tolnay <dtolnay@gmail.com>
   Published source: https://github.com/dtolnay/quote

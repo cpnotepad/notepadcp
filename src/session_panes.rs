@@ -6,30 +6,43 @@ use std::{collections::BTreeSet, path::PathBuf};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaneLayout {
-    focused: usize,
-    groups: [StoredPane; 2],
+    pub(super) focused: usize,
+    pub(super) groups: [StoredPane; 2],
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredPane {
-    tabs: Vec<StoredViewport>,
-    active: Option<PathBuf>,
+pub(super) struct StoredPane {
+    pub(super) tabs: Vec<StoredViewport>,
+    pub(super) active: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredViewport {
-    path: PathBuf,
-    anchor: usize,
-    caret: usize,
-    scroll_x: f32,
-    scroll_y: f32,
+pub(super) struct StoredViewport {
+    pub(super) path: PathBuf,
+    pub(super) anchor: usize,
+    pub(super) caret: usize,
+    pub(super) scroll_x: f32,
+    pub(super) scroll_y: f32,
 }
 
 const MAX_SCROLL: f32 = 1_000_000_000.;
 
 impl PaneLayout {
+    pub(crate) fn retain_files(&mut self, files: &[OpenFile]) {
+        let paths = files.iter().map(|file| &file.path).collect::<BTreeSet<_>>();
+        for group in &mut self.groups {
+            group.tabs.retain(|view| paths.contains(&view.path));
+            if group.active.as_ref().is_some_and(|p| !paths.contains(p)) {
+                group.active = group.tabs.first().map(|view| view.path.clone());
+            }
+        }
+        if self.groups[self.focused].tabs.is_empty() {
+            self.focused = 1 - self.focused;
+        }
+    }
+
     pub fn valid_for(&self, files: &[OpenFile]) -> bool {
         if files
             .iter()
