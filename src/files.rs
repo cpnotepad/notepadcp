@@ -835,6 +835,10 @@ impl Editor {
         let encoding = encoding.unwrap_or_else(|| self.doc().encoding());
         match Document::open_with_encoding(&path, encoding) {
             Ok(mut doc) => {
+                if let Err(error) = doc.continue_reloaded_revision(self.doc()) {
+                    self.notify(error.to_string());
+                    return;
+                }
                 let line = self.doc().line_index(self.doc().cursor());
                 let cursor = self.doc().cursor();
                 if doc.set_selection(cursor, cursor).is_err() {
@@ -849,6 +853,7 @@ impl Editor {
                 tab.folded.clear();
                 tab.view.invalidate();
                 tab.reveal();
+                self.clear_reloaded_view_state(self.current);
                 self.refresh_indentation(self.current);
                 self.remove_snapshot(self.current);
                 self.changed_settings = true;
@@ -861,6 +866,10 @@ impl Editor {
     /// Reload the existing buffer in place without changing its document ID,
     /// either group's membership, focus, or the scroll of a sibling view.
     pub(crate) fn reload_observed(&mut self, index: usize, mut doc: Document, tail: bool) {
+        if let Err(error) = doc.continue_reloaded_revision(&self.tabs[index].doc) {
+            self.notify(error.to_string());
+            return;
+        }
         let tab = &mut self.tabs[index];
         let caret = if tail {
             doc.text().len()
@@ -893,10 +902,34 @@ impl Editor {
         tab.syntax_rev = None;
         tab.view.invalidate();
         tab.view.reveal = tail;
+        self.clear_reloaded_view_state(index);
         self.refresh_indentation(index);
         self.remove_snapshot(index);
         self.changed_settings = true;
         self.notify(self.tr("已从磁盘重新载入", "Reloaded from disk"));
+    }
+
+    fn clear_reloaded_view_state(&mut self, index: usize) {
+        let id = self.tabs[index].id;
+        if index == self.current {
+            self.completion = None;
+        }
+        if self
+            .search
+            .marked_tab
+            .is_some_and(|(marked, _)| marked == id)
+        {
+            self.search.marked.clear();
+            self.search.marked_tab = None;
+        }
+        if self
+            .search
+            .selection_scope
+            .as_ref()
+            .is_some_and(|scope| scope.id == id)
+        {
+            self.search.selection_scope = None;
+        }
     }
 
     fn remove_snapshot(&mut self, index: usize) {

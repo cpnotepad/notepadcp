@@ -346,6 +346,29 @@ impl Document {
     pub fn revision(&self) -> u64 {
         self.meta.revision
     }
+    /// Install a clean disk read in the revision stream of its existing buffer.
+    /// Search results, undo/redo branches and other revision-bound consumers
+    /// must never confuse a newly read file with the former revision zero.
+    pub fn continue_reloaded_revision(&mut self, previous: &Self) -> Result<(), CoreError> {
+        if self.is_dirty()
+            || self.path.is_none()
+            || self.path != previous.path
+            || self.disk_hash.is_none()
+            || !self.past.is_empty()
+            || !self.future.is_empty()
+        {
+            return Err(CoreError::InvalidRange);
+        }
+        let revision = previous.next_revision.max(self.next_revision);
+        self.next_revision = revision
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("document revision space exhausted"))?;
+        self.meta.revision = revision;
+        self.saved_revision = revision;
+        self.last_empty_find.get_mut().take();
+        Ok(())
+    }
+
     /// Restores a draft as a new, dirty document. The original path is a display hint only.
     pub fn restore(
         path: Option<PathBuf>,

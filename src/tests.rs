@@ -2427,6 +2427,10 @@ fn file_status_all_mode_reloads_clean_clone_and_off_ignores_another_change() {
     fs::write(&other, "other").unwrap();
     assert!(s.app.open_path(&path));
     let watched = s.app.tab().id;
+    let before_reload = s.app.doc().revision();
+    s.app.search.value = "old".into();
+    s.app.open_results();
+    assert_eq!(s.app.search.hits.len(), 120);
     s.app.doc_mut().set_selection(4, 4).unwrap();
     s.app.clone_to_other_view();
     s.app.doc_mut().set_selection(9, 9).unwrap();
@@ -2457,7 +2461,12 @@ fn file_status_all_mode_reloads_clean_clone_and_off_ignores_another_change() {
     });
     assert_eq!(s.app.modal, Modal::None);
     assert_eq!(s.app.tab().id, focused);
+    assert!(!s.app.open_search_hit(0));
+    assert_eq!(s.app.tab().id, focused);
     let tab = &s.app.tabs[s.app.document_index(watched).unwrap()];
+    assert_eq!(tab.id, watched);
+    assert!(tab.doc.revision() > before_reload);
+    assert!(!tab.doc.is_dirty());
     let positions = (tab.doc.cursor(), tab.clone_view.as_ref().unwrap().caret.1);
     assert!(positions == (4, 9) || positions == (9, 4));
 
