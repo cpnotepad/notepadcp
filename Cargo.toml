@@ -12,6 +12,9 @@ authors = ["Bang Liu <xuedang666@hotmail.com>"]
 name = "NotepadCP"
 path = "src/main.rs"
 
+[features]
+winpe-fonts = []
+
 [dependencies]
 notepadcp-platform = { path = "crates/platform" }
 notepadcp-core = { path = "crates/core" }

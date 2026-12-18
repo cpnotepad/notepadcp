@@ -52,11 +52,47 @@ pub fn editor_fonts() -> FontSet {
     }
     #[cfg(windows)]
     fonts.mono.push(FontSpec::Name("Consolas".into()));
+    #[cfg(all(windows, feature = "winpe-fonts"))]
+    add_winpe_fonts(&mut fonts);
     for &family in EDITOR_FAMILIES {
         fonts.add(FontStack::monospaced(vec![FontSpec::Name(family.into())]));
     }
     fonts
 }
+
+// CPUI's Windows candidate list is based on %SystemRoot%\Fonts. WinPE images
+// can have none of those files. Opt in for the self-contained PE test binary,
+// preserving the ordinary installer and the font priority of a full Windows.
+#[cfg(all(windows, feature = "winpe-fonts"))]
+fn add_winpe_fonts(fonts: &mut FontSet) {
+    use std::path::PathBuf;
+
+    const UI: &[u8] = include_bytes!("../assets/pe-fonts/NotepadCP-PE-Sans.ttf");
+    const MONO: &[u8] = include_bytes!("../assets/pe-fonts/NotepadCP-PE-Mono.ttf");
+    let dir = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("Fonts");
+    let file = |name: &str| FontSpec::Path(dir.join(name));
+    let segoe = file("segoeui.ttf");
+    let cjk = ["msyh.ttc", "simsun.ttc", "msjh.ttc", "mingliu.ttc"];
+    // If Windows has usable UI and Chinese fonts, leave its normal chain alone.
+    // Otherwise, keep usable system choices before the embedded fallback.
+    if segoe.check().is_err() || !cjk.iter().any(|name| file(name).check().is_ok()) {
+        fonts.ui.push(segoe);
+        fonts.ui.push(FontSpec::Name("Segoe UI".into()));
+        fonts.ui.push(FontSpec::Name("Arial".into()));
+        fonts.ui.extend(cjk.iter().map(|name| file(name)));
+        fonts.ui.push(FontSpec::Bytes(UI));
+    }
+
+    let mono = [file("CascadiaMono.ttf"), file("consola.ttf")];
+    if !fonts.mono.iter().chain(mono.iter()).any(|spec| spec.check().is_ok()) {
+        fonts.mono.extend(mono);
+        fonts.mono.push(FontSpec::Bytes(MONO));
+    }
+}
+
 pub fn editor_font(family: &str, size: f32) -> Font {
     let kind = EDITOR_FAMILIES
         .iter()

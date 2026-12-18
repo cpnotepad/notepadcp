@@ -63,6 +63,15 @@ fn main() -> Result<(), cpui::Error> {
         match arg.to_str().unwrap_or_default() {
             "--" if flags => flags = false,
             "--no-session" | "-nosession" if flags => clean = true,
+            #[cfg(all(windows, feature = "winpe-fonts"))]
+            "--font-licenses" if flags => {
+                print!(
+                    "{}\n\n{}\n",
+                    include_str!("../assets/pe-fonts/OFL-Noto-Sans-SC.txt"),
+                    include_str!("../assets/pe-fonts/OFL-Noto-Sans-Mono.txt")
+                );
+                return Ok(());
+            }
             "--version" | "-V" if flags => {
                 println!("NotepadCP {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
