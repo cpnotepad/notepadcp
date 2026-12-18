@@ -940,6 +940,15 @@ impl Editor {
             .font_semibold();
         changed |= preference_switch(
             ui,
+            &mut self.prefs.reduce_memory_when_minimized,
+            t("最小化时节省内存", "Reduce memory when minimized"),
+            Some(t(
+                "只释放可重建的显示缓存，恢复窗口时自动重建。",
+                "Discard display caches while minimized and rebuild them when you return.",
+            )),
+        );
+        changed |= preference_switch(
+            ui,
             &mut self.prefs.menu_bar,
             t("显示菜单栏", "Show menu bar"),
             Some(t(
@@ -1143,7 +1152,7 @@ const SECTIONS: &[Section] = &[
         "General",
         "配置应用界面、标题栏和更新。",
         "Manage the app interface, window title and updates.",
-        "语言 状态栏 菜单栏 更新 完整路径 快捷按钮 language status menu toolbar title full path quick actions update",
+        "语言 状态栏 菜单栏 更新 完整路径 快捷按钮 最小化 内存 缓存 language status menu toolbar title full path quick actions update minimize memory cache",
         Settings
     ),
     section!(

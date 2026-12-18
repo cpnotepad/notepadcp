@@ -256,6 +256,17 @@ impl View {
         self.key = None;
         self.reveal = true;
     }
+    /// Discard measured rows without requesting a caret reveal or changing scroll position.
+    pub fn trim_display_cache(&mut self) {
+        self.key = None;
+        self.rows = Vec::new();
+        self.regions = BTreeMap::new();
+        self.virtual_rows = false;
+        self.longest = 0;
+        self.brace = None;
+        self.brace_at = None;
+    }
+
     fn count(&self, doc: &Document) -> usize {
         if self.virtual_rows {
             doc.line_count()
@@ -1688,5 +1699,26 @@ mod continuation_projection_tests {
         assert_eq!(rows.first().unwrap().start, 0);
         assert_eq!(rows.last().unwrap().end, raw.len());
         assert!(rows.windows(2).all(|r| r[0].end == r[1].start));
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn trimming_layout_does_not_move_view_or_reveal_caret() {
+        let mut view = View::default();
+        view.x = 47.;
+        view.y = 521.;
+        view.reveal = false;
+        view.rows.reserve(128);
+        view.regions.insert(1, 3);
+        view.brace = Some((2, 3));
+        view.trim_display_cache();
+        assert_eq!((view.x, view.y, view.reveal), (47., 521., false));
+        assert_eq!(view.rows.capacity(), 0);
+        assert!(view.regions.is_empty());
+        assert!(view.brace.is_none());
     }
 }

@@ -638,8 +638,6 @@ dependencies = [
 [[package]]
 name = "cpui"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e9b1ca18f8f4061d38b85621f4f344f917de4a046268ca49b2148c61ec75e0a"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1584,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "notepadcp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "cpui",
  "cpui-render",
@@ -3580,8 +3578,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
  "ahash",
  "android-activity",

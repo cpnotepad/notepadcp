@@ -673,6 +673,36 @@ impl Editor {
     }
 }
 impl App for Editor {
+    fn background_memory_delay(&self) -> Option<Duration> {
+        self.prefs
+            .reduce_memory_when_minimized
+            .then_some(Duration::from_secs(5))
+    }
+
+    fn trim_background_memory(&mut self) {
+        if self.closing {
+            return;
+        }
+        // UI repaint timers may stop while minimized. Preserve the regular crash recovery and
+        // preference save before suspending them. Neither call changes an open document.
+        if !self.no_session {
+            self.backup_dirty();
+        }
+        if self.changed_settings {
+            self.save_settings();
+            self.changed_settings = false;
+        }
+        for tab in &mut self.tabs {
+            tab.syntax = Vec::new();
+            tab.syntax_rev = None;
+            tab.view.trim_display_cache();
+            if let Some(clone) = &mut tab.clone_view {
+                clone.view.trim_display_cache();
+            }
+        }
+        self.tab_paint = Default::default();
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if self.closing {
             return;

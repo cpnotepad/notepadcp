@@ -4349,3 +4349,31 @@ fn about_shows_the_bundled_window_icon_in_both_languages() {
         assert_eq!(s.app.modal, Modal::None);
     }
 }
+#[test]
+fn minimizing_preserves_unsaved_text_undo_and_split_view_state() {
+    let mut desktop = Desktop::new(960., 640.);
+    let editor = &mut desktop.app;
+    assert!(editor.background_memory_delay().is_some());
+    editor.doc_mut().insert("unsaved text\nsecond line");
+    editor.doc_mut().set_selection(1, 5).unwrap();
+    editor.clone_to_other_view();
+    let tab = editor.tab_mut();
+    tab.view.y = 210.;
+    tab.view.reveal = false;
+    let clone = tab.clone_view.as_mut().expect("active clone view");
+    clone.view.y = 495.;
+    clone.view.reveal = false;
+    let revision = tab.doc.revision();
+    editor.trim_background_memory();
+    let tab = editor.tab_mut();
+    assert!(tab.doc.is_dirty());
+    assert_eq!(tab.doc.text(), "unsaved text\nsecond line");
+    assert_eq!(tab.doc.revision(), revision);
+    assert_eq!((tab.view.y, tab.view.reveal), (210., false));
+    let clone = tab.clone_view.as_ref().unwrap();
+    assert_eq!((clone.view.y, clone.view.reveal), (495., false));
+    assert!(tab.doc.undo());
+    assert_eq!(tab.doc.text(), "");
+    editor.prefs.reduce_memory_when_minimized = false;
+    assert!(editor.background_memory_delay().is_none());
+}

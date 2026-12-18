@@ -1,6 +1,6 @@
 [package]
 name = "notepadcp"
-version = "0.3.4"
+version = "0.3.5"
 description = "A native cross-platform editor built with Rust and CPUI"
 edition = "2024"
 rust-version = "1.89"
@@ -47,3 +47,8 @@ codegen-units = 8
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/platform", "crates/plugins", "crates/plugin-sdk", "crates/updater"]
+exclude = ["vendor/cpui", "vendor/winit"]
+
+[patch.crates-io]
+cpui = { path = "vendor/cpui" }
+winit = { path = "vendor/winit" }

@@ -48,6 +48,7 @@ pub struct OpenFile {
 pub struct Preferences {
     pub window_pinned: bool,
     pub auto_updates: bool,
+    pub reduce_memory_when_minimized: bool,
     pub ignored_update: String,
     pub theme_choices: crate::theme::ThemeChoices,
     pub english: bool,
@@ -141,6 +142,7 @@ impl Default for Preferences {
         Self {
             window_pinned: false,
             auto_updates: true,
+            reduce_memory_when_minimized: true,
             ignored_update: String::new(),
             theme_choices: Default::default(),
             english: false,
@@ -451,5 +453,22 @@ mod tests {
         run("held");
         drop(claim);
         run("detached");
+    }
+}
+
+#[cfg(test)]
+mod memory_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn minimized_memory_is_on_for_new_and_existing_settings_and_can_be_disabled() {
+        assert!(Preferences::default().reduce_memory_when_minimized);
+        let old: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(old.reduce_memory_when_minimized);
+        let disabled: Preferences =
+            serde_json::from_str(r#"{"reduce_memory_when_minimized":false}"#).unwrap();
+        let reloaded: Preferences =
+            serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        assert!(!reloaded.reduce_memory_when_minimized);
     }
 }
