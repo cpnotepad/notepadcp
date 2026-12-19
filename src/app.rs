@@ -223,6 +223,7 @@ pub struct Editor {
     pub show_modal: bool,
     pub picker: Option<Picker>,
     pub pending_picker: bool,
+    system_open_files: Vec<PathBuf>,
     pub flow: Flow,
     pub file_watch: crate::file_watch::Watch,
     pub destination: PathBuf,
@@ -363,6 +364,7 @@ impl Editor {
             show_modal: false,
             picker: None,
             pending_picker: false,
+            system_open_files: Vec::new(),
             flow: Flow::default(),
             file_watch: crate::file_watch::Watch::new(now),
             destination: PathBuf::new(),
@@ -677,6 +679,10 @@ impl Editor {
     }
 }
 impl App for Editor {
+    fn open_files(&mut self, files: Vec<PathBuf>) {
+        self.system_open_files.extend(files);
+    }
+
     fn background_memory_delay(&self) -> Option<Duration> {
         self.prefs
             .reduce_memory_when_minimized
@@ -738,8 +744,13 @@ impl App for Editor {
             self.menu_revealed = false;
         }
         if self.modal == Modal::None && self.picker.is_none() {
-            if !ui.dropped_files().is_empty() {
+            // Keep desktop requests through any Save As / confirmation in progress rather than
+            // switching the active document beneath that dialog or silently dropping the files.
+            if !self.system_open_files.is_empty() || !ui.dropped_files().is_empty() {
                 self.reset_document_switcher();
+            }
+            for path in std::mem::take(&mut self.system_open_files) {
+                self.open_path(&path);
             }
             for p in ui.dropped_files().to_vec() {
                 if p.is_dir() {

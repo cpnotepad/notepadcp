@@ -478,6 +478,10 @@ impl MonitorHandleExtMacOS for MonitorHandle {
 
 /// Additional methods on [`ActiveEventLoop`] that are specific to macOS.
 pub trait ActiveEventLoopExtMacOS {
+    /// Take the ordered document paths AppKit delivered to this application since the last call.
+    /// Includes files supplied at launch. Drain from `resumed` and `about_to_wait`.
+    fn take_open_files(&self) -> Vec<std::path::PathBuf>;
+
     /// Hide the entire application. In most applications this is typically triggered with
     /// Command-H.
     fn hide_application(&self);
@@ -493,6 +497,10 @@ pub trait ActiveEventLoopExtMacOS {
 }
 
 impl ActiveEventLoopExtMacOS for ActiveEventLoop {
+    fn take_open_files(&self) -> Vec<std::path::PathBuf> {
+        self.p.take_open_files()
+    }
+
     fn hide_application(&self) {
         self.p.hide_application()
     }

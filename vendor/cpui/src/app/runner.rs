@@ -148,6 +148,30 @@ impl<A: App> Runner<A> {
         (self.views.iter()).position(|v| v.window().is_some_and(|w| w.id() == id))
     }
 
+    #[cfg(target_os = "macos")]
+    fn app_open_files(&mut self, event_loop: &ActiveEventLoop) {
+        use winit::platform::macos::ActiveEventLoopExtMacOS;
+
+        let paths = event_loop.take_open_files();
+        if paths.is_empty() {
+            return;
+        }
+        self.app.open_files(paths);
+        // A Dock drop can target an application whose single editor window is minimized.
+        if let Some(window) = self
+            .views
+            .iter()
+            .find(|v| v.key == Window::MAIN)
+            .and_then(View::window)
+        {
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            }
+            window.focus_window();
+        }
+        self.redraw_all();
+    }
+
     fn redraw_all(&self) {
         self.views.iter().for_each(View::redraw);
     }
@@ -725,6 +749,8 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         if !std::mem::replace(&mut self.started, true) {
             self.update(event_loop, false);
         }
+        #[cfg(target_os = "macos")]
+        self.app_open_files(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -778,6 +804,8 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        self.app_open_files(event_loop);
         let now = Instant::now();
         let all_background = !self.views.is_empty()
             && self

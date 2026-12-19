@@ -1,14 +1,18 @@
 use std::cell::{Cell, RefCell};
 use std::mem;
+use std::path::PathBuf;
 use std::rc::Weak;
 use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSRunningApplication,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationDelegateReply,
+    NSRunningApplication,
 };
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSString,
+};
 
 use super::event_handler::EventHandler;
 use super::event_loop::{notify_windows_of_exit, stop_app_immediately, ActiveEventLoop, PanicInfo};
@@ -40,6 +44,8 @@ pub(super) struct AppState {
     start_time: Cell<Option<Instant>>,
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
+    // NotepadCP downstream: AppKit may deliver documents before didFinishLaunching/resumed.
+    pending_open_files: RefCell<Vec<PathBuf>>,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -61,6 +67,28 @@ declare_class!(
     unsafe impl NSObjectProtocol for ApplicationDelegate {}
 
     unsafe impl NSApplicationDelegate for ApplicationDelegate {
+        // NotepadCP downstream: handle file-open Apple events on Winit's own delegate.
+        // Do not implement openURLs: AppKit would use it instead of these callbacks.
+        #[method(application:openFile:)]
+        fn app_open_file(&self, _app: &NSApplication, file: &NSString) -> bool {
+            self.enqueue_open_files(std::iter::once(file))
+        }
+
+        #[method(application:openFiles:)]
+        fn app_open_files(&self, app: &NSApplication, files: &NSArray<NSString>) {
+            let accepted = self.enqueue_open_files(files.iter());
+            // Acknowledge that the request was accepted into the editor's queue. The editor
+            // surfaces read failures, and may defer the operation while a dialog is active.
+            let reply = if accepted {
+                NSApplicationDelegateReply::Success
+            } else {
+                NSApplicationDelegateReply::Failure
+            };
+            // SAFETY: This is AppKit's application:openFiles: delegate callback, on the
+            // main thread with the sender and pending open request still in scope.
+            unsafe { app.replyToOpenOrPrint(reply) };
+        }
+
         #[method(applicationDidFinishLaunching:)]
         fn app_did_finish_launching(&self, notification: &NSNotification) {
             self.did_finish_launching(notification)
@@ -98,8 +126,27 @@ impl ApplicationDelegate {
             start_time: Cell::new(None),
             wait_timeout: Cell::new(None),
             pending_redraw: RefCell::new(vec![]),
+            pending_open_files: RefCell::new(Vec::new()),
         });
         unsafe { msg_send_id![super(this), init] }
+    }
+
+    fn enqueue_open_files<'a>(&self, names: impl Iterator<Item = &'a NSString>) -> bool {
+        let mut queue = self.ivars().pending_open_files.borrow_mut();
+        let previous = queue.len();
+        queue.extend(
+            names.map(|name| PathBuf::from(name.to_string())).filter(|path| path.is_absolute()),
+        );
+        let accepted = queue.len() > previous;
+        drop(queue);
+        if accepted {
+            self.ivars().run_loop.wakeup();
+        }
+        accepted
+    }
+
+    pub(super) fn take_open_files(&self) -> Vec<PathBuf> {
+        mem::take(&mut *self.ivars().pending_open_files.borrow_mut())
     }
 
     // NOTE: This will, globally, only be run once, no matter how many

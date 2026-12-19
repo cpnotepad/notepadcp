@@ -65,6 +65,10 @@ pub trait App: 'static {
     /// Discards only reconstructible application caches. Called once per background interval.
     fn trim_background_memory(&mut self) {}
 
+    /// Receives files the desktop explicitly opened with this application (currently macOS),
+    /// including a cold launch from Finder. Window-content drops use [`Ui::dropped_files`].
+    fn open_files(&mut self, _paths: Vec<std::path::PathBuf>) {}
+
     /// Declares the interface of this frame.
     fn ui(&mut self, ui: &mut Ui<'_>);
 

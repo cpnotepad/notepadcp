@@ -149,6 +149,10 @@ impl ActiveEventLoop {
         OwnedDisplayHandle
     }
 
+    pub(crate) fn take_open_files(&self) -> Vec<std::path::PathBuf> {
+        self.delegate.take_open_files()
+    }
+
     pub(crate) fn hide_application(&self) {
         NSApplication::sharedApplication(self.mtm).hide(None)
     }

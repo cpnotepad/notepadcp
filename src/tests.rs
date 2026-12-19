@@ -392,6 +392,37 @@ fn native_open_failure_falls_back_to_manual_path() {
 }
 
 #[test]
+fn desktop_open_requests_open_unicode_files_and_defer_while_a_picker_is_active() {
+    let mut s = Desktop::new(850., 500.);
+    let txt = s.root.path().join("示例 Cafe\u{0301} 📝.txt");
+    let md = s.root.path().join("文档 草稿.md");
+    fs::write(&txt, "首个文件").unwrap();
+    fs::write(&md, "# Markdown").unwrap();
+
+    // AppKit queued a cold-launch multi-file request before the first frame.
+    s.app.open_files(vec![txt.clone(), md.clone()]);
+    assert!(s.app.doc().path().is_none());
+    s.frame();
+    assert_eq!(s.app.tabs.len(), 2);
+    let expected_md = md.canonicalize().unwrap();
+    assert_eq!(s.app.doc().path(), Some(expected_md.as_path()));
+    assert_eq!(s.app.doc().text(), "# Markdown");
+
+    // While the picker is live, a desktop request cannot switch its active document.
+    s.app.pick(Picker::SaveAs);
+    let (id, _) = s.frame().file_dialog.unwrap();
+    s.app.open_files(vec![txt.clone(), txt.clone()]);
+    s.frame();
+    assert_eq!(s.app.doc().path(), Some(expected_md.as_path()));
+    s.ctx.input.file_dialog = Some((id, vec![]));
+    s.settle();
+    assert_eq!(s.app.tabs.len(), 2);
+    let expected_txt = txt.canonicalize().unwrap();
+    assert_eq!(s.app.doc().path(), Some(expected_txt.as_path()));
+    assert_eq!(s.app.doc().text(), "首个文件");
+}
+
+#[test]
 fn restore_closed_files_lifo_not_last_save() {
     for mru in [true, false] {
         let mut s = Desktop::new(860., 530.);

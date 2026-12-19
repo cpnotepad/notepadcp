@@ -60,6 +60,15 @@ def stage(kind, binary, out):
         (resources / "NotepadCP.icns").write_bytes(make_icns(imgs))
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleDevelopmentRegion": "en",
+            "CFBundleDocumentTypes": [{
+                "CFBundleTypeName": "Text and source files",
+                "CFBundleTypeRole": "Editor",
+                "LSHandlerRank": "Alternate",
+                "LSItemContentTypes": [
+                    "public.plain-text", "public.source-code", "public.json", "public.xml",
+                    "public.yaml", "net.daringfireball.markdown",
+                ],
+            }],
             "CFBundleDisplayName": "NotepadCP",
             "CFBundleExecutable": "NotepadCP",
             "CFBundleIconFile": "NotepadCP.icns",
@@ -70,6 +79,14 @@ def stage(kind, binary, out):
             "CFBundleShortVersionString": version(),
             "CFBundleVersion": version(),
             "NSHighResolutionCapable": True,
+            # Older macOS releases have no built-in declaration for Markdown. Import the
+            # canonical type rather than claiming to own it or declaring every extension.
+            "UTImportedTypeDeclarations": [{
+                "UTTypeIdentifier": "net.daringfireball.markdown",
+                "UTTypeDescription": "Markdown",
+                "UTTypeConformsTo": ["public.plain-text"],
+                "UTTypeTagSpecification": {"public.filename-extension": ["md", "markdown"]},
+            }],
         }))
     elif kind == "linux":
         executable(binary, out / "usr/bin/NotepadCP")

@@ -30,6 +30,18 @@ class DesktopStageTests(unittest.TestCase):
         info = plistlib.loads((app / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleExecutable"], "NotepadCP")
         self.assertEqual(info["CFBundleIconFile"], "NotepadCP.icns")
+        (text_documents,) = info["CFBundleDocumentTypes"]
+        self.assertEqual(text_documents["CFBundleTypeRole"], "Editor")
+        self.assertEqual(text_documents["LSHandlerRank"], "Alternate")
+        content_types = set(text_documents["LSItemContentTypes"])
+        self.assertTrue({"public.plain-text", "public.source-code", "net.daringfireball.markdown"}
+                        <= content_types)
+        self.assertTrue(content_types.isdisjoint({"public.item", "public.data", "public.content"}))
+        (markdown,) = info["UTImportedTypeDeclarations"]
+        self.assertEqual(markdown["UTTypeIdentifier"], "net.daringfireball.markdown")
+        self.assertIn("public.plain-text", markdown["UTTypeConformsTo"])
+        self.assertEqual(markdown["UTTypeTagSpecification"]["public.filename-extension"],
+                         ["md", "markdown"])
         self.assertTrue((app / "Resources/NotepadCP.icns").read_bytes().startswith(b"icns"))
         self.assertEqual((app / "MacOS/NotepadCP").read_bytes(), self.binary.read_bytes())
         self.assertEqual((app / "Resources/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
