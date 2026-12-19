@@ -2,14 +2,33 @@
 
 [English](README.md) · 简体中文
 
-参考 Notepad++ 操作习惯的跨平台原生文本编辑器。使用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui)，不内嵌浏览器。当前试用版仅提供 Windows x64 安装包与免安装包。
+一款沿用 Notepad++ 操作习惯的原生文本和代码编辑器。使用 Rust 与 [CPUI](https://github.com/DEEIX-AI/cpui) 开发，不内嵌浏览器。
 
-- **经典或现代。** 两套界面各支持浅色和深色，可跟随系统切换，并分别指定使用哪套主题。
-- **熟悉的编辑操作。** 标签、分屏、书签、折叠、多光标、列编辑、词语补全、正则搜索和宏录制。
-- **接着上次继续。** 文件会话、草稿恢复、快捷键管理和可调整的编辑偏好。
-- **插件扩展。** 本地主题、语法高亮、文本命令。明确授权的 WebAssembly 插件只在调用时处理选区，不获得系统权限。
-- **签名更新。** Windows x64 可检查已配置的可信源，下载或安装由你确认。
+[使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/notepadcp/plugin-template)
 
-[使用指南](docs/USAGE.zh-CN.md) · [插件模板](https://github.com/notepadcp/plugin-template) · [功能对照](docs/compatibility.md) · [Windows 更新](docs/windows-updates.md) · [构建与验证](docs/BUILD.md)
+![NotepadCP 现代深色主题，显示文件树、三个标签以及 Rust 语法高亮](docs/screenshots/editor-modern-dark.png)
+
+## 核心功能
+
+- **多文件编辑。** 固定或拖动标签，分屏对照两个文件，也能把同一个文件放在两边。支持多光标、列选择、代码折叠和书签。
+- **查找与批量编辑。** 支持正则表达式，可搜索当前文档、所有打开的标签或指定文件夹，也能录制宏处理重复操作。
+- **接着上次继续。** 恢复文件会话和未保存草稿。经典与现代界面都有浅色、深色，可跟随系统切换。
+- **按习惯定制。** 自定义快捷键、主题和语法高亮，也可以通过本地插件扩展文本处理功能。
+
+## 界面截图
+
+以下画面由 NotepadCP 直接渲染，使用的是示例文件。
+
+### 分屏编辑
+
+![NotepadCP 的两个编辑区域并排显示](docs/screenshots/split-editor.png)
+
+### 首选项
+
+![NotepadCP 首选项，左侧是分类导航，右侧是分组设置](docs/screenshots/preferences.png)
+
+## 项目信息
+
+[打包与构建文档](docs/BUILD.md) · [Windows 更新说明](docs/windows-updates.md)
 
 自有部分采用 [MIT 许可](LICENSE)，[第三方组件](licenses/THIRD-PARTY-NOTICES.txt) 保留原许可。NotepadCP 是独立项目，不加载 Notepad++ 原生 DLL。
