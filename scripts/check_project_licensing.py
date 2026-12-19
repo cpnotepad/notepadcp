@@ -84,8 +84,19 @@ def verify_source(root):
         require(badge in text(root, file), f"stale readme license: {file}")
     require('ui.text(tr("MIT 许可", "MIT License"));' in text(root, "src/dialogs.rs"),
             "stale About license")
-    require("MUI_PAGE_LICENSE" in text(root, "packaging/installer.nsi"),
-            "NSIS no longer displays the staged LICENSE")
+    installer = text(root, "packaging/installer.nsi")
+    # The single-page installer intentionally has no legacy MUI license
+    # page. Check the staged bytes and the transaction's promotion path;
+    # Windows installer smoke also compares the actual installed files.
+    for path in ("LICENSE", "licenses/Apache-2.0.txt", "licenses/CPUI-NOTICE",
+                 "licenses/THIRD-PARTY-NOTICES.txt", "docs/licensing.md"):
+        relative = "${NCP_SOURCE_SEP}".join(path.split("/"))
+        stage = 'File "${PAYLOAD}${NCP_SOURCE_SEP}' + relative + '"'
+        parent, _, filename = path.rpartition("/")
+        directory = parent + chr(92) if parent else ""
+        names = f'"{directory}" "{filename}" "{filename}"'
+        require(stage in installer and re.search(r"(?m)^\s*!insertmacro PromoteItem \d+ " + re.escape(names) + r"\s*$", installer),
+                f"NSIS transaction no longer installs {path}")
     history = " ".join(text(root, "docs/licensing.md").split())
     require("does not revoke" in history and "GPL-3.0-only" in history and "CC0" in history,
             "historical GPL/CC0 grant preservation is not documented")

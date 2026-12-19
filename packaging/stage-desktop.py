@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Stage the native platform tree; no credentials, network or publication."""
+import argparse
+import plistlib
+from pathlib import Path
+import shutil
+import struct
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+PNG = b"\x89PNG\r\n\x1a\n"
+
+def version():
+    return tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+
+def icons():
+    ico = (ROOT / "assets/NotepadCP.ico").read_bytes()
+    zero, kind, count = struct.unpack_from("<HHH", ico)
+    if zero != 0 or kind != 1:
+        raise ValueError("Invalid NotepadCP icon")
+    out = {}
+    for i in range(count):
+        w, h, _, _, _, _, size, offset = struct.unpack_from("<BBBBHHII", ico, 6 + i * 16)
+        data = ico[offset:offset + size]
+        if (w == h and len(data) == size and data.startswith(PNG)):
+            out[w or 256] = data
+    return out
+
+def support(dst):
+    for name in ("LICENSE", "README.md", "README.zh-CN.md"):
+        shutil.copy2(ROOT / name, dst / name)
+    for name in ("licenses", "plugins", "docs"):
+        shutil.copytree(ROOT / name, dst / name)
+
+def executable(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    dst.chmod(0o755)
+
+def make_icns(imgs):
+    parts = []
+    for px, kind in ((16, b"icp4"), (32, b"icp5"), (64, b"icp6"), (128, b"ic07"), (256, b"ic08")):
+        data = imgs[px]
+        parts.append(struct.pack(">4sI", kind, len(data) + 8) + data)
+    data = b"".join(parts)
+    return struct.pack(">4sI", b"icns", len(data) + 8) + data
+
+def stage(kind, binary, out):
+    if binary.name != "NotepadCP" or not binary.is_file():
+        raise ValueError("Expected a native NotepadCP executable")
+    out.mkdir()
+    imgs = icons()
+    if kind == "macos":
+        contents = out / "Contents"
+        executable(binary, contents / "MacOS/NotepadCP")
+        resources = contents / "Resources"
+        resources.mkdir()
+        support(resources)
+        (resources / "NotepadCP.icns").write_bytes(make_icns(imgs))
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleDisplayName": "NotepadCP",
+            "CFBundleExecutable": "NotepadCP",
+            "CFBundleIconFile": "NotepadCP.icns",
+            "CFBundleIdentifier": "app.notepadcp.editor",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleName": "NotepadCP",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version(),
+            "CFBundleVersion": version(),
+            "NSHighResolutionCapable": True,
+        }))
+    elif kind == "linux":
+        executable(binary, out / "usr/bin/NotepadCP")
+        share = out / "usr/share/notepadcp"
+        share.mkdir(parents=True)
+        support(share)
+        desktop = "[Desktop Entry]\nType=Application\nName=NotepadCP\nExec=NotepadCP %F\nIcon=notepadcp\nTerminal=false\nCategories=Utility;TextEditor;\nStartupWMClass=notepadcp\n"
+        (out / "notepadcp.desktop").write_text(desktop, encoding="utf-8")
+        (out / "notepadcp.png").write_bytes(imgs[256])
+        (out / ".DirIcon").write_bytes(imgs[256])
+        for relative, source in (("usr/share/applications/notepadcp.desktop", "notepadcp.desktop"),
+                                 ("usr/share/icons/hicolor/256x256/apps/notepadcp.png", "notepadcp.png")):
+            target = out / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(out / source, target)
+        launcher = out / "AppRun"
+        launcher.write_text(
+            '#!/bin/sh\nset -eu\nif [ -z "${APPDIR:-}" ]; then\n'
+            '  APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nfi\n'
+            'exec "$APPDIR/usr/bin/NotepadCP" "$@"\n', encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("kind", choices=("macos", "linux"))
+    p.add_argument("binary", type=Path)
+    p.add_argument("out", type=Path)
+    args = p.parse_args()
+    stage(args.kind, args.binary, args.out)

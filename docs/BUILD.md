@@ -13,7 +13,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo run --locked --bin NotepadCP -- --no-session
 ```
 
-The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. Linux and macOS build checks do not publish installers.
+The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. The desktop workflow produces private CI packages on Linux, macOS and Windows; it does not publish a Release.
 
 ## Windows x64
 
@@ -22,6 +22,14 @@ On Windows install current Rust with the x64 MSVC target, the Visual Studio C++ 
 Linux can cross-build for Windows GNU using the x64 target, MinGW-w64 (including windres), NSIS 3, Bash, Python 3 and Git. Commit any changes and run `./packaging/windows-cross.sh`; it verifies the payload and includes matching source. This route does not launch a Windows window. The Windows manifest includes user-level execution, long paths and per-monitor DPI metadata.
 
 Before release, compare the extracted installer and portable executable, verify source against the exact Git revision, run native Windows install/upgrade/uninstall smoke against a new profile and manually check drag-and-drop, Unicode filenames, IME, clipboard, multi-monitor DPI and printing. Test user settings preservation and existing file conflict handling with disposable fixtures.
+
+## macOS, Linux AppImage and WinPE packages
+
+The workflow builds macOS Intel and Apple Silicon separately, checks the
+native architecture and wraps each app in a ZIP. The Linux x86_64 job builds an
+AppImage. WinPE x64 remains a separate single-file build with embedded fonts and
+a static VC runtime. See [packaging](../packaging/README.md) for runner inputs,
+local commands and release verification boundaries.
 
 ## Source and dependencies
 

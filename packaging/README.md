@@ -15,3 +15,36 @@ For 0.1.0, the artifacts are `NotepadCP-0.1.0-windows-x64.zip`, `NotepadCP-0.1.0
 Install the x86_64-pc-windows-gnu Rust target, MinGW-w64 GCC and windres, Git, Python 3 and NSIS 3. From a clean committed tree run ./packaging/windows-cross.sh. Override MAKENSIS and NSISDIR only for a custom NSIS installation. The script tests the workspace, cross-compiles, checks the ZIP payload, invokes makensis with warnings treated as errors and produces matching source plus SHA-256 hashes. Archive the matching source with any distribution.
 
 Cross-assembling the installer does not run a Windows GUI, upgrade or uninstall test. On an isolated Windows test profile, validate portable launch, setup without elevation, upgrade while closed, installer refusal while the app runs, and uninstall retaining a marker file or custom plugin deliberately added to the installed folder.
+
+## Private three-platform Actions packages
+
+`.github/workflows/desktop.yml` checks the workspace on native runners and
+uploads the following per-commit artifacts for `main`, version tags and manual
+runs. It does not create a GitHub Release or publish an update feed.
+
+| Platform | Artifact |
+| --- | --- |
+| macOS Intel | ZIP containing `NotepadCP.app` (x86_64) |
+| macOS Apple Silicon | ZIP containing `NotepadCP.app` (arm64) |
+| Linux x86_64 | AppImage, built on Ubuntu 22.04 |
+| Windows x64 | Existing portable ZIP and per-user NSIS setup |
+| Windows PE x64 | Separate single executable with static VC runtime and embedded font fallback |
+
+The macOS job checks the exact architecture and verifies the re-extracted app.
+Its local ad-hoc signature is not Developer ID signing or notarization. The
+Linux job pins both official AppImage packaging tools by SHA-256, checks
+the extracted files and runs the AppImage in extract-and-run mode. A GUI
+desktop with system graphics/input libraries and fonts is still required.
+The WinPE job builds in an isolated Cargo directory, rejects direct dynamic
+VC-runtime imports, and emits one EXE plus a separate SHA-256 checksum.
+A Windows-hosted build is not a WinPE boot test.
+
+For native packaging outside CI, build a release binary first and pass it
+to `packaging/macos.sh` (binary, architecture, output directory) or
+`packaging/linux-appimage.sh` (binary and output directory); use
+`packaging/windows-pe.ps1 -OutputDirectory dist/winpe` from an x64 MSVC
+Windows setup. The Unix staging scripts use Python 3.11 or newer.
+
+Windows x64 update signing is still a separate, protected manual workflow.
+The other packages do not enroll in that update feed and work without the
+production signing secret.

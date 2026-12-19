@@ -87,7 +87,12 @@ fn add_winpe_fonts(fonts: &mut FontSet) {
     }
 
     let mono = [file("CascadiaMono.ttf"), file("consola.ttf")];
-    if !fonts.mono.iter().chain(mono.iter()).any(|spec| spec.check().is_ok()) {
+    if !fonts
+        .mono
+        .iter()
+        .chain(mono.iter())
+        .any(|spec| spec.check().is_ok())
+    {
         fonts.mono.extend(mono);
         fonts.mono.push(FontSpec::Bytes(MONO));
     }
