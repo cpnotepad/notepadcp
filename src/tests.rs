@@ -362,7 +362,7 @@ fn backup_restores_detached_without_altering_file() {
     let snapshot = s.app.tab().snapshot.as_ref().expect("draft backup created");
     assert!(snapshot.is_file());
     assert!(s.app.tab().lease.is_some());
-    assert!(crate::persistence::recovered(&dir).is_empty());
+    assert!(crate::persistence::recovered(&dir, true).is_empty());
     let other = Editor::open(dir.clone(), false, vec![]);
     assert_eq!(other.tabs.len(), 1);
     assert_eq!(other.doc().path(), Some(path.as_path()));
@@ -4376,4 +4376,346 @@ fn minimizing_preserves_unsaved_text_undo_and_split_view_state() {
     assert_eq!(tab.doc.text(), "");
     editor.prefs.reduce_memory_when_minimized = false;
     assert!(editor.background_memory_delay().is_none());
+}
+
+#[test]
+fn native_quit_restores_fresh_drafts_and_only_reattaches_unchanged_files() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let unchanged = root.path().join("unchanged.txt");
+    let changed = root.path().join("changed.txt");
+    let missing = root.path().join("missing.txt");
+    for path in [&unchanged, &changed, &missing] {
+        fs::write(path, "original\n").unwrap();
+    }
+    fs::create_dir(&profile).unwrap();
+    // An old settings file does not have the new key. Independent crash backup
+    // can be off without losing drafts on an explicit, successful exit.
+    fs::write(profile.join("preferences.json"), br#"{"recover":false}"#).unwrap();
+    let mut editor = Editor::open(
+        profile.clone(),
+        false,
+        vec![unchanged.clone(), changed.clone(), missing.clone()],
+    );
+    assert!(editor.prefs.restore_drafts_on_exit && !editor.prefs.recover);
+    for (idx, text) in ["safe draft ", "external draft ", "deleted draft "]
+        .into_iter()
+        .enumerate()
+    {
+        editor.activate(idx);
+        editor.doc_mut().insert(text);
+    }
+    editor.new_tab();
+    editor.doc_mut().insert("无标题草稿\nlast keystroke");
+    editor.tab_mut().custom_name = Some("Draft title".into());
+    assert!(!profile.join("recovery").exists());
+    assert!(editor.close_requested(Window::MAIN));
+    assert!(editor.closing);
+    assert_eq!(editor.modal, Modal::None);
+    assert!(
+        crate::persistence::recovered(&profile, false).is_empty(),
+        "a running editor still owns its drafts"
+    );
+    for path in [&unchanged, &changed, &missing] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "original\n");
+    }
+    drop(editor);
+    fs::write(&changed, "external edit\n").unwrap();
+    fs::remove_file(&missing).unwrap();
+
+    let unchanged = unchanged.canonicalize().unwrap();
+    let changed = changed.canonicalize().unwrap();
+    let missing = unchanged.parent().unwrap().join("missing.txt");
+    let mut restored = Editor::open(profile.clone(), false, vec![]);
+    let idx = restored
+        .tabs
+        .iter()
+        .position(|tab| tab.doc.path() == Some(unchanged.as_path()))
+        .unwrap();
+    let named = &restored.tabs[idx];
+    assert!(named.dirty());
+    assert_eq!(named.doc.text(), "safe draft original\n");
+    assert_eq!(
+        restored
+            .tabs
+            .iter()
+            .filter(|tab| tab.doc.path() == Some(unchanged.as_path()))
+            .count(),
+        1
+    );
+    assert_eq!(
+        restored
+            .tabs
+            .iter()
+            .find(|tab| tab.doc.path() == Some(changed.as_path()))
+            .unwrap()
+            .doc
+            .text(),
+        "external edit\n"
+    );
+    for (path, text) in [(&changed, "external draft "), (&missing, "deleted draft ")] {
+        let recovered = restored
+            .tabs
+            .iter()
+            .find(|tab| tab.doc.recovery_source() == Some(path.as_path()))
+            .unwrap();
+        assert!(recovered.doc.path().is_none() && recovered.dirty());
+        assert!(recovered.doc.text().starts_with(text));
+    }
+    let untitled = restored
+        .tabs
+        .iter()
+        .find(|tab| tab.custom_name.as_deref() == Some("Draft title"))
+        .unwrap();
+    assert_eq!(untitled.doc.text(), "无标题草稿\nlast keystroke");
+    assert!(untitled.dirty());
+
+    // The normal disk conflict protection remains in effect after reattachment.
+    restored.activate(idx);
+    fs::write(&unchanged, "edit after restart").unwrap();
+    assert!(restored.doc_mut().save().is_err());
+    assert_eq!(fs::read_to_string(unchanged).unwrap(), "edit after restart");
+    assert_eq!(fs::read_to_string(changed).unwrap(), "external edit\n");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn file_menu_quit_recovers_latest_edits_and_named_save_works_after_restart() {
+    let mut s = Desktop::new(1024., 690.);
+    let profile = s.app.dir.clone();
+    let path = s.root.path().join("working.txt");
+    fs::write(&path, "original").unwrap();
+    s.app = Editor::open(profile.clone(), false, vec![path.clone()]);
+    s.app.prefs.english = true;
+    s.text("first ");
+    s.app.backup_dirty();
+    let snapshot = s.app.tab().snapshot.clone().unwrap();
+    assert!(snapshot.is_file());
+    // The new close path must checkpoint the current revision even if the
+    // already-recorded backup was removed externally.
+    fs::remove_file(snapshot).unwrap();
+    s.text("latest ");
+    select_editor_menu_item(&mut s, "File", "Exit");
+    assert!(s.app.closing && s.app.modal == Modal::None);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+    drop(std::mem::replace(
+        &mut s.app,
+        Editor::open(profile.clone(), true, vec![]),
+    ));
+    s.app = Editor::open(profile.clone(), false, vec![]);
+    assert_eq!(
+        s.app.doc().path(),
+        Some(path.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(s.app.doc().text(), "first latest original");
+    s.shortcut("mod-s");
+    assert!(!s.app.tab().dirty());
+    assert!(s.app.tab().snapshot.is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "first latest original");
+    assert!(crate::persistence::recovered(&profile, true).is_empty());
+}
+
+#[test]
+fn opt_out_setting_persists_and_keeps_existing_close_confirmation() {
+    use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+    let mut s = Desktop::new(1024., 690.);
+    let profile = s.app.dir.clone();
+    s.app = Editor::open(profile.clone(), false, vec![]);
+    s.app.prefs.english = true;
+    s.text("keep this draft");
+    assert!(s.app.prefs.restore_drafts_on_exit);
+    // A tab-close request is not the same as quitting the editor.
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    s.key(Key::Escape);
+    s.app.prompt(Modal::Settings);
+    s.app.preference_page = 10;
+    s.settle();
+    let toggle = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| {
+            node.role() == Role::Switch && node.label() == Some("Keep unsaved drafts on exit")
+        })
+        .expect("draft recovery preference")
+        .0;
+    assert!(s.ctx.accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: toggle,
+        data: None,
+    }));
+    s.settle();
+    assert!(!s.app.prefs.restore_drafts_on_exit);
+    s.key(Key::Escape);
+    s.settle();
+    assert!(!s.app.close_requested(Window::MAIN));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert!(!s.app.exit_draft_failed);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.doc().text(), "keep this draft");
+    assert!(s.app.save_settings());
+    assert!(
+        !Editor::open(profile, true, vec![])
+            .prefs
+            .restore_drafts_on_exit
+    );
+}
+
+#[test]
+fn failed_exit_checkpoint_keeps_every_unsaved_buffer_in_the_editor() {
+    let mut s = Desktop::new(960., 590.);
+    let profile = s.app.dir.clone();
+    s.app = Editor::open(profile.clone(), false, vec![]);
+    s.app.prefs.recover = false;
+    s.text("first unsaved buffer");
+    s.shortcut("mod-n");
+    s.text("second unsaved buffer");
+    let recovery = profile.join("recovery");
+    fs::create_dir_all(&recovery).unwrap();
+    let failed_dest = recovery.join(format!(
+        "recovery-{}-{}.json",
+        s.app.session_key,
+        s.app.tab().id
+    ));
+    fs::create_dir(&failed_dest).unwrap();
+
+    assert!(!s.app.close_requested(Window::MAIN));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    assert!(s.app.exit_draft_failed && !s.app.closing);
+    assert_eq!(s.app.tabs[0].doc.text(), "first unsaved buffer");
+    assert_eq!(s.app.tabs[1].doc.text(), "second unsaved buffer");
+    assert!(s.app.tabs[0].snapshot.as_ref().unwrap().is_file());
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    assert!(!s.app.exit_draft_failed && !s.app.closing);
+
+    fs::remove_dir(failed_dest).unwrap();
+    assert!(s.app.close_requested(Window::MAIN));
+    drop(std::mem::replace(
+        &mut s.app,
+        Editor::open(profile.clone(), true, vec![]),
+    ));
+    let restored = Editor::open(profile, false, vec![]);
+    assert!(
+        restored
+            .tabs
+            .iter()
+            .any(|tab| tab.doc.text() == "first unsaved buffer")
+    );
+    assert!(
+        restored
+            .tabs
+            .iter()
+            .any(|tab| tab.doc.text() == "second unsaved buffer")
+    );
+}
+
+#[test]
+fn two_editor_instances_keep_both_drafts_without_claiming_the_same_file_twice() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let path = root.path().join("shared.txt");
+    fs::write(&path, "shared original").unwrap();
+    let path = path.canonicalize().unwrap();
+    let mut first = Editor::open(profile.clone(), false, vec![path.clone()]);
+    let mut second = Editor::open(profile.clone(), false, vec![path.clone()]);
+    first.doc_mut().insert("editor one: ");
+    second.doc_mut().insert("editor two: ");
+    assert!(first.close_requested(Window::MAIN));
+    assert!(second.close_requested(Window::MAIN));
+    drop(first);
+    drop(second);
+    let restored = Editor::open(profile, false, vec![]);
+    assert_eq!(
+        restored
+            .tabs
+            .iter()
+            .filter(|tab| tab.doc.path() == Some(path.as_path()))
+            .count(),
+        1
+    );
+    let edits: std::collections::BTreeSet<_> = restored
+        .tabs
+        .iter()
+        .filter(|tab| tab.dirty())
+        .map(|tab| tab.doc.text())
+        .collect();
+    assert_eq!(
+        edits,
+        std::collections::BTreeSet::from([
+            "editor one: shared original",
+            "editor two: shared original"
+        ])
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "shared original");
+}
+
+#[test]
+fn exit_draft_survives_a_fresh_editor_process_and_no_session_does_not_consume_it() {
+    use std::process::Command;
+    const PROFILE: &str = "NOTEPADCP_EXIT_DRAFT_TEST_PROFILE";
+    const PHASE: &str = "NOTEPADCP_EXIT_DRAFT_TEST_PHASE";
+    const TEST: &str =
+        "tests::exit_draft_survives_a_fresh_editor_process_and_no_session_does_not_consume_it";
+    const DRAFT: &str = "Draft local only: ";
+
+    if let Some(profile) = std::env::var_os(PROFILE) {
+        let profile = PathBuf::from(profile);
+        let path = profile.parent().unwrap().join("original.txt");
+        match std::env::var(PHASE).unwrap().as_str() {
+            "quit" => {
+                let mut editor = Editor::open(profile, false, vec![path]);
+                editor.prefs.recover = false;
+                editor.doc_mut().insert(DRAFT);
+                assert!(editor.close_requested(Window::MAIN));
+                assert!(editor.closing);
+                assert_eq!(editor.modal, Modal::None);
+            }
+            "no-session" => {
+                let mut editor = Editor::open(profile, true, vec![]);
+                assert_eq!(editor.doc().text(), "");
+                editor.doc_mut().insert("temporary separate instance");
+                assert!(!editor.close_requested(Window::MAIN));
+                assert!(!editor.closing);
+            }
+            "recover" => {
+                let mut editor = Editor::open(profile, false, vec![]);
+                assert_eq!(
+                    editor.doc().path(),
+                    Some(path.canonicalize().unwrap().as_path())
+                );
+                assert_eq!(editor.doc().text(), format!("{DRAFT}disk bytes"));
+                assert!(editor.doc().is_dirty());
+                let idx = editor.current;
+                assert!(editor.tabs[idx].snapshot.as_ref().unwrap().exists());
+            }
+            other => panic!("unrecognized test phase {other}"),
+        }
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("original.txt");
+    fs::write(&path, "disk bytes").unwrap();
+    for phase in ["quit", "no-session", "recover"] {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--test-threads=1"])
+            .env(PROFILE, root.path().join("config"))
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "test phase {phase}: {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "disk bytes");
+    }
 }

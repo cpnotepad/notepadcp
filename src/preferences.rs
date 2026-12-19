@@ -790,6 +790,15 @@ impl Editor {
                             }
                             10 => {
                                 check!(remember, "重新打开上次会话", "Reopen last session");
+                                changed |= preference_switch(
+                                    ui,
+                                    &mut self.prefs.restore_drafts_on_exit,
+                                    t("退出时保留未保存的草稿", "Keep unsaved drafts on exit"),
+                                    Some(t(
+                                        "下次启动恢复，不写入原文件。关闭单个标签仍会询问。",
+                                        "Restore on the next launch without writing to the original files. Closing a tab still asks.",
+                                    )),
+                                );
                                 check!(
                                     recover,
                                     "启用本地恢复快照",
@@ -1242,7 +1251,7 @@ const SECTIONS: &[Section] = &[
         "Session & backup",
         "选择要恢复的内容和草稿备份频率。",
         "Choose what to restore and how often drafts are backed up.",
-        "session restore backup recovery draft 恢复 备份 草稿",
+        "session restore backup recovery draft exit unsaved 恢复 备份 草稿 退出 未保存",
         FileArchive
     ),
     section!(

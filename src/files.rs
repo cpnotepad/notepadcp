@@ -1,10 +1,10 @@
 //! File pickers, conflict-safe saving, close transactions and session recovery.
 use crate::{
     app::{Editor, Modal, Side},
-    persistence::{self, Backup},
+    persistence::{self, Backup, MAX_BACKUP, MAX_RECOVERY_DRAFTS},
 };
 use cpui::{FileDialog, FileDialogOutcome, Ui};
-use notepadcp_core::{CopyOverwrite, Document, Encoding, same_file};
+use notepadcp_core::{CopyOverwrite, DiskMarker, Document, Encoding, Eol, same_file};
 use std::{
     collections::{BTreeSet, VecDeque},
     fs, io,
@@ -40,7 +40,6 @@ pub enum Picker {
     SaveSession,
 }
 const DIALOG: &str = "notepadcp-file-dialog";
-const MAX_BACKUP: usize = 64 * 1024 * 1024;
 
 impl Editor {
     pub fn poll_files(&mut self, ui: &mut Ui<'_>) {
@@ -178,18 +177,46 @@ impl Editor {
     }
 
     pub fn exit(&mut self, ui: &mut Ui<'_>) {
-        self.begin_flow(ui, Flow::Exit);
+        if self.flow != Flow::Idle || self.picker.is_some() || self.closing {
+            return;
+        }
+        match self.try_exit_with_drafts() {
+            Some(true) => ui.quit(),
+            Some(false) => {}
+            None => self.begin_flow(ui, Flow::Exit),
+        }
     }
 
-    /// Finish an already-authorized clean exit, including native window close.
-    pub(crate) fn commit_editor_exit(&mut self) -> bool {
+    /// None uses the existing Save / Discard / Cancel flow. A checkpoint failure
+    /// cannot become permission to discard any draft.
+    pub(crate) fn try_exit_with_drafts(&mut self) -> Option<bool> {
+        self.exit_draft_failed = false;
+        if self.no_session
+            || !self.prefs.restore_drafts_on_exit
+            || self.tabs.iter().all(|tab| !tab.dirty())
+        {
+            return None;
+        }
+        if let Err(error) = self.persist_dirty_drafts(true) {
+            self.exit_draft_failed = true;
+            self.report_backup_failure(error);
+            return None;
+        }
+        Some(self.commit_editor_exit(true))
+    }
+
+    /// Finish a checkpointed or already-confirmed exit, without saving original documents.
+    pub(crate) fn commit_editor_exit(&mut self, keep_drafts: bool) -> bool {
         let settings_saved = self.save_settings();
         if !self.finish_update_exit(settings_saved) {
             return false;
         }
         for idx in 0..self.tabs.len() {
-            self.remove_snapshot(idx);
+            if !keep_drafts || !self.tabs[idx].dirty() {
+                self.remove_snapshot(idx);
+            }
         }
+        self.exit_draft_failed = false;
         self.closing = true;
         true
     }
@@ -233,76 +260,180 @@ impl Editor {
                 self.remove_snapshot(idx);
             }
         }
-        if !self
-            .tabs
-            .iter()
-            .any(|t| t.dirty() && t.backed_up != Some(t.doc.revision()))
-        {
-            return;
+        if let Err(error) = self.persist_dirty_drafts(false) {
+            self.report_backup_failure(error);
+        }
+    }
+
+    fn report_backup_failure(&mut self, error: io::Error) {
+        self.notify(format!(
+            "{}: {error}",
+            self.tr("无法备份草稿", "Could not back up draft")
+        ));
+    }
+
+    fn persist_dirty_drafts(&mut self, on_exit: bool) -> io::Result<()> {
+        let needs_write = |tab: &crate::app::Tab| {
+            tab.dirty() && (on_exit || tab.backed_up != Some(tab.doc.revision()))
+        };
+        if !self.tabs.iter().any(needs_write) {
+            return Ok(());
         }
         let recovery = self.dir.join("recovery");
-        if let Err(e) = private_recovery_dir(&recovery) {
-            self.notify(format!(
-                "{}: {e}",
-                self.tr("无法创建恢复目录", "Could not create recovery folder")
-            ));
-            return;
+        if !self.dir.is_absolute() {
+            return Err(io::Error::other("Cannot locate the draft folder"));
         }
-        let mut error = None;
-        for tab in &mut self.tabs {
-            let revision = tab.doc.revision();
-            if !tab.dirty() || tab.backed_up == Some(revision) {
-                continue;
-            }
-            let dest = tab
-                .snapshot
+        private_recovery_dir(&recovery)?;
+        // Keep the directory capacity check and writes serialized between editor processes.
+        // Individual draft leases are separate and stay held for the life of their tab.
+        let _writer = persistence::lease(&recovery.join("recovery-writer"))?;
+        let destination = |tab: &crate::app::Tab| {
+            tab.snapshot
                 .as_ref()
                 .filter(|p| p.parent() == Some(recovery.as_path()))
                 .cloned()
                 .unwrap_or_else(|| {
                     recovery.join(format!("recovery-{}-{}.json", self.session_key, tab.id))
-                });
-            let result = (|| -> io::Result<()> {
-                if tab.doc.text().len() > MAX_BACKUP {
-                    return Err(io::Error::other("Draft is too large for recovery"));
+                })
+        };
+        if on_exit {
+            let mut known = BTreeSet::new();
+            for entry in fs::read_dir(&recovery)? {
+                let path = entry?.path();
+                if persistence::is_draft_snapshot(&path) {
+                    known.insert(path);
                 }
-                let backup = Backup {
-                    name: tab.name.clone(),
-                    custom_name: tab.custom_name.clone(),
-                    text: tab.doc.text().to_owned(),
-                    cursor: tab.doc.cursor(),
-                    encoding: tab.doc.encoding().label().into(),
-                    eol: tab.doc.eol().as_str().into(),
-                    path: tab
-                        .doc
-                        .path()
-                        .or(tab.doc.recovery_source())
-                        .map(Path::to_path_buf),
-                    marks: tab.doc.bookmarks().iter().copied().collect(),
-                };
-                let data = serde_json::to_vec(&backup)?;
-                if data.len() > MAX_BACKUP {
-                    return Err(io::Error::other("Serialized draft exceeds 64 MiB"));
+                if known.len() > MAX_RECOVERY_DRAFTS {
+                    return Err(io::Error::other("Too many drafts in the recovery folder"));
                 }
-                if tab.lease.is_none() {
-                    tab.lease = Some(persistence::lease(&dest)?);
-                }
-                persistence::write(&dest, &data)
-            })();
-            match result {
-                Ok(()) => {
-                    tab.snapshot = Some(dest);
-                    tab.backed_up = Some(revision);
-                }
-                Err(e) => error = Some(e),
+            }
+            known.extend(
+                self.tabs
+                    .iter()
+                    .filter(|tab| needs_write(tab))
+                    .map(destination),
+            );
+            if known.len() > MAX_RECOVERY_DRAFTS {
+                return Err(io::Error::other(
+                    "Too many drafts to restore at next startup",
+                ));
             }
         }
-        if let Some(e) = error {
-            self.notify(format!(
-                "{}: {e}",
-                self.tr("无法备份草稿", "Could not back up draft")
-            ));
+        // Collect destinations before taking a mutable borrow of the tabs.
+        let paths: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| needs_write(tab))
+            .map(|(idx, tab)| (idx, destination(tab)))
+            .collect();
+        let mut error = None;
+        for (idx, dest) in paths {
+            let tab = &mut self.tabs[idx];
+            if let Err(failure) = persist_tab_draft(tab, dest, on_exit) {
+                if on_exit {
+                    return Err(failure);
+                }
+                // Periodic crash backup remains best-effort across all documents.
+                error = Some(failure);
+            }
         }
+        error.map_or(Ok(()), Err)
+    }
+
+    pub fn recover_drafts(&mut self) {
+        for (file, snapshot, guard) in persistence::recovered(&self.dir, self.prefs.recover) {
+            let enc = Encoding::ALL
+                .into_iter()
+                .find(|e| e.label() == snapshot.encoding)
+                .unwrap_or_default();
+            let eol = match snapshot.eol.as_str() {
+                "\r\n" => Eol::CrLf,
+                "\r" => Eol::Cr,
+                _ => Eol::Lf,
+            };
+            let Ok(mut doc) = Document::restore(snapshot.path, snapshot.text, enc, eol) else {
+                continue;
+            };
+            let replacement = if snapshot.on_exit {
+                snapshot
+                    .disk_fingerprint
+                    .and_then(|expected| self.reattach_draft(&mut doc, expected))
+            } else {
+                None
+            };
+            let _ = doc.set_selection(snapshot.cursor, snapshot.cursor);
+            for line in snapshot.marks {
+                if line < doc.line_count() {
+                    doc.toggle_bookmark(line);
+                }
+            }
+            let recovered_name = snapshot
+                .name
+                .strip_suffix(" · Recovered")
+                .or_else(|| snapshot.name.strip_suffix(" · 已恢复"))
+                .unwrap_or(&snapshot.name);
+            let caption = match doc.path().and_then(Path::file_name) {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => format!("{recovered_name} · {}", self.tr("已恢复", "Recovered")),
+            };
+            let idx = if let Some(idx) = replacement {
+                self.tabs[idx].doc = doc;
+                self.tabs[idx].syntax_rev = None;
+                idx
+            } else {
+                self.add_tab(doc, caption);
+                self.current
+            };
+            let tab = &mut self.tabs[idx];
+            tab.custom_name = snapshot
+                .custom_name
+                .as_deref()
+                .and_then(crate::untitled::clean_label);
+            tab.language = snapshot.language.filter(|lang| {
+                lang == "text"
+                    || self
+                        .plugins
+                        .languages()
+                        .any(|candidate| candidate.id == lang)
+            });
+            tab.snapshot = Some(file);
+            tab.lease = Some(guard);
+            tab.backed_up = Some(tab.doc.revision());
+            tab.exit_draft_snapshot = snapshot.on_exit;
+            tab.reveal();
+            self.refresh_indentation(idx);
+            self.activate(idx);
+        }
+    }
+
+    /// A matching dirty buffer from another recovered instance wins its own tab,
+    /// not the right to replace a draft already bound to the path.
+    fn reattach_draft(&self, draft: &mut Document, expected: [u8; 32]) -> Option<usize> {
+        let path = draft.recovery_source()?.to_owned();
+        if !crate::session::local_path(&path)
+            || !notepadcp_platform::safe_watch_file(&path)
+            || !notepadcp_core::local_watch_volume(&path)
+        {
+            return None;
+        }
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.doc.path() == Some(&path));
+        if index.is_some_and(|idx| self.tabs[idx].dirty()) {
+            return None;
+        }
+        let stamp = DiskMarker::probe(&path)?;
+        let original =
+            Document::read_watch_file(&path, draft.encoding(), &stamp, MAX_BACKUP as u64).ok()?;
+        if !notepadcp_platform::safe_watch_file(&path)
+            || DiskMarker::probe(&path).as_ref() != Some(&stamp)
+            || !draft.reattach_recovered(&original, expected)
+        {
+            return None;
+        }
+        index
     }
 
     pub fn pick(&mut self, picker: Picker) {
@@ -796,7 +927,7 @@ impl Editor {
         self.modal = Modal::None;
         self.show_modal = false;
         if flow == Flow::Exit {
-            if self.commit_editor_exit() {
+            if self.commit_editor_exit(false) {
                 ui.quit();
             }
             return;
@@ -883,6 +1014,7 @@ impl Editor {
 
     pub fn cancel_flow(&mut self) {
         self.updates.cancel_install();
+        self.exit_draft_failed = false;
         let reopen = match self.picker {
             Some(Picker::Program) => Modal::Run,
             Some(Picker::Plugin) => Modal::Plugins,
@@ -1047,12 +1179,14 @@ impl Editor {
                 self.tabs[index].lease = None;
                 let _ = fs::remove_file(path.with_extension("lock"));
                 self.tabs[index].backed_up = None;
+                self.tabs[index].exit_draft_snapshot = false;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.tabs[index].snapshot = None;
                 self.tabs[index].lease = None;
                 let _ = fs::remove_file(path.with_extension("lock"));
                 self.tabs[index].backed_up = None;
+                self.tabs[index].exit_draft_snapshot = false;
             }
             Err(e) => self.notify(format!(
                 "{}: {e}",
@@ -1060,6 +1194,46 @@ impl Editor {
             )),
         }
     }
+}
+
+fn persist_tab_draft(tab: &mut crate::app::Tab, dest: PathBuf, on_exit: bool) -> io::Result<()> {
+    if tab.doc.text().len() > MAX_BACKUP {
+        return Err(io::Error::other("Draft is too large for recovery"));
+    }
+    let backup = Backup {
+        on_exit: on_exit || tab.exit_draft_snapshot,
+        disk_fingerprint: tab.doc.disk_fingerprint(),
+        language: tab.language.clone(),
+        name: tab.name.clone(),
+        custom_name: tab.custom_name.clone(),
+        text: tab.doc.text().to_owned(),
+        cursor: tab.doc.cursor(),
+        encoding: tab.doc.encoding().label().into(),
+        eol: tab.doc.eol().as_str().into(),
+        path: tab
+            .doc
+            .path()
+            .or(tab.doc.recovery_source())
+            .map(Path::to_path_buf),
+        marks: tab.doc.bookmarks().iter().copied().collect(),
+    };
+    let data = serde_json::to_vec(&backup)?;
+    if data.len() > MAX_BACKUP {
+        return Err(io::Error::other("Serialized draft exceeds 64 MiB"));
+    }
+    let new_lease = if tab.lease.is_none() {
+        Some(persistence::lease(&dest)?)
+    } else {
+        None
+    };
+    persistence::write(&dest, &data)?;
+    if let Some(lease) = new_lease {
+        tab.lease = Some(lease);
+    }
+    tab.snapshot = Some(dest);
+    tab.backed_up = Some(tab.doc.revision());
+    tab.exit_draft_snapshot = backup.on_exit;
+    Ok(())
 }
 
 fn private_recovery_dir(path: &Path) -> io::Result<()> {

@@ -105,6 +105,7 @@ pub struct Tab {
     pub snapshot: Option<PathBuf>,
     pub lease: Option<std::fs::File>,
     pub backed_up: Option<u64>,
+    pub exit_draft_snapshot: bool,
     pub folded: BTreeSet<usize>,
     pub view_owner: usize,
     pub clone_view: Option<crate::dual_view::CloneView>,
@@ -126,6 +127,7 @@ impl Tab {
             snapshot: None,
             lease: None,
             backed_up: None,
+            exit_draft_snapshot: false,
             folded: BTreeSet::new(),
             view_owner: 0,
             clone_view: None,
@@ -230,6 +232,7 @@ pub struct Editor {
     pub message: String,
     pub message_until: Instant,
     pub close_request: bool,
+    pub exit_draft_failed: bool,
     pub fullscreen: bool,
     pub menu_revealed: bool,
     pub always_top: bool,
@@ -364,6 +367,7 @@ impl Editor {
             message: String::new(),
             message_until: now,
             close_request: false,
+            exit_draft_failed: false,
             fullscreen: false,
             menu_revealed: false,
             always_top,
@@ -388,35 +392,8 @@ impl Editor {
                 app.prefs.session_panes.clone(),
             );
         }
-        if !no_session && app.prefs.recover {
-            for (file, snapshot, guard) in persistence::recovered(&app.dir) {
-                let enc = Encoding::ALL
-                    .into_iter()
-                    .find(|e| e.label() == snapshot.encoding)
-                    .unwrap_or_default();
-                let eol = match snapshot.eol.as_str() {
-                    "\r\n" => Eol::CrLf,
-                    "\r" => Eol::Cr,
-                    _ => Eol::Lf,
-                };
-                if let Ok(mut doc) = Document::restore(snapshot.path, snapshot.text, enc, eol) {
-                    let _ = doc.set_selection(snapshot.cursor, snapshot.cursor);
-                    for line in snapshot.marks {
-                        if line < doc.line_count() {
-                            doc.toggle_bookmark(line);
-                        }
-                    }
-                    let title = format!("{} · {}", snapshot.name, app.tr("已恢复", "Recovered"));
-                    app.add_tab(doc, title);
-                    app.tab_mut().custom_name = snapshot
-                        .custom_name
-                        .as_deref()
-                        .and_then(crate::untitled::clean_label);
-                    app.tab_mut().snapshot = Some(file);
-                    app.tab_mut().lease = Some(guard);
-                    app.tab_mut().backed_up = Some(app.doc().revision());
-                }
-            }
+        if !no_session {
+            app.recover_drafts();
         }
         for path in paths {
             if path.is_dir() {
@@ -720,7 +697,11 @@ impl App for Editor {
                 self.leave_preferences(ui);
             }
             if self.modal == Modal::None && self.picker.is_none() {
-                self.exit(ui);
+                if self.exit_draft_failed {
+                    self.begin_flow(ui, Flow::Exit);
+                } else {
+                    self.exit(ui);
+                }
             }
         }
         if self.closing {
@@ -841,15 +822,15 @@ impl App for Editor {
             return true;
         }
 
-        // A clean, idle window can accept its native close immediately.
-        // Redraws are suspended while minimized or hidden; dirty documents
-        // and open dialogs must still follow the existing confirmation flow.
-        if self.modal == Modal::None
-            && self.picker.is_none()
-            && self.flow == Flow::Idle
-            && self.tabs.iter().all(|tab| !tab.dirty())
-        {
-            return self.commit_editor_exit();
+        // Close without waiting for a frame (which may be suspended while minimized).
+        // When confirmation is needed, keep the existing native-close dialog route.
+        if self.modal == Modal::None && self.picker.is_none() && self.flow == Flow::Idle {
+            if let Some(closed) = self.try_exit_with_drafts() {
+                return closed;
+            }
+            if self.tabs.iter().all(|tab| !tab.dirty()) {
+                return self.commit_editor_exit(false);
+            }
         }
 
         self.close_request = true;

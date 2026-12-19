@@ -384,6 +384,28 @@ impl Document {
         doc.recovery_source = path;
         Ok(doc)
     }
+    /// Bind an unsaved recovered copy to a clean, verified original. Future saves still use
+    /// the ordinary conflict check against the last known original bytes.
+    pub fn reattach_recovered(&mut self, original: &Self, expected: [u8; 32]) -> bool {
+        if !self.is_dirty()
+            || self.path.is_some()
+            || original.is_dirty()
+            || original.path.is_none()
+            || original.path != self.recovery_source
+            || original.disk_fingerprint() != Some(expected)
+            || original.disk_identity.is_none()
+            || original.disk_marker.is_none()
+        {
+            return false;
+        }
+        self.path.clone_from(&original.path);
+        self.disk_hash = original.disk_hash;
+        self.disk_identity = original.disk_identity;
+        self.disk_marker.clone_from(&original.disk_marker);
+        self.recovery_source = None;
+        true
+    }
+
     pub fn recovery_source(&self) -> Option<&Path> {
         self.recovery_source.as_deref()
     }

@@ -115,6 +115,12 @@ doesn't change the underlying paths.
 
 In **Settings → Preferences → Miscellaneous**, choose whether to check the active file, all open files, or none. When a local file changes, keep your open copy or reload from disk. Silent reload is optional and never replaces unsaved edits. You can also move the visible caret to the end on reload. Large, remote or unsupported files still use manual **File → Reload**.
 
+## Keep unsaved drafts when exiting
+
+By default, quitting NotepadCP keeps unsaved changes locally and restores them on the next normal launch without writing to the original files. If the original file can be verified unchanged, the restored edits stay linked to it and **Save** works as usual. If the file has changed, gone missing, or cannot be verified, the edits reopen as a separate recovered draft.
+
+Turn off **Settings → Preferences → Session & backup → Keep unsaved drafts on exit** to get the Save / Discard / Cancel prompt again. Closing a tab still asks, and the editor also falls back to asking if it cannot keep every draft. Periodic crash recovery is a separate setting. `--no-session` skips draft recovery and uses the usual prompts.
+
 ## Local extensions and settings
 
 Open **? → About NotepadCP** for the GitHub source and plugin template links. The links open in your default browser only when selected.

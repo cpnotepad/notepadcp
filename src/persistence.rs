@@ -85,6 +85,7 @@ pub struct Preferences {
     pub file_watch_silent: bool,
     pub file_watch_tail: bool,
     pub recover: bool,
+    pub restore_drafts_on_exit: bool,
     pub current_line: Option<crate::preferences::CurrentLine>,
     pub line_frame_width: usize,
     pub keep_right_click_selection: bool,
@@ -179,6 +180,7 @@ impl Default for Preferences {
             file_watch_silent: false,
             file_watch_tail: false,
             recover: true,
+            restore_drafts_on_exit: true,
             current_line: None,
             line_frame_width: 1,
             keep_right_click_selection: false,
@@ -312,8 +314,17 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
+pub const MAX_RECOVERY_DRAFTS: usize = 100;
+pub const MAX_BACKUP: usize = 64 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct Backup {
+    #[serde(default)]
+    pub on_exit: bool,
+    #[serde(default)]
+    pub disk_fingerprint: Option<[u8; 32]>,
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub path: Option<PathBuf>,
     #[serde(default)]
@@ -345,35 +356,41 @@ pub fn lease(snapshot: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-pub fn recovered(dir: &Path) -> Vec<(PathBuf, Backup, fs::File)> {
+pub fn is_draft_snapshot(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.starts_with("recovery-") && name.ends_with(".json"))
+}
+
+pub fn recovered(dir: &Path, include_periodic: bool) -> Vec<(PathBuf, Backup, fs::File)> {
     if !dir.is_absolute() {
         return vec![];
     }
     let paths = dir.join("recovery");
+    if !fs::symlink_metadata(&paths).is_ok_and(|meta| meta.is_dir()) {
+        return vec![];
+    }
     let mut restored = vec![];
-    for entry in fs::read_dir(paths)
+    for path in fs::read_dir(paths)
         .into_iter()
         .flatten()
         .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_draft_snapshot(path))
         .take(512)
     {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("recovery-") || !name.ends_with(".json") {
-            continue;
-        }
-        if restored.len() >= 100 {
+        if restored.len() >= MAX_RECOVERY_DRAFTS {
             break;
         }
         let Ok(guard) = lease(&path) else {
             continue;
         };
-        let Some(data) = bounded_read(&path, 64 * 1024 * 1024) else {
+        let Some(data) = bounded_read(&path, MAX_BACKUP as u64) else {
             continue;
         };
-        if let Ok(snapshot) = serde_json::from_slice(&data) {
+        if let Ok(snapshot) = serde_json::from_slice::<Backup>(&data)
+            && (include_periodic || snapshot.on_exit)
+        {
             restored.push((path, snapshot, guard));
         }
     }
@@ -398,7 +415,7 @@ mod tests {
                     .join("recovery/recovery-lease-fixture.json")
                     .is_file()
             );
-            let copies = recovered(&folder);
+            let copies = recovered(&folder, true);
             let want = std::env::var(EXPECT).unwrap();
             if want == "detached" {
                 assert_eq!(copies.len(), 1);
@@ -419,6 +436,9 @@ mod tests {
         write(
             &target,
             &serde_json::to_vec(&Backup {
+                on_exit: false,
+                disk_fingerprint: None,
+                language: None,
                 path: None,
                 marks: vec![],
                 name: "synthetic".into(),

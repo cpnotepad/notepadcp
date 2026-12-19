@@ -175,6 +175,12 @@ impl Editor {
                 }
                 Modal::ConfirmClose => {
                     ui.text(trim_caption(&self.visible_tab_caption(self.current))).font_semibold().truncate().w_fill();
+                    if self.flow == crate::files::Flow::Exit && self.exit_draft_failed {
+                        ui.text(tr(
+                            "无法保留所有草稿。请保存修改，或取消退出后重试。",
+                            "Not all drafts could be kept. Save your changes, or cancel and try again.",
+                        )).muted();
+                    }
                     ui.text(tr("关闭前是否保存？不保存将丢失未保存的修改。", "Save before closing? Discarding loses unsaved changes.")).muted();
                     ui.separator();
                     ui.row().w_fill().justify_end().gap(7).children(|ui| {
