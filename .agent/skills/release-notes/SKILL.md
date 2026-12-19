@@ -44,6 +44,52 @@ candidate commit, rebuild and verify against the new exact commit; do not
 reuse a previous SHA's checksums or signatures, or bump a version just
 because an unchanged release attempt is retried.
 
+## Run the local preflight before pushing a version tag
+
+Run these checks in the exact intended tree. Record the commit, tool
+versions, command results, and any platform checks that could not run on the
+available computer. A syntax check is not evidence that an installer or
+native integration works.
+
+```sh
+git diff --check
+cargo fetch --locked
+cargo metadata --offline --locked --format-version 1 >/dev/null
+cargo fmt --all -- --check
+cargo test --offline --locked --workspace
+python3 scripts/check_project_licensing.py --self-test
+python3 packaging/test_stage_desktop.py
+python3 .agent/skills/release-notes/scripts/test_release_notes.py
+actionlint .github/workflows/*.yml
+for script in packaging/*.sh; do bash -n "$script" || exit 1; done
+pwsh -NoProfile -NonInteractive -File packaging/test_windows_smoke.ps1
+```
+
+- Keep the checked-in Cargo.lock unchanged by dependency discovery. Check
+  that desktop build workflows respond only to the approved stable tag
+  pattern, not ordinary branch pushes, pull requests or manual runs.
+  The protected manual signing workflow is not a build trigger: it must
+  verify the stable tag and successful exact-commit desktop run.
+- The portable PowerShell test parses both Windows packaging scripts and
+  exercises the actual title-wait predicate: a fresh profile uses the
+  complete path, including Unicode and spaces; an untitled window, a
+  basename or the same filename in another directory must not count;
+  the window must belong to the expected process.
+- On a matching Windows host, run `./packaging/windows.ps1 -SmokeInstaller`
+  with PowerShell and NSIS; validate the normal GUI launch, Unicode
+  file-open, non-destructive close and setup/uninstall smoke. Run
+  `./packaging/windows-pe.ps1` to check the standalone static-runtime
+  package. On the available native Linux and macOS hosts, run the matching
+  packaging commands in [BUILD.md](../../../docs/BUILD.md); open a
+  fixture with spaces/Unicode through the packaged entry point and confirm
+  `--version` and the package architecture.
+- If a platform is unavailable locally, list the exact unrun native
+  checks. Do not skip the corresponding exact-tag native CI jobs,
+  artifact readback or checksums. Mark physical WinPE boot, Finder/Dock,
+  and file-manager integration as unverified unless actually exercised.
+  A local or CI failure blocks publishing; never pass off a package from
+  a different tree as the existing version tag.
+
 ## Determine the release range
 
 1. Use the exact intended target commit. Prefer the latest preceding stable
