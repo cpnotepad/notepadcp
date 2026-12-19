@@ -27,7 +27,7 @@ background callbacks.
 Enable, disable or uninstall the package in Plugins Admin. To replace it,
 uninstall the previous version first; installation never overwrites a file.
 During pre-release development, earlier preview manifest formats are not
-supported. Rebuild using the [current template](https://github.com/notepadcp/plugin-template).
+supported. Rebuild using the [current template](https://github.com/cpnotepad/plugin-template).
 The editor leaves existing manifests and documents untouched.
 
 ## Manifest format
@@ -96,7 +96,7 @@ text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
 `format: "notepadcp-plugin"`。`version` 是插件自己的版本。主题、高亮、固定命令
 和受限 Wasm 命令能同包提供；只声明与贡献对应、无重复的 `themes`、`syntax`、
 `commands` 权限。每个主题必须有同一 ID 下的完整浅色和深色配色。请从
-[当前模板](https://github.com/notepadcp/plugin-template) 创建独立插件仓库。
+[当前模板](https://github.com/cpnotepad/plugin-template) 创建独立插件仓库。
 正式发布前不维护旧预览插件清单兼容；遇到旧格式请用模板重建，程序不删不改原文件。
 
 从「插件 → 插件管理 → 安装 JSON 清单」安装，可禁用、启用或卸载。包含 Wasm 的

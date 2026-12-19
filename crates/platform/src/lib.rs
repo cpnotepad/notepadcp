@@ -26,13 +26,15 @@ pub fn document_switcher_control_is_down() -> bool {
 pub enum ProjectLink {
     Source,
     PluginTemplate,
+    Releases,
 }
 
 impl ProjectLink {
     pub const fn url(self) -> &'static str {
         match self {
-            Self::Source => "https://github.com/notepadcp/notepadcp",
-            Self::PluginTemplate => "https://github.com/notepadcp/plugin-template",
+            Self::Source => "https://github.com/cpnotepad/notepadcp",
+            Self::PluginTemplate => "https://github.com/cpnotepad/plugin-template",
+            Self::Releases => "https://github.com/cpnotepad/notepadcp/releases",
         }
     }
 }
@@ -43,7 +45,7 @@ pub fn open_project_repository(link: ProjectLink) -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let open = [111u16, 112, 101, 110, 0];
     let url: Vec<u16> = link.url().encode_utf16().chain([0]).collect();
-    // The URL is one of two fixed HTTPS constants, never document or user input.
+    // The URL is one of the fixed HTTPS constants, never document or user input.
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),

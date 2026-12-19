@@ -732,6 +732,10 @@ impl Editor {
                     ProjectLink::PluginTemplate,
                     self.tr("插件开发模板", "Plugin development template"),
                 ),
+                (
+                    ProjectLink::Releases,
+                    self.tr("版本下载", "Releases and downloads"),
+                ),
             ] {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     if ui

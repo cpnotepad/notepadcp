@@ -5,7 +5,7 @@ description = "A native cross-platform editor built with Rust and CPUI"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/notepadcp/notepadcp"
+repository = "https://github.com/cpnotepad/notepadcp"
 authors = ["Bang Liu <xuedang666@hotmail.com>"]
 
 [[bin]]

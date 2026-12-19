@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT 许可"></a>
-  <img src="docs/badges/release.png" width="125" height="24" alt="预览版，查看 Releases">
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="docs/badges/release.png" width="125" height="24" alt="到 GitHub Releases 查看版本与下载"></a>
   <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO 社区"></a>
 </p>
 
@@ -14,7 +14,7 @@
 
 一款沿用 Notepad++ 操作习惯的原生文本和代码编辑器。使用 Rust 与 [CPUI](https://github.com/DEEIX-AI/cpui) 开发，不内嵌浏览器。
 
-[使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/notepadcp/plugin-template)
+[使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/cpnotepad/plugin-template)
 
 ![NotepadCP 经典浅色主题，显示文件树、标签和 Rust 语法高亮](docs/screenshots/editor-classic-light.png)
 
@@ -35,6 +35,6 @@
 
 ## 项目信息
 
-[官网源码](site/README.md) · [打包与构建文档](docs/BUILD.md) · [Windows 更新说明](docs/windows-updates.md)
+[官网源码](https://github.com/cpnotepad/cpnotepad.github.io) · [打包与构建文档](docs/BUILD.md) · [Windows 更新说明](docs/windows-updates.md)
 
 自有部分采用 [MIT 许可](LICENSE)，[第三方组件](licenses/THIRD-PARTY-NOTICES.txt) 保留原许可。NotepadCP 是独立项目，不加载 Notepad++ 原生 DLL。

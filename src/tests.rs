@@ -4084,7 +4084,7 @@ fn settings_route_navigates_search_results_without_editing_the_active_document()
 }
 
 #[test]
-fn about_links_dispatch_only_the_two_explicit_github_destinations() {
+fn about_links_dispatch_only_the_explicit_github_destinations() {
     use cpui::accesskit::{Action, ActionRequest, TreeId};
     use notepadcp_platform::ProjectLink;
     let mut s = Desktop::new(820., 620.);
@@ -4100,12 +4100,17 @@ fn about_links_dispatch_only_the_two_explicit_github_destinations() {
         (
             "NotepadCP source code",
             ProjectLink::Source,
-            "https://github.com/notepadcp/notepadcp",
+            "https://github.com/cpnotepad/notepadcp",
         ),
         (
             "Plugin development template",
             ProjectLink::PluginTemplate,
-            "https://github.com/notepadcp/plugin-template",
+            "https://github.com/cpnotepad/plugin-template",
+        ),
+        (
+            "Releases and downloads",
+            ProjectLink::Releases,
+            "https://github.com/cpnotepad/notepadcp/releases",
         ),
     ] {
         let node = s

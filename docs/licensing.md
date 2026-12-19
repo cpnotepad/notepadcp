@@ -30,11 +30,10 @@ third-party terms still apply where content incorporates third-party work.
 
 This change applies to versions distributed with the MIT notice. It does not
 revoke any grant that recipients already received. In particular the
-[0.2.1 GPL-3.0-only source](https://github.com/notepadcp/notepadcp/blob/deadb76a0d559d77e57aafcf55499306d09294fa/LICENSE)
+[0.2.1 GPL-3.0-only source](https://github.com/cpnotepad/notepadcp/blob/deadb76a0d559d77e57aafcf55499306d09294fa/LICENSE)
 and its binaries keep the terms under which they were distributed. Previously
 released CC0 template examples remain available under the existing CC0 grant;
 their migration to MIT in subsequent template revisions does not withdraw CC0.
 
-New, project-owned official-site code will use MIT when the site is created;
-third-party assets and brand rights remain separate. This document does not
-publish a site or change repository visibility.
+Project-owned [website source](https://github.com/cpnotepad/cpnotepad.github.io) uses MIT.
+Third-party assets and brand rights remain separate.

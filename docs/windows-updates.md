@@ -5,7 +5,7 @@ has a trusted channel. Open **Help → Check for Updates** or **About** to
 check manually. **Preferences → General** can turn off automatic checks.
 Background checks run shortly after startup and then no more often than once
 per day on success (ten-minute retry on errors). A session-free start skips
-automatic network work. Offline or unconfigured editors remain fully usable.
+automatic network work. Offline or unconfigured editors remain fully usable. To download a release manually, use [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases); this page is not an automatic update feed.
 
 Nothing is downloaded or installed from a metadata check alone. A verified
 portable ZIP is offered in its own folder; extract it into a new folder next

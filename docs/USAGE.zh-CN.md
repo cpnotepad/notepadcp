@@ -4,7 +4,7 @@
 
 ## 打开与编辑
 
-将 Windows x64 免安装包完整解压，运行 `NotepadCP.exe`。安装版默认装到当前用户目录，不改系统的文件关联。试用包未签名，先核对来源和 SHA-256，再用文件副本试用。
+将 Windows x64 免安装包完整解压，运行 `NotepadCP.exe`。安装版默认装到当前用户目录，不改系统的文件关联。下载以 [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) 为准。Windows 包不含 Authenticode 签名，先核对来源和 SHA-256，再用文件副本试用。
 
 拖动状态栏右下角的六点手柄可调整窗口大小；最大化和全屏时隐藏。按 **F1** 可查看应用图标和版本信息。
 

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT license"></a>
-  <img src="docs/badges/release.png" width="125" height="24" alt="Preview releases">
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="docs/badges/release.png" width="125" height="24" alt="Release downloads on GitHub"></a>
   <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO community"></a>
 </p>
 
@@ -14,7 +14,7 @@
 
 A native text and code editor with familiar Notepad++ workflows. Built with Rust and [CPUI](https://github.com/DEEIX-AI/cpui), without a browser engine.
 
-[User guide](docs/USAGE.md) · [Platform support](docs/compatibility.md) · [Plugin template](https://github.com/notepadcp/plugin-template)
+[User guide](docs/USAGE.md) · [Platform support](docs/compatibility.md) · [Plugin template](https://github.com/cpnotepad/plugin-template)
 
 ![Classic light theme in NotepadCP, showing the folder tree, tabs, and highlighted Rust](docs/screenshots/editor-classic-light.png)
 
@@ -35,6 +35,6 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 
 ## Project
 
-[Website source](site/README.md) · [Packaging and build documentation](docs/BUILD.md) · [Windows update documentation](docs/windows-updates.md)
+[Website source](https://github.com/cpnotepad/cpnotepad.github.io) · [Packaging and build documentation](docs/BUILD.md) · [Windows update documentation](docs/windows-updates.md)
 
 NotepadCP's own work uses the [MIT](LICENSE) license. [Third-party components](licenses/THIRD-PARTY-NOTICES.txt) retain their licenses. NotepadCP is independent and does not load Notepad++ DLLs.

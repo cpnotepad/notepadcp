@@ -22,7 +22,7 @@ Use data for themes, syntax rules and fixed text transformations. Wasm is
 optional for a custom transformation. All contributions can live in one
 manifest with the exact corresponding permissions. If a popular theme or
 highlighter should also work without Wasm review, publish it as a separate
-data-only plugin from the [template](https://github.com/notepadcp/plugin-template).
+data-only plugin from the [template](https://github.com/cpnotepad/plugin-template).
 
 ## Build and install the Rust sample
 

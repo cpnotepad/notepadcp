@@ -4,7 +4,7 @@ English · [简体中文](USAGE.zh-CN.md)
 
 ## Open and edit
 
-On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The installer uses the current user's application directory and leaves system file associations unchanged. Preview binaries are unsigned; verify their source and the accompanying SHA-256. Start with a copy of a small document.
+On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The installer uses the current user's application directory and leaves system file associations unchanged. See [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) for available downloads. The Windows packages do not carry Authenticode signatures; verify the source and accompanying SHA-256. Start with a copy of a small document.
 
 Drag the dotted grip at the bottom right of the status bar to resize the window. It hides when maximized or in full screen. Press **F1** to view the app icon and version.
 
