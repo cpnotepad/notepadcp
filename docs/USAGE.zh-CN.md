@@ -4,7 +4,7 @@
 
 ## 打开与编辑
 
-将 Windows x64 免安装包完整解压，运行 `NotepadCP.exe`。安装版默认装到当前用户目录，不改系统的文件关联。下载以 [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) 为准。Windows 包不含 Authenticode 签名，先核对来源和 SHA-256，再用文件副本试用。
+将 Windows x64 免安装包完整解压，运行 `NotepadCP.exe`。安装版默认装到当前用户目录，不改默认编辑器。下载以 [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) 为准。Windows 包不含 Authenticode 签名，先核对来源和 SHA-256，再用文件副本试用。
 
 拖动状态栏右下角的六点手柄可调整窗口大小；最大化和全屏时隐藏。按 **F1** 可查看应用图标和版本信息。
 
@@ -106,7 +106,8 @@
 ## 自定义语言高亮
 
 打开「语言 → 自定义语言 → 管理自定义语言…」。新增时填写名称和文件扩展名，也可
-按分类配置关键字、行／区块注释、数字、运算符、字符串引号和同一行的成对分隔符。
+在四个页签中配置关键字、行／区块注释、数字、运算符、字符串引号和同一行的成对分隔符。
+焦点在页签栏时，可用左右方向键切换，用 Home/End 跳到首尾。
 多项用空格或换行隔开，起始符和结束符需逐一配对。可从语言菜单选择规则，或点「应用到此标签」。没有被内置或已安装规则
 匹配的扩展名会自动选用自定义规则；也可以手动覆盖已有语言。
 
@@ -125,10 +126,12 @@
 ## 从系统文件管理器打开文件
 
 Windows 安装后，可在常见文本和源码文件的「打开方式」里选择 NotepadCP。若安装时
-勾选了桌面快捷方式，也可以把文件拖到桌面图标上。Linux 把 AppImage 放在固定位置
-后，运行一次 `./NotepadCP.AppImage --install-desktop-entry` 可把它加入应用列表和
-「打开方式」，用 `--remove-desktop-entry` 可撤销；桌面图标是否接收拖放由文件管理器
-决定。两种方式都不会更改默认编辑器。
+勾选了桌面快捷方式，也可以把文件拖到桌面图标上。macOS 请使用打包好的
+`NotepadCP.app`。对系统识别的文本及源码类型，可用 Finder 的「打开方式」，
+或把文件拖到 Finder 或 Dock 中的应用图标。Linux 把 AppImage 放在固定位置后，
+加上 `--install-desktop-entry` 运行一次即可加入应用列表和「打开方式」，
+用 `--remove-desktop-entry` 可撤销；桌面图标是否接收拖放取决于文件管理器。
+这些注册都不会更改默认编辑器。
 
 ## 插件与数据目录
 

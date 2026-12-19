@@ -4,7 +4,7 @@ English · [简体中文](USAGE.zh-CN.md)
 
 ## Open and edit
 
-On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The installer uses the current user's application directory and leaves system file associations unchanged. See [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) for available downloads. The Windows packages do not carry Authenticode signatures; verify the source and accompanying SHA-256. Start with a copy of a small document.
+On Windows x64, fully unzip the portable package, then run `NotepadCP.exe`. The installer uses the current user's application directory and leaves your default editor unchanged. See [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) for available downloads. The Windows packages do not carry Authenticode signatures; verify the source and accompanying SHA-256. Start with a copy of a small document.
 
 Drag the dotted grip at the bottom right of the status bar to resize the window. It hides when maximized or in full screen. Press **F1** to view the app icon and version.
 
@@ -130,7 +130,8 @@ Turn off **Settings → Preferences → Session & backup → Keep unsaved drafts
 Open **Language → User Defined Language → Manage User Defined Languages…**.
 Create a named rule with filename extensions, then optionally add keywords,
 line and block comments, number highlighting, operators, string quotes, or
-same-line pairs in the rule editor's four sections. Separate entries with spaces
+same-line pairs in the rule editor's four tabs. With the tab strip focused, use
+Left/Right to change tabs or Home/End to jump to the first/last one. Separate entries with spaces
 or newlines, and pair each start with its corresponding end. Select the
 rule from the Language menu or use **Apply to This Tab**. Unclaimed extensions
 are auto-detected; a built-in or installed plugin match still wins unless you
@@ -156,11 +157,13 @@ recovered drafts, not written into the Markdown file.
 
 On Windows, install NotepadCP to add it under **Open with** for common text and
 source files. You can also drop files onto the NotepadCP desktop shortcut if you
-selected that shortcut during setup. On Linux, integrate the AppImage with your
-desktop or run `./NotepadCP.AppImage --install-desktop-entry` once to make it
-available under **Open With**. To remove it, use `--remove-desktop-entry`. Linux
-desktop icon drop support varies by file manager. Neither setup changes your
-default editor.
+selected that shortcut during setup. On macOS, use the packaged
+`NotepadCP.app`. For recognized text and source types, use Finder **Open With**
+or drop the documents onto the app icon in Finder or the Dock. On Linux, move
+the AppImage to a permanent location and run it with `--install-desktop-entry`
+once to add it under **Open With**. Remove that entry with
+`--remove-desktop-entry`. Linux icon drop support varies by file manager.
+These registrations don't change your default editor.
 
 ## Local extensions and settings
 

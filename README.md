@@ -25,13 +25,19 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 - **Edit your way.** Pin and reorder tabs, split the editor, or open the same file in two panes. Use multiple carets, column selections, code folding, and bookmarks.
 - **Find and revise.** Match regular expressions, search across open tabs or a folder, and record macros for repeated edits.
 - **Keep your drafts.** Unsaved changes are restored on the next launch by default, without changing the original files.
-- **Make it yours.** Choose Classic or Modern in light or dark, follow the system, customize shortcuts and syntax rules, or choose a light or dark Markdown preset for a single tab.
+- **Make it yours.** Choose Classic or Modern in light or dark, follow the system, customize shortcuts and syntax rules in the tabbed rules editor. Markdown uses a built-in light or dark preset based on the system appearance by default; override it for a single document.
 
 ## Modern theme
 
 ![Modern dark theme in NotepadCP with the same sample workspace and Rust file](docs/screenshots/editor-modern-dark.png)
 
 *Modern · Dark. Both screenshots are rendered by NotepadCP with sample files.*
+
+## Downloads
+
+See [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) for available
+packages: Windows x64 installer and portable ZIP, standalone WinPE x64 EXE,
+separate macOS Intel and Apple Silicon ZIPs, and Linux x86-64 AppImage.
 
 ## Project
 

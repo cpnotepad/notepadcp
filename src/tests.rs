@@ -4904,10 +4904,13 @@ fn language_rule_pages_are_keyboard_navigable_in_a_narrow_dialog() {
         assert_eq!(s.ctx.accessibility().focus, tabs);
         s.key(key);
         s.settle();
-        assert!(s.ctx.accessibility().nodes.iter().any(|(_, node)| {
-            matches!(node.role(), Role::TextInput | Role::MultilineTextInput)
-                && node.label() == Some(field)
-        }), "tab key {key:?} should reveal {field}");
+        assert!(
+            s.ctx.accessibility().nodes.iter().any(|(_, node)| {
+                matches!(node.role(), Role::TextInput | Role::MultilineTextInput)
+                    && node.label() == Some(field)
+            }),
+            "tab key {key:?} should reveal {field}"
+        );
     }
     assert_eq!(s.app.modal, Modal::EditUserLanguage);
 }

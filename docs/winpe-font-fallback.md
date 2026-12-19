@@ -1,7 +1,7 @@
 # Optional WinPE font fallback
 
 The ordinary Windows build still uses the existing system font configuration.
-For the single-file x64 WinPE test build, add the Cargo feature `winpe-fonts`
+For the standalone x64 WinPE build, add the Cargo feature `winpe-fonts`
 and set `-C target-feature=+crt-static` in the MSVC target Rust flags. This
 adds font bytes to NotepadCP.exe; no font install, registration or sidecar is
 required. It does not remove ordinary Win32 dependencies.

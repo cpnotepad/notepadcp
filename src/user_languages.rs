@@ -301,7 +301,11 @@ impl UserLanguages {
         // The tab strip stays one row even in a narrow dialog; leave room for
         // the explanatory text to wrap without squeezing the editing area.
         let height = (ui.window_size().1
-            - if ui.window_size().0 < 560. { 260. } else { 236. })
+            - if ui.window_size().0 < 560. {
+                260.
+            } else {
+                236.
+            })
         .clamp(120., 338.);
         let t = ui.theme();
         ui.key(self.section as u8, |ui| {
