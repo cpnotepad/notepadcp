@@ -195,7 +195,8 @@ pub(crate) fn system_dark(window: &Window) -> bool {
     #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
     {
         let asked = linux::portal::dark();
-        asked.unwrap_or_else(|| window.theme() == Some(winit::window::Theme::Dark))
+        let _ = window;
+        asked.unwrap_or(false)
     }
     // winit's value goes stale once a theme is set: read the registry.
     #[cfg(windows)]
@@ -203,8 +204,13 @@ pub(crate) fn system_dark(window: &Window) -> bool {
         let _ = window;
         windows::appearance::dark()
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        apple::system_dark()
+    }
     // In a browser winit reads `prefers-color-scheme`.
-    #[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
     {
         window.theme() == Some(winit::window::Theme::Dark)
     }

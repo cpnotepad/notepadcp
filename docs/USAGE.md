@@ -129,8 +129,9 @@ Turn off **Settings → Preferences → Session & backup → Keep unsaved drafts
 
 Open **Language → User Defined Language → Manage User Defined Languages…**.
 Create a named rule with filename extensions, then optionally add keywords,
-line and block comments, or string quote delimiters. Separate each list with
-spaces; pair each block-comment start with its corresponding end. Select the
+line and block comments, number highlighting, operators, string quotes, or
+same-line pairs in the rule editor's four sections. Separate entries with spaces
+or newlines, and pair each start with its corresponding end. Select the
 rule from the Language menu or use **Apply to This Tab**. Unclaimed extensions
 are auto-detected; a built-in or installed plugin match still wins unless you
 select the user-defined rule manually.
@@ -141,10 +142,12 @@ UDL XML cannot be imported, and user-defined rules use the active theme's colors
 ## Markdown light and dark presets
 
 Markdown files (`.md`, `.markdown`, `.mdx`) are detected automatically and their
-editor colors follow the app theme by default. In **Language** or the status
+editor uses built-in Markdown highlighting. The system's light/dark appearance
+selects the preset, independently of a fixed app theme. In **Language** or the status
 bar language picker, choose **Markdown · Light (Built-in)** or **Markdown ·
 Dark (Built-in)** to set this tab's editor colors only. Both presets use the
-same Markdown highlighting rules. Choose **Markdown · Follow Theme** to keep
+same Markdown rules for headings, links and images, HTML tags, emphasis, lists,
+quotes, comments and code. Choose **Markdown · System Light/Dark** to keep
 Markdown without a fixed palette, or **Autodetect** to go back to detecting the
 language by extension. The choice is kept with the tab in saved sessions and
 recovered drafts, not written into the Markdown file.

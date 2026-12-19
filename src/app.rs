@@ -143,7 +143,9 @@ impl Tab {
         self.language
             .as_deref()
             .and_then(|id| {
-                if crate::markdown::Preset::from_choice(id).is_some() {
+                if id == crate::markdown::LANGUAGE
+                    || crate::markdown::Preset::from_choice(id).is_some()
+                {
                     return crate::markdown::available(plugins)
                         .then_some(crate::markdown::LANGUAGE);
                 }
@@ -259,6 +261,7 @@ pub struct Editor {
     pub closed: Vec<PathBuf>,
     pub last_theme: Option<(cpui::Appearance, cpui::Theme, cpui::Theme)>,
     pub dark_now: bool,
+    pub(crate) system_dark_now: bool,
     pub last_prefs: Instant,
     pub tab_strip: crate::tab_bar::TabStrip,
     pub tab_paint: crate::tab_bar::RotatedTabPaint,
@@ -398,6 +401,7 @@ impl Editor {
             closed: vec![],
             last_theme: None,
             dark_now,
+            system_dark_now: false,
             last_prefs: now,
             tab_strip: Default::default(),
             tab_paint: Default::default(),

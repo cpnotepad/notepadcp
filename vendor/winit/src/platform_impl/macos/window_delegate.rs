@@ -471,13 +471,6 @@ declare_class!(
 
                 trace!(old = %unsafe { old.name() }, new = %unsafe { new.name() }, "effectiveAppearance changed");
 
-                // Ignore the change if the window's theme is customized by the user (since in that
-                // case the `effectiveAppearance` is only emitted upon said customization, and then
-                // it's triggered directly by a user action, and we don't want to emit the event).
-                if unsafe { self.window().appearance() }.is_some() {
-                    return;
-                }
-
                 let old = appearance_to_theme(old);
                 let new = appearance_to_theme(new);
                 // Check that the theme changed in Winit's terms (the theme might have changed on
@@ -497,8 +490,9 @@ declare_class!(
 
 impl Drop for WindowDelegate {
     fn drop(&mut self) {
-        unsafe {
-            self.window().removeObserver_forKeyPath(self, ns_string!("effectiveAppearance"));
+        let app = NSApplication::sharedApplication(MainThreadMarker::from(&*self));
+        if app.respondsToSelector(sel!(effectiveAppearance)) {
+            unsafe { app.removeObserver_forKeyPath(self, ns_string!("effectiveAppearance")) };
         }
     }
 }
@@ -759,18 +753,21 @@ impl WindowDelegate {
         }
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
-        // Listen for theme change event.
-        //
-        // SAFETY: The observer is un-registered in the `Drop` of the delegate.
-        unsafe {
-            window.addObserver_forKeyPath_options_context(
-                &delegate,
-                ns_string!("effectiveAppearance"),
-                NSKeyValueObservingOptions::NSKeyValueObservingOptionNew
-                    | NSKeyValueObservingOptions::NSKeyValueObservingOptionOld,
-                ptr::null_mut(),
-            )
-        };
+        // Observe the application appearance, so an explicit window appearance
+        // does not hide system changes from the editor.
+        let app = NSApplication::sharedApplication(mtm);
+        if app.respondsToSelector(sel!(effectiveAppearance)) {
+            // SAFETY: The observer is un-registered in WindowDelegate::drop.
+            unsafe {
+                app.addObserver_forKeyPath_options_context(
+                    &delegate,
+                    ns_string!("effectiveAppearance"),
+                    NSKeyValueObservingOptions::NSKeyValueObservingOptionNew
+                        | NSKeyValueObservingOptions::NSKeyValueObservingOptionOld,
+                    ptr::null_mut(),
+                )
+            };
+        }
 
         if attrs.blur {
             delegate.set_blur(attrs.blur);

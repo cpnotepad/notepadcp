@@ -538,6 +538,7 @@ impl<'a> Ui<'a> {
             ui: self,
             id: dialog_id(key),
             title: None,
+            width: None,
         }
     }
 
@@ -1448,6 +1449,7 @@ pub struct Dialog<'u, 'a> {
     ui: &'u mut Ui<'a>,
     id: Id,
     title: Option<Range<u32>>,
+    width: Option<f32>,
 }
 
 impl<'a> Dialog<'_, 'a> {
@@ -1464,6 +1466,12 @@ impl<'a> Dialog<'_, 'a> {
     /// ```
     pub fn title(mut self, title: impl Display) -> Self {
         self.title = Some(self.ui.push_text(title));
+        self
+    }
+
+    /// Sets a custom logical width, limited by the available window size.
+    pub fn w(mut self, width: impl crate::style::Length) -> Self {
+        self.width = Some(width.px());
         self
     }
 
@@ -1491,7 +1499,7 @@ impl<'a> Dialog<'_, 'a> {
         if shown <= 0.0 {
             return None;
         }
-        let panel = ui.dialog_panel(ui.ctx.theme.wider(DIALOG_WIDTH), shown);
+        let panel = ui.dialog_panel(self.width.unwrap_or_else(|| ui.ctx.theme.wider(DIALOG_WIDTH)), shown);
         let result = ui.modal(panel, (self.title, None), (open, shown), f).0;
         open.then_some(result)
     }

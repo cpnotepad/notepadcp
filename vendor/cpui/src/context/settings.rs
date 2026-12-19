@@ -274,6 +274,10 @@ impl Context {
         self.resolve_theme();
     }
 
+    pub(crate) fn system_is_dark(&self) -> bool {
+        self.system_dark
+    }
+
     /// A change during a build triggers another pass.
     pub(super) fn resolve_theme(&mut self) {
         let dark = match self.appearance {

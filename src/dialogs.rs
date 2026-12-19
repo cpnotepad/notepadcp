@@ -165,7 +165,15 @@ impl Editor {
         } else {
             9
         };
-        let result = ui.dialog(DIALOG).title(modal_title(english, mode)).children(|ui| {
+        let wide_udl = matches!(mode, Modal::UserLanguages | Modal::EditUserLanguage);
+        let dialog_width = (ui.window_size().0 - 48.).clamp(250., 660.);
+        let dialog = ui.dialog(DIALOG).title(modal_title(english, mode));
+        let dialog = if wide_udl {
+            dialog.w(dialog_width)
+        } else {
+            dialog
+        };
+        let result = dialog.children(|ui| {
             ui.column().gap(gap).w_fill().children(|ui| match mode {
                 Modal::None => Action::Wait,
                 Modal::ConfirmReplaceOpen => {
@@ -396,7 +404,7 @@ impl Editor {
                         (Some("text".to_owned()), tr("纯文本", "Plain text").to_owned()),
                     ];
                     if let Some(markdown) = self.plugins.languages().find(|l| l.id == crate::markdown::LANGUAGE) {
-                        options.push((Some(markdown.id.into()), format!("{}  ·  {}", self.markdown_follow_theme_label(), markdown.extensions.join(", "))));
+                        options.push((Some(markdown.id.into()), format!("{}  ·  {}", self.markdown_system_label(), markdown.extensions.join(", "))));
                         options.extend(crate::markdown::Preset::ALL.map(|p| (Some(p.choice().into()), p.menu_label(english))));
                     }
                     options.extend(self.plugins.languages().filter(|l| !matches!(l.id, "text" | crate::markdown::LANGUAGE)).map(|l| {

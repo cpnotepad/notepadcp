@@ -4762,7 +4762,7 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
 
     let mut s = Desktop::new(1110., 710.);
     s.app.prefs.english = true;
-    s.open("work.example", "begin # note");
+    s.open("work.example", "begin => <% set 25 %> 17 # note");
     s.settle();
     for label in [
         "Language",
@@ -4787,17 +4787,25 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
     assert_eq!(s.app.modal, Modal::UserLanguages);
     click_accessible_button(&mut s, "New Language…");
     assert_eq!(s.app.modal, Modal::EditUserLanguage);
-    for (label, value) in [
-        ("Language name", "Example"),
-        ("Filename extensions", ".example"),
-        ("Keywords", "begin"),
+    for (section, label, value) in [
+        ("General", "Language name", "Example"),
+        ("General", "Filename extensions", ".example"),
+        ("Keywords", "Keywords", "begin"),
+        ("Comments & Numbers", "Line comment delimiters", "#"),
+        ("Operators & Delimiters", "Operators", "=>"),
+        ("Operators & Delimiters", "Delimiter starts", "<%"),
+        ("Operators & Delimiters", "Delimiter ends", "%>"),
     ] {
+        click_accessible_button(&mut s, section);
         let (target, _) = s
             .ctx
             .accessibility()
             .nodes
             .into_iter()
-            .find(|(_, n)| n.role() == Role::TextInput && n.label() == Some(label))
+            .find(|(_, n)| {
+                matches!(n.role(), Role::TextInput | Role::MultilineTextInput)
+                    && n.label() == Some(label)
+            })
             .unwrap_or_else(|| panic!("missing rule input: {label}"));
         assert!(s.ctx.accessibility_action(ActionRequest {
             action: Action::SetValue,
@@ -4807,6 +4815,7 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
         }));
         s.settle();
     }
+    s.snapshot("user-language-operators-and-delimiters");
     click_accessible_button(&mut s, "Save Rule");
     assert_eq!(s.app.modal, Modal::UserLanguages);
     assert!(
@@ -4822,10 +4831,25 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
         h.kind == notepadcp_plugins::TokenKind::Keyword
             && &s.app.doc().text()[h.range.clone()] == "begin"
     }));
+    for (kind, text) in [
+        (notepadcp_plugins::TokenKind::Operator, "=>"),
+        (notepadcp_plugins::TokenKind::String, "<% set 25 %>"),
+        (notepadcp_plugins::TokenKind::Number, "17"),
+        (notepadcp_plugins::TokenKind::Comment, "# note"),
+    ] {
+        assert!(
+            s.app
+                .tab()
+                .syntax
+                .iter()
+                .any(|h| { h.kind == kind && &s.app.doc().text()[h.range.clone()] == text }),
+            "{kind:?} {text}"
+        );
+    }
     assert!(!s.app.doc().is_dirty());
     assert_eq!(
         fs::read_to_string(s.root.path().join("work.example")).unwrap(),
-        "begin # note"
+        "begin => <% set 25 %> 17 # note"
     );
     s.snapshot("user-defined-language-highlighting");
 }
@@ -4937,8 +4961,7 @@ fn markdown_presets_switch_real_editor_colors_from_language_menu_without_rethemi
     s.app.prefs.english = true;
     s.app.prefs.current_line = Some(crate::preferences::CurrentLine::Background);
     s.app.select_mode(crate::theme::Mode::System);
-    let source =
-        "\n# HEADING AND SECTION\nPlain text with `inline code` and 42\n<!-- comment -->\n";
+    let source = "\n# HEADING AND SECTION\nPlain text with `inline code` and 42\n<!-- comment -->\n[Usage](docs/usage.md) and ![Image](assets/app.png)\n- **Strong** and *emphasis* / ~~struck~~\n> Quoted source\n";
     s.open("README.md", source);
     let markdown = s.app.current;
     s.open("other.rs", "fn other() {}\n");
@@ -4976,15 +4999,21 @@ fn markdown_presets_switch_real_editor_colors_from_language_menu_without_rethemi
         assert_eq!(app_skin.dark, system_dark);
         assert_eq!(s.app.tab().lang(&s.app.plugins), "markdown");
         assert_eq!(s.app.tab().language, None);
-        assert!(s.app.markdown_document_palette(s.app.tab()).is_none());
-        assert_eq!(pixel(&s, 370, 430), rgb(app_skin.paper));
+        let automatic = s.app.markdown_document_palette(s.app.tab()).unwrap().0;
+        assert_eq!(automatic.dark, system_dark);
+        assert_eq!(pixel(&s, 370, 430), rgb(automatic.paper));
         assert_eq!(pixel(&s, 390, 701), rgb(app_skin.status));
         let spans = canonical_spans(&s);
         for kind in [
-            TokenKind::Markup,
+            TokenKind::MarkdownHeading,
             TokenKind::String,
             TokenKind::Comment,
-            TokenKind::Number,
+            TokenKind::MarkdownLink,
+            TokenKind::MarkdownDestination,
+            TokenKind::MarkdownStrong,
+            TokenKind::MarkdownEmphasis,
+            TokenKind::MarkdownStrike,
+            TokenKind::MarkdownMarker,
         ] {
             assert!(spans.iter().any(|(token, _)| *token == kind));
         }
@@ -5030,7 +5059,7 @@ fn markdown_presets_switch_real_editor_colors_from_language_menu_without_rethemi
                 .filter(|&(x, y)| near(pixel(s, x, y)))
                 .count()
         };
-        let markup = Color::hex(t.markup);
+        let markup = preset.inks()[0];
         let unselected = highlight_ink(markup, skin.paper);
         assert!(contrast_ratio(unselected, skin.paper) >= 4.5);
         assert!(
@@ -5086,10 +5115,16 @@ fn markdown_presets_switch_real_editor_colors_from_language_menu_without_rethemi
 
         s.click(49., 699.);
         assert_eq!(s.app.modal, Modal::ChooseLanguage);
-        click_accessible_button(&mut s, "Markdown · Follow Theme  ·  md, markdown, mdx");
+        click_accessible_button(&mut s, "Markdown · System Light/Dark  ·  md, markdown, mdx");
         assert_eq!(s.app.tab().language.as_deref(), Some("markdown"));
-        assert_eq!(pixel(&s, 370, 430), rgb(app_skin.paper));
-        status_text(&s, "Status bar: Markdown");
+        assert_eq!(pixel(&s, 370, 430), rgb(automatic.paper));
+        status_text(
+            &s,
+            &format!(
+                "Status bar: {}",
+                Preset::from_system(system_dark).label(true)
+            ),
+        );
         click_menu(&mut s, "Language");
         click_menu(&mut s, "Autodetect");
         s.key(Key::Escape); // CPUI keeps checkable menu items open.
@@ -5099,6 +5134,34 @@ fn markdown_presets_switch_real_editor_colors_from_language_menu_without_rethemi
         assert_eq!(s.app.doc().text(), source);
         assert!(!s.app.doc().is_dirty());
     }
+
+    // A fixed application appearance must not pin an automatically detected
+    // Markdown document or affect a manually chosen language in that tab.
+    s.app.select_mode(crate::theme::Mode::Light);
+    s.ctx.set_system_dark(true);
+    s.settle();
+    assert!(!s.app.skin().dark);
+    assert_eq!(
+        s.app.resolved_markdown_preset(s.app.tab()),
+        Some(Preset::Dark)
+    );
+    s.snapshot("markdown-auto-dark-with-light-app");
+    s.ctx.set_system_dark(false);
+    s.settle();
+    assert_eq!(
+        s.app.resolved_markdown_preset(s.app.tab()),
+        Some(Preset::Light)
+    );
+    s.app.set_tab_language(Some("text".into()));
+    s.settle();
+    assert!(s.app.markdown_document_palette(s.app.tab()).is_none());
+    s.app.set_tab_language(Some(Preset::Dark.choice().into()));
+    s.ctx.set_system_dark(false);
+    s.settle();
+    assert_eq!(
+        s.app.resolved_markdown_preset(s.app.tab()),
+        Some(Preset::Dark)
+    );
 }
 
 #[test]
@@ -5115,7 +5178,7 @@ fn markdown_presets_roundtrip_in_sessions_and_recovered_cleanly_without_changing
         let mut editor = Editor::open(profile.clone(), false, vec![notes.clone()]);
         editor.set_tab_language(Some(Preset::Dark.choice().into()));
         assert!(editor.open_path(&legacy));
-        editor.set_tab_language(Some("markdown".into())); // Older explicit ID: still follows app theme.
+        editor.set_tab_language(Some("markdown".into())); // Older explicit ID is automatic.
         editor.activate(0);
         super::session::Session::capture(&editor)
             .save(&session)

@@ -16,6 +16,7 @@ static ID_SUFFIX: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct UserLanguages {
     pub(crate) entries: Vec<UserLanguage>,
     draft: Draft,
+    section: Section,
     pub(crate) pending_remove: Option<String>,
     pub(crate) error: String,
     blocked_file: bool,
@@ -32,6 +33,19 @@ struct Draft {
     block_ends: String,
     quotes: String,
     case_insensitive: bool,
+    disable_numbers: bool,
+    operators: String,
+    delimiter_starts: String,
+    delimiter_ends: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    General,
+    Keywords,
+    Comments,
+    Delimiters,
 }
 
 #[derive(Debug)]
@@ -64,8 +78,20 @@ impl From<&UserLanguage> for Draft {
                 .join(" "),
             quotes: rule.quotes.join(" "),
             case_insensitive: rule.case_insensitive,
+            disable_numbers: rule.disable_numbers,
+            operators: rule.operators.join(" "),
+            delimiter_starts: side(&rule.delimiters, 0),
+            delimiter_ends: side(&rule.delimiters, 1),
         }
     }
+}
+
+fn side(pairs: &[[String; 2]], i: usize) -> String {
+    pairs
+        .iter()
+        .map(|p| p[i].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn markers(value: &str) -> Vec<String> {
@@ -107,6 +133,15 @@ impl Draft {
             )
             .into());
         }
+        let delimiter_starts = markers(&self.delimiter_starts);
+        let delimiter_ends = markers(&self.delimiter_ends);
+        if delimiter_starts.len() != delimiter_ends.len() {
+            return Err(tr(
+                "分隔符的起始符和结束符必须成对。",
+                "Delimiter starts and ends must form pairs.",
+            )
+            .into());
+        }
         Ok(UserLanguage {
             id: self.id.clone().unwrap_or_else(new_id),
             name,
@@ -125,6 +160,13 @@ impl Draft {
                 .map(|(start, end)| [start, end])
                 .collect(),
             quotes: markers(&self.quotes),
+            operators: markers(&self.operators),
+            delimiters: delimiter_starts
+                .into_iter()
+                .zip(delimiter_ends)
+                .map(|(start, end)| [start, end])
+                .collect(),
+            disable_numbers: self.disable_numbers,
         })
     }
 }
@@ -197,6 +239,7 @@ impl UserLanguages {
             .and_then(|id| self.entries.iter().find(|rule| rule.id == id))
             .map(Draft::from)
             .unwrap_or_default();
+        self.section = Section::General;
         self.error.clear();
     }
 
@@ -240,62 +283,94 @@ impl UserLanguages {
     pub(crate) fn edit_fields(&mut self, ui: &mut Ui<'_>, english: bool) {
         let tr = |zh, en| if english { en } else { zh };
         ui.text(tr("扩展名、关键字和各组分隔符用空格分开。规则只做本地高亮。", "Separate extensions, keywords and delimiters with spaces. Rules only highlight locally.")).muted();
+        let sections = [
+            (Section::General, tr("基本", "General")),
+            (Section::Keywords, tr("关键字", "Keywords")),
+            (Section::Comments, tr("注释与数字", "Comments & Numbers")),
+            (
+                Section::Delimiters,
+                tr("运算符与分隔符", "Operators & Delimiters"),
+            ),
+        ];
+        ui.key("udl-section-tabs", |ui| {
+            let buttons = |ui: &mut Ui<'_>| {
+                for (section, label) in sections {
+                    if ui.key(label, |ui| {
+                        let button = ui.button(label).small();
+                        let appearance = if self.section == section {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        };
+                        appearance.clicked()
+                    }) {
+                        self.section = section;
+                    }
+                }
+            };
+            if ui.window_size().0 < 700. {
+                ui.column().gap(5).children(buttons);
+            } else {
+                ui.row().w_fill().gap(5).children(buttons);
+            }
+        });
         let d = &mut self.draft;
-        let height = (ui.window_size().1 - 185.).clamp(105., 380.);
-        ui.scroll()
-            .w_fill()
-            .h(height)
-            .scrollbar_gutter()
-            .children(|ui| {
-                ui.column().w_fill().gap(5).children(|ui| {
-                    input(
-                        ui,
-                        tr("语言名称", "Language name"),
-                        &mut d.name,
-                        "Example Script",
-                    );
-                    input(
-                        ui,
-                        tr("扩展名", "Filename extensions"),
-                        &mut d.extensions,
-                        "example exs",
-                    );
-                    input(
-                        ui,
-                        tr("关键字", "Keywords"),
-                        &mut d.keywords,
-                        "begin end let return",
-                    );
-                    input(
-                        ui,
-                        tr("行注释符", "Line comment delimiters"),
-                        &mut d.line_comments,
-                        "// #",
-                    );
-                    input(
-                        ui,
-                        tr("区块注释起始符", "Block comment starts"),
-                        &mut d.block_starts,
-                        "/*",
-                    );
-                    input(
-                        ui,
-                        tr("区块注释结束符", "Block comment ends"),
-                        &mut d.block_ends,
-                        "*/",
-                    );
-                    input(
-                        ui,
-                        tr("字符串引号", "String quote delimiters"),
-                        &mut d.quotes,
-                        "\" '",
-                    );
-                    let _ = ui.checkbox(
-                        &mut d.case_insensitive,
-                        tr("关键字忽略 ASCII 大小写", "Ignore ASCII case in keywords"),
-                    );
+        let height = (ui.window_size().1
+            - if ui.window_size().0 < 700. {
+                298.
+            } else {
+                236.
+            })
+        .clamp(120., 338.);
+        let t = ui.theme();
+        ui.key(self.section as u8, |ui| {
+            ui.scroll()
+                .w_fill()
+                .h(height)
+                .scrollbar_gutter()
+                .children(|ui| {
+                    ui.column().w_fill().bg(t.surface).bordered().rounded(8).p(12).gap(10)
+                        .children(|ui| match self.section {
+                            Section::General => {
+                                ui.text(tr("文件匹配", "File matching")).font_semibold();
+                                input(ui, tr("语言名称", "Language name"), &mut d.name, "Example Script");
+                                input(ui, tr("扩展名", "Filename extensions"), &mut d.extensions, "example exs");
+                                ui.text(tr(
+                                    "没有内置规则匹配时按扩展名自动应用；也可手动应用。",
+                                    "Applies to unclaimed extensions automatically, or to any tab you select.",
+                                )).text_sm().muted();
+                            }
+                            Section::Keywords => {
+                                ui.text(tr("按词匹配", "Word matching")).font_semibold();
+                                ui.textarea(&mut d.keywords).w_fill().multiline(5).mono()
+                                    .aria_label(tr("关键字", "Keywords"))
+                                    .placeholder("begin end let return");
+                                let _ = ui.checkbox(
+                                    &mut d.case_insensitive,
+                                    tr("关键字忽略 ASCII 大小写", "Ignore ASCII case in keywords"),
+                                );
+                            }
+                            Section::Comments => {
+                                ui.text(tr("行注释与区块注释", "Line and block comments")).font_semibold();
+                                input(ui, tr("行注释符", "Line comment delimiters"), &mut d.line_comments, "// #");
+                                input(ui, tr("区块注释起始符", "Block comment starts"), &mut d.block_starts, "/*");
+                                input(ui, tr("区块注释结束符", "Block comment ends"), &mut d.block_ends, "*/");
+                                let mut numbers = !d.disable_numbers;
+                                let _ = ui.checkbox(&mut numbers, tr("高亮数字", "Highlight numbers"));
+                                d.disable_numbers = !numbers;
+                            }
+                            Section::Delimiters => {
+                                ui.text(tr("运算符与字符串", "Operators and strings")).font_semibold();
+                                input(ui, tr("运算符", "Operators"), &mut d.operators, "=> == +");
+                                input(ui, tr("字符串引号", "String quote delimiters"), &mut d.quotes, "\" '");
+                                input(ui, tr("分隔符起始", "Delimiter starts"), &mut d.delimiter_starts, "<%");
+                                input(ui, tr("分隔符结束", "Delimiter ends"), &mut d.delimiter_ends, "%>");
+                                ui.text(tr("按顺序配对，仅在同一行内匹配。", "Pairs match in order and within a single line."))
+                                    .text_sm().muted();
+                            }
+                        });
                 });
-            });
+        });
     }
 }
 
@@ -325,6 +400,37 @@ impl Editor {
         {
             return Some(Choice::New);
         }
+        if crate::markdown::available(&self.plugins) {
+            let t = ui.theme();
+            let english = self.prefs.english;
+            let clicked = ui
+                .column()
+                .w_fill()
+                .bg(t.surface)
+                .bordered()
+                .rounded(8)
+                .p(10)
+                .gap(5)
+                .children(|ui| {
+                    ui.text(self.tr("内置 · Markdown", "Built-in · Markdown"))
+                        .font_semibold();
+                    ui.text(self.tr(
+                        "自动按系统浅深色选择，也可只对当前标签固定配色。",
+                        "Uses system light/dark automatically, or fix a preset for this tab.",
+                    ))
+                    .text_sm()
+                    .muted();
+                    ui.row().gap(6).children(|ui| {
+                        crate::markdown::Preset::ALL
+                            .into_iter()
+                            .find(|p| ui.button(p.label(english)).small().outline().clicked())
+                            .map(|p| Choice::Apply(p.choice().into()))
+                    })
+                });
+            if clicked.is_some() {
+                return clicked;
+            }
+        }
         if self.user_languages.entries.is_empty() {
             ui.text(self.tr(
                 "还没有自定义语言。新建后即可为文件应用高亮规则。",
@@ -333,7 +439,7 @@ impl Editor {
             .muted();
             return None;
         }
-        let height = (ui.window_size().1 - 180.).clamp(96., 340.);
+        let height = (ui.window_size().1 - 264.).clamp(78., 324.);
         ui.scroll()
             .w_fill()
             .h(height)

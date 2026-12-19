@@ -1,8 +1,9 @@
-//! Built-in Markdown color choices. Both use the original Markdown lexer.
+//! Markdown detection and independent light/dark editor presets.
 use crate::{
     app::{Editor, Tab},
     chrome::Skin,
 };
+use cpui::Color;
 use notepadcp_plugins::{Palette, PluginManager};
 
 pub(crate) const LANGUAGE: &str = "markdown";
@@ -15,6 +16,28 @@ pub(crate) enum Preset {
 
 impl Preset {
     pub(crate) const ALL: [Self; 2] = [Self::Light, Self::Dark];
+
+    pub(crate) const fn from_system(dark: bool) -> Self {
+        if dark { Self::Dark } else { Self::Light }
+    }
+
+    // Editor-only colors, independent of the active application family. The
+    // view additionally checks contrast on selected and current-line surfaces.
+    pub(crate) fn inks(self) -> [Color; 9] {
+        let colors = match self {
+            // Heading, link label, URL, strong, emphasis, strong-emphasis,
+            // strike, block markers and fence.
+            Self::Light => [
+                0xa84506, 0x6b27af, 0x0456a0, 0x18438c, 0x793d71, 0x58368b, 0x6f5464, 0x905014,
+                0x8b3e22,
+            ],
+            Self::Dark => [
+                0xffb45c, 0xd4a6ff, 0x80c5ff, 0xa9beff, 0xf5aadc, 0xdec1ff, 0xd3a8b9, 0xffbf78,
+                0xffaa88,
+            ],
+        };
+        colors.map(Color::hex)
+    }
 
     // A colon is reserved for presentation choices; plugin language IDs cannot
     // contain it. The existing session/draft language field can round-trip it.
@@ -62,19 +85,26 @@ impl Tab {
 }
 
 impl Editor {
-    pub(crate) fn markdown_follow_theme_label(&self) -> &'static str {
-        self.tr("Markdown · 跟随主题", "Markdown · Follow Theme")
+    pub(crate) fn markdown_system_label(&self) -> &'static str {
+        self.tr("Markdown · 系统浅深色", "Markdown · System Light/Dark")
+    }
+
+    pub(crate) fn resolved_markdown_preset(&self, tab: &Tab) -> Option<Preset> {
+        (tab.lang(&self.plugins) == LANGUAGE).then(|| {
+            tab.markdown_preset(&self.plugins)
+                .unwrap_or_else(|| Preset::from_system(self.system_dark_now))
+        })
     }
 
     pub(crate) fn tab_language_label(&self, tab: &Tab) -> String {
-        tab.markdown_preset(&self.plugins).map_or_else(
+        self.resolved_markdown_preset(tab).map_or_else(
             || self.syntax_name(tab.lang(&self.plugins)),
             |p| p.label(self.prefs.english).into(),
         )
     }
 
     pub(crate) fn markdown_document_palette(&self, tab: &Tab) -> Option<(Skin, &Palette)> {
-        let dark = tab.markdown_preset(&self.plugins)? == Preset::Dark;
+        let dark = self.resolved_markdown_preset(tab)? == Preset::Dark;
         let family = self
             .plugins
             .theme("modern")

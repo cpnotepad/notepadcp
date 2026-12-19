@@ -137,6 +137,38 @@ pub(crate) fn wheel_line() -> f32 {
     })
 }
 
+/// AppKit's appearance is separate from every window's override.
+#[cfg(target_os = "macos")]
+pub(crate) fn system_dark() -> bool {
+    use objc2::{class, runtime::Bool, sel};
+    let Some(dark) = clipboard::ns_string("NSAppearanceNameDarkAqua") else {
+        return false;
+    };
+    let Some(light) = clipboard::ns_string("NSAppearanceNameAqua") else {
+        return false;
+    };
+    // SAFETY: CPUI reads platform appearance on the AppKit main thread. The
+    // objects are live Foundation/AppKit objects and all nullable results are checked.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else { return false };
+        let supported: Bool = msg_send![app, respondsToSelector: sel!(effectiveAppearance)];
+        if !supported.as_bool() {
+            return false;
+        }
+        let appearance: *mut AnyObject = msg_send![app, effectiveAppearance];
+        let Some(appearance) = appearance.as_ref() else { return false };
+        let names: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*dark];
+        let Some(names) = names.as_ref() else { return false };
+        let choices: *mut AnyObject = msg_send![names, arrayByAddingObject: &*light];
+        let Some(choices) = choices.as_ref() else { return false };
+        let best: *mut AnyObject = msg_send![appearance, bestMatchFromAppearancesWithNames: choices];
+        let Some(best) = best.as_ref() else { return false };
+        let matches: Bool = msg_send![best, isEqualToString: &*dark];
+        matches.as_bool()
+    }
+}
+
 /// The part of `monitor` windows go in, without the menu bar and the Dock, in physical pixels.
 #[cfg(target_os = "macos")]
 pub(crate) fn work_area(monitor: &winit::monitor::MonitorHandle) -> Option<cpui_render::Rect> {

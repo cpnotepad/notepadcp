@@ -1115,7 +1115,7 @@ impl Editor {
                 .map_or(sk.paper.mix(Color::hex(0x39cf7b), 0.35), |p| p.word),
             sk.modern.map_or(sk.paper.mix(sk.accent, 0.25), |p| p.brace),
         ];
-        let token_colors = [
+        let base_colors = [
             sk.ink,
             Color::hex(theme.keyword),
             Color::hex(theme.string),
@@ -1123,6 +1123,20 @@ impl Editor {
             Color::hex(theme.number),
             Color::hex(theme.markup),
         ];
+        let markdown_inks = self
+            .resolved_markdown_preset(tab)
+            .unwrap_or_else(|| crate::markdown::Preset::from_system(sk.dark))
+            .inks();
+        let token_colors: [Color; 16] = std::array::from_fn(|index| {
+            if index == 15 {
+                Color::hex(theme.accent)
+            } else {
+                base_colors
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| markdown_inks[index - 6])
+            }
+        });
         let surfaces = [sk.paper, over_surface(sk.paper, line_fill)];
         let normal_inks = if markdown.is_some() {
             surfaces.map(|surface| token_colors.map(|ink| highlight_ink(ink, surface)))
@@ -1325,6 +1339,16 @@ impl Editor {
                             Some(TokenKind::Comment) => 3,
                             Some(TokenKind::Number) => 4,
                             Some(TokenKind::Markup) => 5,
+                            Some(TokenKind::MarkdownHeading) => 6,
+                            Some(TokenKind::MarkdownLink) => 7,
+                            Some(TokenKind::MarkdownDestination) => 8,
+                            Some(TokenKind::MarkdownStrong) => 9,
+                            Some(TokenKind::MarkdownEmphasis) => 10,
+                            Some(TokenKind::MarkdownStrongEmphasis) => 11,
+                            Some(TokenKind::MarkdownStrike) => 12,
+                            Some(TokenKind::MarkdownMarker) => 13,
+                            Some(TokenKind::MarkdownFence) => 14,
+                            Some(TokenKind::Operator) => 15,
                         };
                         let row = usize::from(current_fill);
                         let ink = highlight_inks
@@ -1359,10 +1383,14 @@ impl Editor {
                                 }
                             }
                             _ => {
-                                let glyph = if kind == Some(TokenKind::Keyword) && sk.classic {
-                                    font.bold()
-                                } else {
-                                    font
+                                let glyph = match kind {
+                                    Some(TokenKind::MarkdownStrongEmphasis) => font.bold().italic(),
+                                    Some(TokenKind::MarkdownEmphasis) => font.italic(),
+                                    Some(
+                                        TokenKind::MarkdownHeading | TokenKind::MarkdownStrong,
+                                    ) => font.bold(),
+                                    Some(TokenKind::Keyword) if sk.classic => font.bold(),
+                                    _ => font,
                                 };
                                 let c = unit.chars().next().unwrap();
                                 if c.len_utf8() == unit.len() {
@@ -1387,6 +1415,14 @@ impl Editor {
                                     );
                                 }
                             }
+                        }
+                        if kind == Some(TokenKind::MarkdownDestination) {
+                            f.rect(Rect::new(x, baseline + 2., cell.w, 1.), ink);
+                        } else if kind == Some(TokenKind::MarkdownStrike) {
+                            f.rect(
+                                Rect::new(x, baseline - self.prefs.font_size * 0.27, cell.w, 1.),
+                                ink,
+                            );
                         }
                         col += cells;
                     }

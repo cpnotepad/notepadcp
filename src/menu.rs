@@ -615,7 +615,7 @@ impl Editor {
                     self.language_item(
                         ui,
                         crate::markdown::LANGUAGE.into(),
-                        Some(self.markdown_follow_theme_label().into()),
+                        Some(self.markdown_system_label().into()),
                     );
                     for preset in crate::markdown::Preset::ALL {
                         self.language_item(

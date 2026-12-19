@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
+mod markdown;
 mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
@@ -33,6 +34,16 @@ pub enum TokenKind {
     String,
     Number,
     Markup,
+    Operator,
+    MarkdownHeading,
+    MarkdownLink,
+    MarkdownDestination,
+    MarkdownStrong,
+    MarkdownEmphasis,
+    MarkdownStrongEmphasis,
+    MarkdownStrike,
+    MarkdownMarker,
+    MarkdownFence,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +88,12 @@ struct Language {
     markup: bool,
     #[serde(default)]
     markdown: bool,
+    #[serde(skip)]
+    operators: Vec<String>,
+    #[serde(skip)]
+    delimiters: Vec<[String; 2]>,
+    #[serde(skip)]
+    disable_numbers: bool,
 }
 
 /// A local, data-only syntax definition. The host persists these separately
@@ -97,6 +114,16 @@ pub struct UserLanguage {
     pub block_comments: Vec<[String; 2]>,
     #[serde(default)]
     pub quotes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operators: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delimiters: Vec<[String; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disable_numbers: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub const USER_LANGUAGE_PREFIX: &str = "user-language-";
@@ -179,6 +206,13 @@ fn validate_languages(definitions: &mut [Language]) -> Result<(), PluginError> {
             || !l.block_comments.iter().flatten().all(|s| marker(s))
             || l.quotes.len() > 8
             || !l.quotes.iter().all(|s| marker(s))
+            || l.operators.len() > 64
+            || !l
+                .operators
+                .iter()
+                .all(|s| marker(s) && s.chars().all(|c| !word(c) && !c.is_control()))
+            || l.delimiters.len() > 8
+            || !l.delimiters.iter().flatten().all(|s| marker(s))
         {
             return Err(error("invalid language, extension, keyword or delimiter"));
         }
@@ -189,6 +223,8 @@ fn validate_languages(definitions: &mut [Language]) -> Result<(), PluginError> {
         l.block_comments
             .sort_by_key(|s| std::cmp::Reverse(s[0].len()));
         l.quotes.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        l.operators.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        l.delimiters.sort_by_key(|s| std::cmp::Reverse(s[0].len()));
     }
     Ok(())
 }
@@ -498,6 +534,9 @@ impl PluginManager {
                 quotes: definition.quotes.clone(),
                 markup: false,
                 markdown: false,
+                operators: definition.operators.clone(),
+                delimiters: definition.delimiters.clone(),
+                disable_numbers: definition.disable_numbers,
             });
         }
         validate_languages(&mut rules)?;
@@ -530,10 +569,23 @@ impl PluginManager {
     }
     fn language(&self, path: &Path) -> Option<&Language> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        // Existing built-in and plugin matches keep their precedence. A user
-        // can still explicitly select a rule for an overlapping extension.
-        self.enabled_languages()
-            .find(|l| l.extensions.contains(&extension))
+        // For Markdown, the shipped rule wins over any overlapping custom or
+        // plugin extension, including plugin IDs sorting before the built-ins.
+        let markdown = self
+            .plugins
+            .get("notepadcp-syntax")
+            .filter(|entry| entry.enabled)
+            .and_then(|entry| {
+                entry
+                    .manifest
+                    .languages
+                    .iter()
+                    .find(|l| l.markdown && l.extensions.contains(&extension))
+            });
+        markdown.or_else(|| {
+            self.enabled_languages()
+                .find(|l| l.extensions.contains(&extension))
+        })
     }
     pub fn highlight(&self, path: &Path, text: &str) -> Vec<Highlight> {
         self.language(path)
@@ -724,6 +776,9 @@ fn scan(l: &Language, text: &str) -> Vec<Highlight> {
     if text.len() > MAX_HIGHLIGHT_BYTES {
         return out;
     }
+    if l.markdown {
+        return markdown::scan(text);
+    }
     let mut i = 0;
     let mut inside_tag = false;
     while i < text.len() && out.len() < MAX_RANGES {
@@ -755,11 +810,6 @@ fn scan(l: &Language, text: &str) -> Vec<Highlight> {
         } else if l.markup && ch == '>' && inside_tag {
             inside_tag = false;
             Some((1, TokenKind::Markup))
-        } else if l.markdown
-            && (i == 0 || text.as_bytes()[i - 1] == b'\n')
-            && (rest.starts_with("# ") || rest.starts_with("##") || rest.starts_with("```"))
-        {
-            Some((line_end(), TokenKind::Markup))
         } else if let Some(q) = l
             .quotes
             .iter()
@@ -782,7 +832,20 @@ fn scan(l: &Language, text: &str) -> Vec<Highlight> {
                 }
             }
             Some((n, TokenKind::String))
-        } else if ch.is_ascii_digit() && (!l.markup || inside_tag) {
+        } else if let Some(pair) = l.delimiters.iter().find(|p| rest.starts_with(&p[0])) {
+            let start = pair[0].len();
+            let line = line_end();
+            let end = if start <= line {
+                rest[start..line]
+                    .find(&pair[1])
+                    .map_or(line, |end| start + end + pair[1].len())
+            } else {
+                start
+            };
+            Some((end, TokenKind::String))
+        } else if let Some(op) = l.operators.iter().find(|op| rest.starts_with(op.as_str())) {
+            Some((op.len(), TokenKind::Operator))
+        } else if !l.disable_numbers && ch.is_ascii_digit() && (!l.markup || inside_tag) {
             let mut end = rest
                 .bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))

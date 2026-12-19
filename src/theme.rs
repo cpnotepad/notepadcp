@@ -98,6 +98,7 @@ impl Editor {
             ui.set_appearance(settings.0);
             self.last_theme = Some(settings);
         }
+        self.system_dark_now = ui.system_is_dark();
         self.dark_now = match self.theme_choices().mode {
             Mode::System => ui.theme().is_dark(),
             Mode::Light => false,

@@ -321,6 +321,11 @@ impl<'a> Ui<'a> {
         self.ctx.theme
     }
 
+    /// Returns the desktop's appearance independently of a fixed application theme.
+    pub fn system_is_dark(&self) -> bool {
+        self.ctx.system_is_dark()
+    }
+
     /// Builds and paints what `f` adds with `theme`, while the rest of the window keeps the app's
     /// theme, which does not change. Derived from [`Ui::theme`], it follows appearance changes
     /// and theme transitions.
