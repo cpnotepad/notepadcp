@@ -6,7 +6,7 @@ pub use theme::{Palette, Theme};
 mod portable;
 pub use commands::CommandInfo;
 use commands::TextCommand;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -79,6 +79,36 @@ struct Language {
     markdown: bool,
 }
 
+/// A local, data-only syntax definition. The host persists these separately
+/// from plugins; a user language cannot carry executable contributions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserLanguage {
+    pub id: String,
+    pub name: String,
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub keywords: BTreeSet<String>,
+    #[serde(default)]
+    pub case_insensitive: bool,
+    #[serde(default)]
+    pub line_comments: Vec<String>,
+    #[serde(default)]
+    pub block_comments: Vec<[String; 2]>,
+    #[serde(default)]
+    pub quotes: Vec<String>,
+}
+
+pub const USER_LANGUAGE_PREFIX: &str = "user-language-";
+
+struct UserLanguageEntry {
+    name: String,
+    rules: Language,
+}
+
+/// A checked set of inert rules; applying it cannot read or execute anything.
+pub struct PreparedUserLanguages(Vec<UserLanguageEntry>);
+
 #[derive(Debug, Deserialize)]
 enum ManifestFormat {
     #[serde(rename = "notepadcp-plugin")]
@@ -128,6 +158,41 @@ fn marker(s: &str) -> bool {
     !s.is_empty() && s.len() <= 16 && !s.chars().any(char::is_whitespace)
 }
 
+fn validate_languages(definitions: &mut [Language]) -> Result<(), PluginError> {
+    let mut languages = BTreeSet::new();
+    let mut extensions = BTreeSet::new();
+    for l in definitions {
+        if !id(&l.id)
+            || !languages.insert(l.id.clone())
+            || l.extensions.is_empty()
+            || l.extensions.len() > 64
+            || l.extensions
+                .iter()
+                .any(|e| !id(e) || e.contains('.') || !extensions.insert(e.clone()))
+            || l.keywords.len() > 4096
+            || l.keywords
+                .iter()
+                .any(|k| k.is_empty() || k.len() > 64 || !k.chars().all(word))
+            || l.line_comments.len() > 8
+            || !l.line_comments.iter().all(|s| marker(s))
+            || l.block_comments.len() > 8
+            || !l.block_comments.iter().flatten().all(|s| marker(s))
+            || l.quotes.len() > 8
+            || !l.quotes.iter().all(|s| marker(s))
+        {
+            return Err(error("invalid language, extension, keyword or delimiter"));
+        }
+        if l.case_insensitive {
+            l.keywords = l.keywords.iter().map(|k| k.to_ascii_lowercase()).collect();
+        }
+        l.line_comments.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        l.block_comments
+            .sort_by_key(|s| std::cmp::Reverse(s[0].len()));
+        l.quotes.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    }
+    Ok(())
+}
+
 impl Manifest {
     fn parse(bytes: &[u8]) -> Result<Self, PluginError> {
         if bytes.len() > MAX_MANIFEST_BYTES {
@@ -172,37 +237,7 @@ impl Manifest {
                 ));
             }
         }
-        let mut languages = BTreeSet::new();
-        let mut extensions = BTreeSet::new();
-        for l in &mut m.languages {
-            if !id(&l.id)
-                || !languages.insert(l.id.clone())
-                || l.extensions.is_empty()
-                || l.extensions.len() > 64
-                || l.extensions
-                    .iter()
-                    .any(|e| !id(e) || e.contains('.') || !extensions.insert(e.clone()))
-                || l.keywords.len() > 4096
-                || l.keywords
-                    .iter()
-                    .any(|k| k.is_empty() || k.len() > 64 || !k.chars().all(word))
-                || l.line_comments.len() > 8
-                || !l.line_comments.iter().all(|s| marker(s))
-                || l.block_comments.len() > 8
-                || !l.block_comments.iter().flatten().all(|s| marker(s))
-                || l.quotes.len() > 8
-                || !l.quotes.iter().all(|s| marker(s))
-            {
-                return Err(error("invalid language, extension, keyword or delimiter"));
-            }
-            if l.case_insensitive {
-                l.keywords = l.keywords.iter().map(|k| k.to_ascii_lowercase()).collect();
-            }
-            l.line_comments.sort_by_key(|s| std::cmp::Reverse(s.len()));
-            l.block_comments
-                .sort_by_key(|s| std::cmp::Reverse(s[0].len()));
-            l.quotes.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        }
+        validate_languages(&mut m.languages)?;
         let mut command_ids = BTreeSet::new();
         for command in &m.commands {
             if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
@@ -287,6 +322,7 @@ pub struct LanguageInfo<'a> {
 }
 pub struct PluginManager {
     plugins: BTreeMap<String, Entry>,
+    user_languages: Vec<UserLanguageEntry>,
 }
 impl Default for PluginManager {
     fn default() -> Self {
@@ -311,7 +347,10 @@ impl PluginManager {
                 },
             );
         }
-        Self { plugins }
+        Self {
+            plugins,
+            user_languages: Vec::new(),
+        }
     }
     pub fn plugins(&self) -> impl Iterator<Item = PluginInfo> + '_ {
         self.plugins.values().map(|e| {
@@ -406,41 +445,94 @@ impl PluginManager {
     pub fn detect_language(&self, path: &Path) -> Option<&str> {
         self.language_for_path(path)
     }
-    pub fn languages(&self) -> impl Iterator<Item = LanguageInfo<'_>> {
+    fn enabled_languages(&self) -> impl Iterator<Item = &Language> {
         self.plugins
             .values()
             .filter(|e| e.enabled)
             .flat_map(|e| &e.manifest.languages)
-            .map(|l| LanguageInfo {
-                id: &l.id,
-                extensions: &l.extensions,
-            })
+            .chain(self.user_languages.iter().map(|e| &e.rules))
     }
-    /// Only enabled manifests can contribute offline completion words.
+    pub fn languages(&self) -> impl Iterator<Item = LanguageInfo<'_>> {
+        self.enabled_languages().map(|l| LanguageInfo {
+            id: &l.id,
+            extensions: &l.extensions,
+        })
+    }
+    pub fn user_language_name(&self, id: &str) -> Option<&str> {
+        self.user_languages
+            .iter()
+            .find(|e| e.rules.id == id)
+            .map(|e| e.name.as_str())
+    }
+    pub fn prepare_user_languages(
+        &self,
+        definitions: &[UserLanguage],
+    ) -> Result<PreparedUserLanguages, PluginError> {
+        if definitions.len() > 64 {
+            return Err(error("too many user languages (maximum 64)"));
+        }
+        let mut names = BTreeSet::new();
+        let mut rules = Vec::with_capacity(definitions.len());
+        for definition in definitions {
+            if !definition.id.starts_with(USER_LANGUAGE_PREFIX)
+                || definition.id.len() == USER_LANGUAGE_PREFIX.len()
+                || !label(&definition.name)
+                || !names.insert(definition.name.to_lowercase())
+                || self.plugins.values().any(|entry| {
+                    entry
+                        .manifest
+                        .languages
+                        .iter()
+                        .any(|language| language.id == definition.id)
+                })
+            {
+                return Err(error("invalid or duplicate user language name or ID"));
+            }
+            rules.push(Language {
+                id: definition.id.clone(),
+                extensions: definition.extensions.clone(),
+                keywords: definition.keywords.clone(),
+                case_insensitive: definition.case_insensitive,
+                line_comments: definition.line_comments.clone(),
+                block_comments: definition.block_comments.clone(),
+                quotes: definition.quotes.clone(),
+                markup: false,
+                markdown: false,
+            });
+        }
+        validate_languages(&mut rules)?;
+        Ok(PreparedUserLanguages(
+            definitions
+                .iter()
+                .zip(rules)
+                .map(|(definition, rules)| UserLanguageEntry {
+                    name: definition.name.clone(),
+                    rules,
+                })
+                .collect(),
+        ))
+    }
+    pub fn apply_user_languages(&mut self, prepared: PreparedUserLanguages) {
+        self.user_languages = prepared.0;
+    }
+    /// Enabled plugins and local definitions can contribute offline words.
     pub fn keywords(&self, id: &str) -> impl Iterator<Item = &str> {
-        self.plugins
-            .values()
-            .filter(|e| e.enabled)
-            .flat_map(|e| &e.manifest.languages)
+        self.enabled_languages()
             .find(|l| l.id == id)
             .into_iter()
             .flat_map(|l| l.keywords.iter().map(String::as_str))
     }
     pub fn highlight_language(&self, id: &str, text: &str) -> Vec<Highlight> {
-        self.plugins
-            .values()
-            .filter(|e| e.enabled)
-            .flat_map(|e| &e.manifest.languages)
+        self.enabled_languages()
             .find(|l| l.id == id)
             .map(|l| scan(l, text))
             .unwrap_or_default()
     }
     fn language(&self, path: &Path) -> Option<&Language> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        self.plugins
-            .values()
-            .filter(|e| e.enabled)
-            .flat_map(|e| &e.manifest.languages)
+        // Existing built-in and plugin matches keep their precedence. A user
+        // can still explicitly select a rule for an overlapping extension.
+        self.enabled_languages()
             .find(|l| l.extensions.contains(&extension))
     }
     pub fn highlight(&self, path: &Path, text: &str) -> Vec<Highlight> {
@@ -463,12 +555,17 @@ impl PluginManager {
         }) {
             return Err(error("theme id already registered"));
         }
-        if self.plugins.values().any(|e| {
-            e.manifest
-                .languages
-                .iter()
-                .any(|l| m.languages.iter().any(|x| x.id == l.id))
-        }) {
+        if self
+            .user_languages
+            .iter()
+            .any(|e| m.languages.iter().any(|l| l.id == e.rules.id))
+            || self.plugins.values().any(|e| {
+                e.manifest
+                    .languages
+                    .iter()
+                    .any(|l| m.languages.iter().any(|x| x.id == l.id))
+            })
+        {
             return Err(error("language id already registered"));
         }
         if self.plugins.values().any(|e| {

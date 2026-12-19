@@ -30,6 +30,14 @@ During pre-release development, earlier preview manifest formats are not
 supported. Rebuild using the [current template](https://github.com/cpnotepad/plugin-template).
 The editor leaves existing manifests and documents untouched.
 
+## Personal language rules
+
+For a personal syntax rule, use **Language → User Defined Language → Manage
+User Defined Languages…**. These definitions reuse the local lexical engine
+but do not install a plugin or run code. They live in `user-languages.json`
+under the profile, separately from `plugins/`. Use a JSON plugin manifest
+when distributing a syntax rule to other NotepadCP users.
+
 ## Manifest format
 
 Required: `format: "notepadcp-plugin"`, `id`, `name`, `version`, and
@@ -91,6 +99,10 @@ text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
 `detect_language(path)` for matching and `highlight_language` for tokens.
 
 ## 中文
+
+个人高亮规则可在「语言 → 自定义语言 → 管理自定义语言…」创建和编辑。规则存放于
+本机配置目录的 `user-languages.json`，与插件目录分开，只参与本地词法高亮，不执行代码。
+分享给其他 NotepadCP 用户时可另制 JSON 语法插件。
 
 一个插件交付一份本地 UTF-8 JSON 清单，固定写
 `format: "notepadcp-plugin"`。`version` 是插件自己的版本。主题、高亮、固定命令

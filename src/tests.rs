@@ -4724,3 +4724,148 @@ fn exit_draft_survives_a_fresh_editor_process_and_no_session_does_not_consume_it
         assert_eq!(fs::read_to_string(&path).unwrap(), "disk bytes");
     }
 }
+
+#[test]
+fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
+    use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+    let mut s = Desktop::new(1110., 710.);
+    s.app.prefs.english = true;
+    s.open("work.example", "begin # note");
+    s.settle();
+    for label in [
+        "Language",
+        "User Defined Language",
+        "Manage User Defined Languages…",
+    ] {
+        let (target, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::MenuItem && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing language menu item: {label}"));
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: None,
+        }));
+        s.settle();
+    }
+    assert_eq!(s.app.modal, Modal::UserLanguages);
+    click_accessible_button(&mut s, "New Language…");
+    assert_eq!(s.app.modal, Modal::EditUserLanguage);
+    for (label, value) in [
+        ("Language name", "Example"),
+        ("Filename extensions", ".example"),
+        ("Keywords", "begin"),
+    ] {
+        let (target, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::TextInput && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing rule input: {label}"));
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: Some(ActionData::Value(value.into())),
+        }));
+        s.settle();
+    }
+    click_accessible_button(&mut s, "Save Rule");
+    assert_eq!(s.app.modal, Modal::UserLanguages);
+    assert!(
+        s.app.user_languages.error.is_empty(),
+        "{}",
+        s.app.user_languages.error
+    );
+    click_accessible_button(&mut s, "Apply to This Tab");
+    assert_eq!(s.app.modal, Modal::None);
+    let id = s.app.tab().lang(&s.app.plugins);
+    assert_eq!(s.app.syntax_name(id), "Example");
+    assert!(s.app.tab().syntax.iter().any(|h| {
+        h.kind == notepadcp_plugins::TokenKind::Keyword
+            && &s.app.doc().text()[h.range.clone()] == "begin"
+    }));
+    assert!(!s.app.doc().is_dirty());
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("work.example")).unwrap(),
+        "begin # note"
+    );
+    s.snapshot("user-defined-language-highlighting");
+}
+
+#[test]
+fn menu_quick_action_vectors_keep_accessibility_and_coverage_across_themes_and_dpi() {
+    use cpui::accesskit::Role;
+
+    for (family, dark) in [
+        ("classic", false),
+        ("classic", true),
+        ("modern", false),
+        ("modern", true),
+    ] {
+        for (percent, scale) in [(100, 1.), (125, 1.25), (150, 1.5)] {
+            let mut s = Desktop::new_at_scale(930., 545., scale);
+            s.app.prefs.english = true;
+            s.app.select_family(family, dark);
+            s.open("first.txt", "first");
+            s.open("second.txt", "second");
+            s.settle();
+            let pixels = s.surface.snapshot();
+            for name in [
+                "New Document",
+                "List Open Documents",
+                "Close Current Document",
+            ] {
+                let bounds = s
+                    .ctx
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find_map(|(_, n)| {
+                        (n.role() == Role::Button && n.label() == Some(name))
+                            .then(|| n.bounds())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("missing quick action {name}"));
+                assert!(
+                    (bounds.x1 - bounds.x0 - 22.).abs() < 0.1,
+                    "{family} {dark} {percent}% {name} hit rect {bounds:?}"
+                );
+                let x = ((bounds.x0 + bounds.x1) / 2.) as f32;
+                let y = ((bounds.y0 + bounds.y1) / 2.) as f32;
+                let mut tones = std::collections::BTreeSet::new();
+                for py in ((y - 6.) * scale).ceil() as usize..((y + 6.) * scale).floor() as usize {
+                    for px in
+                        ((x - 6.) * scale).ceil() as usize..((x + 6.) * scale).floor() as usize
+                    {
+                        tones.insert(pixels.pixels[py * pixels.width as usize + px] & 0xffffff);
+                    }
+                }
+                assert!(
+                    tones.len() >= 4,
+                    "{family} {dark} {percent}% {name} lacks antialiased coverage: {tones:?}"
+                );
+            }
+            click_accessible_button(&mut s, "List Open Documents");
+            assert!(s.ctx.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::MenuItemCheckBox && node.label() == Some("first.txt")
+            }));
+            s.key(Key::Escape);
+            s.settle();
+            let count = s.app.tabs.len();
+            click_accessible_button(&mut s, "New Document");
+            assert_eq!(s.app.tabs.len(), count + 1);
+            click_accessible_button(&mut s, "Close Current Document");
+            assert_eq!(s.app.tabs.len(), count);
+            if (family == "classic" && !dark) || (family == "modern" && dark) {
+                s.snapshot(&format!("quick-menu-vectors-{family}-{percent}"));
+            }
+        }
+    }
+}

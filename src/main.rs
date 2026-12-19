@@ -34,6 +34,7 @@ mod tab_bar;
 mod theme;
 mod untitled;
 mod updates;
+mod user_languages;
 mod view;
 mod vscode_palette;
 mod workspace;

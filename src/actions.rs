@@ -267,6 +267,10 @@ impl Editor {
             }
             Run => self.prompt(Modal::Run),
             Plugins => self.prompt(Modal::Plugins),
+            UserLanguages => {
+                self.user_languages.error.clear();
+                self.prompt(Modal::UserLanguages);
+            }
             Install => self.pick(Picker::Plugin),
             Next | Previous => self.switch_document_immediately(cmd == Next),
             OpenDocumentsDialog => self.open_document_manager(),

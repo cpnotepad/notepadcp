@@ -61,10 +61,14 @@ untouched placeholder remains.
 temporarily reveal a hidden menu. Escape dismisses that temporary menu without
 changing your saved setting. The document list follows the active split,
 and the close shortcut still protects the sole blank tab and unsaved changes.
+All three controls use scalable icon strokes, including at fractional DPI.
 
 In **Toolbar & Tab Bar → Appearance per mode**, independently choose icon
-style, icon size, tab density, status symbols and tab colors for light and
-dark. Editing the other mode doesn't switch the current window. Toolbar and
+style, icon size, extra toolbar commands, tab density, status symbols and
+tab colors for light and dark. Extra commands include Save As, Restore Recent
+File, previous/next search, document/function lists and user-defined languages.
+Narrow windows keep the remaining commands under **More commands**. Editing
+the other mode doesn't switch the current window. Toolbar and
 tab behavior is shared. Theme defaults remain intact unless you override them,
 and you can reset either profile on its own.
 
@@ -120,6 +124,20 @@ In **Settings → Preferences → Miscellaneous**, choose whether to check the a
 By default, quitting NotepadCP keeps unsaved changes locally and restores them on the next normal launch without writing to the original files. If the original file can be verified unchanged, the restored edits stay linked to it and **Save** works as usual. If the file has changed, gone missing, or cannot be verified, the edits reopen as a separate recovered draft.
 
 Turn off **Settings → Preferences → Session & backup → Keep unsaved drafts on exit** to get the Save / Discard / Cancel prompt again. Closing a tab still asks, and the editor also falls back to asking if it cannot keep every draft. Periodic crash recovery is a separate setting. `--no-session` skips draft recovery and uses the usual prompts.
+
+## User-defined syntax highlighting
+
+Open **Language → User Defined Language → Manage User Defined Languages…**.
+Create a named rule with filename extensions, then optionally add keywords,
+line and block comments, or string quote delimiters. Separate each list with
+spaces; pair each block-comment start with its corresponding end. Select the
+rule from the Language menu or use **Apply to This Tab**. Unclaimed extensions
+are auto-detected; a built-in or installed plugin match still wins unless you
+select the user-defined rule manually.
+
+Rules are local, editable and removable without touching any document. Markdown
+uses the same syntax in light and dark themes. Notepad++ UDL XML and independent
+per-token colors are not imported; the active theme supplies highlighting colors.
 
 ## Local extensions and settings
 

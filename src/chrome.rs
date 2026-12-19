@@ -4,17 +4,54 @@ use crate::{
     app::{Editor, Modal, Side},
     chrome_preferences::{active_indicator, inactive_bg, over_surface, readable_tab_text},
     files::Picker,
-    menu::{Cmd, TOOLBAR, language_label},
+    menu::{Cmd, EXTRA_TOOLBAR_ACTIONS, TOOLBAR},
     tab_bar::{NAV_WIDTH, TabGeometry, TabGlyph, TabHit},
     workspace,
 };
-use cpui::{Bitmap, Color, CursorIcon, Font, Frame, Rect, Sizing, Stroke, Theme, Ui};
+use cpui::{Bitmap, Color, CursorIcon, Font, Frame, IconName, Rect, Sizing, Stroke, Theme, Ui};
 use notepadcp_core::Eol;
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 pub struct Icons(BTreeMap<&'static str, [Bitmap; 4]>);
+
+/// A stable ordered prefix fits in the toolbar; the rest stays reachable in
+/// the overflow menu. Do not leave a dangling group divider at the edge.
+fn toolbar_layout(button: f32, width: f32, extended: bool) -> (Vec<(bool, Cmd)>, Vec<Cmd>) {
+    let available = (width - 8.).max(0.);
+    let commands = TOOLBAR
+        .iter()
+        .filter_map(|group| {
+            let mut items = group
+                .iter()
+                .copied()
+                .filter(|cmd| extended || !EXTRA_TOOLBAR_ACTIONS.contains(cmd));
+            let first = items.next()?;
+            Some(std::iter::once((true, first)).chain(items.map(|cmd| (false, cmd))))
+        })
+        .flatten()
+        .enumerate()
+        .map(|(index, (divider, cmd))| (index != 0 && divider, cmd))
+        .collect::<Vec<_>>();
+    let item = |divider| button + 1. + if divider { 8. } else { 0. };
+    let total: f32 = commands.iter().map(|&(divider, _)| item(divider)).sum();
+    if total <= available {
+        return (commands, Vec::new());
+    }
+    let mut used = button + 1.;
+    let split = commands
+        .iter()
+        .take_while(|&&(divider, _)| {
+            used += item(divider);
+            used <= available
+        })
+        .count();
+    (
+        commands[..split].to_vec(),
+        commands[split..].iter().map(|&(_, cmd)| cmd).collect(),
+    )
+}
 impl Icons {
     pub fn new() -> Self {
         Self(
@@ -189,8 +226,8 @@ impl Editor {
         let icons = appearance.toolbar_icons.set(skin);
         let mut t = skin.ui;
         t.control_height_sm = h;
-        let w = ui.window_size().0;
-        let mut x = 7.;
+        let (visible, overflow) =
+            toolbar_layout(h, ui.window_size().0, appearance.toolbar_extra_actions);
         ui.with_theme(t, |ui| {
             ui.row()
                 .w_fill()
@@ -199,53 +236,49 @@ impl Editor {
                 .gap(1)
                 .bg(skin.surface)
                 .children(|ui| {
-                    let mut overflow = vec![];
-                    for (i, group) in TOOLBAR.iter().enumerate() {
-                        if i > 0 && x + h + 46. < w {
+                    for (divider, cmd) in visible {
+                        if divider {
                             ui.canvas(7., h)
                                 .paint(|p| p.rect(Rect::new(3., 3., 1., h - 6.), skin.line));
-                            x += 8.;
                         }
-                        for &cmd in *group {
-                            if x + h + 34. > w {
-                                overflow.push(cmd);
-                                continue;
-                            }
-                            let Some(icon) = self.icons.get(cmd.icon(), icons) else {
-                                continue;
-                            };
-                            let label = cmd.label(self.prefs.english);
-                            let tip = match self.binding(cmd) {
-                                Some(key) => format!("{label}  {key}"),
-                                None => label.to_string(),
-                            };
-                            let button = ui
-                                .button("")
-                                .small()
-                                .icon(icon)
-                                .icon_only()
-                                .w(h)
-                                .aria_label(label)
-                                .tab_stop(false)
-                                .tooltip(&tip)
-                                .disabled(!self.enabled(cmd));
-                            let button = if self.checked(cmd) {
-                                button.outline()
-                            } else {
-                                button.ghost()
-                            };
-                            if button.clicked() {
-                                self.command(ui, cmd);
-                            }
-                            x += h + 1.;
+                        let Some(icon) = self.icons.get(cmd.icon(), icons) else {
+                            continue;
+                        };
+                        let label = cmd.label(self.prefs.english);
+                        let tip = match self.binding(cmd) {
+                            Some(key) => format!("{label}  {key}"),
+                            None => label.to_string(),
+                        };
+                        let button = ui
+                            .button("")
+                            .small()
+                            .icon(icon)
+                            .icon_only()
+                            .w(h)
+                            .aria_label(label)
+                            .tab_stop(false)
+                            .tooltip(&tip)
+                            .disabled(!self.enabled(cmd));
+                        let button = if self.checked(cmd) {
+                            button.outline()
+                        } else {
+                            button.ghost()
+                        };
+                        if button.clicked() {
+                            self.command(ui, cmd);
                         }
                     }
                     if !overflow.is_empty() {
+                        let label = self.tr("更多命令", "More commands");
                         let r = ui
-                            .button("»")
+                            .button(label)
+                            .icon(IconName::ChevronsRight)
+                            .icon_only()
                             .small()
+                            .w(h)
                             .ghost()
-                            .tooltip(self.tr("更多命令", "More commands"))
+                            .aria_label(label)
+                            .tooltip(label)
                             .response();
                         ui.dropdown_menu(&r)
                             .children(|ui| self.items(ui, &overflow));
@@ -1195,7 +1228,7 @@ impl Editor {
         let name = if lang == "text" {
             self.tr("普通文本文件", "Normal text file").to_owned()
         } else {
-            language_label(lang)
+            self.syntax_name(lang)
         };
         let status = if self.recording {
             format!("●  {}", self.tr("正在录制", "Recording"))
@@ -1328,4 +1361,50 @@ fn ellipsize(f: &mut Frame<'_>, font: Font, text: &str, max: f32) -> String {
     }
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod toolbar_layout_tests {
+    use super::*;
+
+    #[test]
+    fn narrow_toolbar_preserves_every_command_before_and_after_overflow() {
+        for extended in [false, true] {
+            let want = TOOLBAR
+                .iter()
+                .flat_map(|group| group.iter().copied())
+                .filter(|cmd| extended || !EXTRA_TOOLBAR_ACTIONS.contains(cmd))
+                .collect::<Vec<_>>();
+            for size in [22., 24., 29., 36.] {
+                for width in [180., 320., 710., 1000., 1280., 1920.] {
+                    let (visible, overflow) = toolbar_layout(size, width, extended);
+                    let have = visible
+                        .iter()
+                        .map(|&(_, cmd)| cmd)
+                        .chain(overflow.iter().copied())
+                        .collect::<Vec<_>>();
+                    assert_eq!(have, want);
+                    let used = visible
+                        .iter()
+                        .map(|&(divider, _)| size + 1. + if divider { 8. } else { 0. })
+                        .sum::<f32>()
+                        + if overflow.is_empty() { 0. } else { size + 1. };
+                    assert!(used <= width - 8.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_toolbar_action_has_all_original_icon_variants() {
+        let icons = Icons::new();
+        for command in TOOLBAR.iter().flat_map(|group| group.iter().copied()) {
+            for variant in 0..4 {
+                assert!(
+                    icons.get(command.icon(), variant).is_some(),
+                    "{command:?} missing variant {variant}"
+                );
+            }
+        }
+    }
 }

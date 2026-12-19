@@ -91,7 +91,12 @@ glyph={
     'window-pin':r(2.5,4,19,15,'slate','slateFill',2)+p('M3 8h18','slate')+p('M12 16v-5m-2 2 2-2 2 2','blue'),
     'pin-outline':p('m12 3 8 8-3 1-3 5-7-7 5-3Zm-1 11-6 6','slate'),
     'pin':p('m12 3 8 8-3 1-3 5-7-7 5-3Zm-1 11-6 6','purple','purpleFill'),
-    'search-files': '<g transform="translate(-.4 .5) scale(.92)">'+folder(False)+'</g>'+o(16.7,14.7,4.2,'blue','paper')+p('M19.7 17.7l2.4 2.4','blue')
+    'search-files': '<g transform="translate(-.4 .5) scale(.92)">'+folder(False)+'</g>'+o(16.7,14.7,4.2,'blue','paper')+p('M19.7 17.7l2.4 2.4','blue'),
+    'save-as': '<g transform="translate(-.5 .5) scale(.83)">'+floppy()+'</g>'+p('M13 17l5.8-6 3.4 3.3-6 6-4 1Z','gold','goldFill')+p('M18 12l3 3','gold',w=1.15),
+    'reopen': page(3,2,'slate')+p('M13 13h5a4 4 0 0 1 0 8h-2m0-8m0-4-4 4 4 4','green'),
+    'documents': r(6.5,3,14,17,'blue','blueFill',1.6)+r(3.5,6,14,15,'slate','paper',1.6)+p('M7 11h7m-7 3h7m-7 3h4','blue',w=1.2),
+    'symbols': r(3,4,18,16,'slate','paper',1.6)+p('M10 7H7v10h3M14 7h3v10h-3M10 12h4','purple'),
+    'language': p('M3.5 17l4.3-10 4.5 10M5.2 13h5.3','blue')+o(17.5,14.5,3,'purple','purpleFill')+p('M20.5 11.5v6','purple'),
 }
 
 # Modern is deliberately independent of the filled classic illustrations.
@@ -151,6 +156,13 @@ MODERN = {
     'search-files': line('M11.1 18.5H5.2a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h4l2 2H18a2 2 0 0 1 2 2v1')
         +o(15.7,15.5,3.55)+line('m18.35 18.15 2.55 2.55'),
 }
+MODERN.update({
+    'save-as': line('M13 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9l3 3v3M8 4v5h6M8 20v-6h3')+line('M14 17l5.5-5.5 2.5 2.5-5.5 5.5-3.2.8Z','blue'),
+    'reopen': line('M13 4H6.8A1.8 1.8 0 0 0 5 5.8v12.4A1.8 1.8 0 0 0 6.8 20h3.4m2.8-16 4.4 4.3H13Z')+line('M14.3 13h4.3a3.3 3.3 0 1 1 0 6.6h-1.4m-.2-9-3 2.4 3 2.4','blue'),
+    'documents': r(4.5,6.8,13.6,13.0,'ink','none',1.8)+line('M7.2 4H18.8A2.2 2.2 0 0 1 21 6.2v10M8 11h6.5M8 14.5h6.5M8 17h4'),
+    'symbols': line('M8.8 4.5H5.5v15h3.3m6.4-15h3.3v15h-3.3M10 12h4'),
+    'language': line('m3.8 17.7 4.1-11 4.1 11m-6.7-3.6h5.1')+o(17.4,14.6,3.2)+line('M20.6 11.3v6.5'),
+})
 assert set(MODERN) == set(glyph), "both designs must cover every icon key"
 
 palettes={
@@ -214,7 +226,9 @@ def main(variant=None):
 def contact_sheet():
     from PIL import ImageFont
     names = list(glyph)
-    width, height, panel_h = 1280, 1096, 248
+    rows = (len(names) + 6) // 7
+    panel_h = 248 + (rows - 6) * 27
+    width, height = 1280, 76 + 4 * (panel_h + 6) + 4
     out = Image.new('RGB', (width, height), '#e9ebef')
     draw = ImageDraw.Draw(out)
     try:
@@ -222,7 +236,7 @@ def contact_sheet():
     except TypeError:
         body = title = ImageFont.load_default()
     draw.text((24, 18), 'NotepadCP  /  Original desktop icon system', fill='#242935', font=title)
-    draw.text((24, 46), 'All command and tab states · actual 16 px and 20 px side by side · 42 glyphs per theme', fill='#455363', font=body)
+    draw.text((24, 46), f'All command and tab states · actual 16 px and 20 px side by side · {len(names)} glyphs per theme', fill='#455363', font=body)
     colors = [
         ('classic', '#f5f5f6', '#354658', '#dce9f9', '#8fb0d6'),
         ('classic-dark', '#2b2c2e', '#dde2e8', '#3c495b', '#7897bc'),
@@ -245,7 +259,7 @@ def contact_sheet():
             icon(theme,name,16,x,row+2)
             icon(theme,name,20,x+23,row)
             draw.text((x+52,row+2), name, fill=fg, font=body)
-        row = y + 211
+        row = y + 49 + rows * 27
         draw.line((32,row-6,width-32,row-6), fill=border, width=1)
         for k,(name,mode,text) in enumerate([
             ('undo','enabled','Enabled'),

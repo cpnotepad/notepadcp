@@ -50,6 +50,7 @@ impl ToolbarIcons {
 pub(crate) struct ChromeAppearance {
     pub(crate) toolbar_size: ToolbarSize,
     pub(crate) toolbar_icons: ToolbarIcons,
+    pub(crate) toolbar_extra_actions: bool,
     pub(crate) compact_tabs: bool,
     pub(crate) alternate_tab_icons: bool,
     pub(crate) tint_inactive_tabs: bool,
@@ -63,6 +64,7 @@ impl Default for ChromeAppearance {
         Self {
             toolbar_size: ToolbarSize::Theme,
             toolbar_icons: ToolbarIcons::Theme,
+            toolbar_extra_actions: true,
             compact_tabs: false,
             alternate_tab_icons: false,
             tint_inactive_tabs: true,
@@ -244,6 +246,12 @@ impl Editor {
                         (ToolbarSize::Compact, t("紧凑", "Compact")),
                         (ToolbarSize::Large, t("大", "Large")),
                     ],
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut profile.toolbar_extra_actions,
+                    t("显示扩展工具栏命令", "Show extra toolbar commands"),
                 )
                 .changed();
             ui.separator();

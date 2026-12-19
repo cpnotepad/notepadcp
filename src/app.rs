@@ -55,6 +55,9 @@ pub enum Modal {
     Path,
     GoTo,
     ChooseLanguage,
+    UserLanguages,
+    EditUserLanguage,
+    RemoveUserLanguage,
     ChooseEncoding,
     ChooseEol,
     Statistics,
@@ -137,12 +140,18 @@ impl Tab {
         self.doc.is_dirty()
     }
     pub fn lang<'a>(&'a self, plugins: &'a PluginManager) -> &'a str {
-        self.language.as_deref().unwrap_or_else(|| {
-            self.doc
-                .path()
-                .and_then(|p| plugins.detect_language(p))
-                .unwrap_or("text")
-        })
+        self.language
+            .as_deref()
+            .filter(|id| {
+                !id.starts_with(notepadcp_plugins::USER_LANGUAGE_PREFIX)
+                    || plugins.languages().any(|language| language.id == *id)
+            })
+            .unwrap_or_else(|| {
+                self.doc
+                    .path()
+                    .and_then(|p| plugins.detect_language(p))
+                    .unwrap_or("text")
+            })
     }
     pub fn caption(&self) -> String {
         self.doc
@@ -180,6 +189,7 @@ pub struct Editor {
     pub sync_horizontal_scroll: bool,
     pub icons: Icons,
     pub plugins: PluginManager,
+    pub(crate) user_languages: crate::user_languages::UserLanguages,
     pub prefs: Preferences,
     pub updates: crate::updates::Updates,
     pub dir: PathBuf,
@@ -271,6 +281,8 @@ impl Editor {
         for id in &prefs.disabled {
             plugins.set_enabled(id, false);
         }
+        let mut user_languages = crate::user_languages::UserLanguages::default();
+        let language_error = user_languages.load(&dir, &mut plugins).err();
         let dark_now = prefs.theme_choices.mode == crate::theme::Mode::Dark;
         let now = Instant::now();
         let search = Search {
@@ -303,6 +315,7 @@ impl Editor {
             sync_horizontal_scroll: false,
             icons: Icons::new(),
             plugins,
+            user_languages,
             prefs,
             updates: crate::updates::Updates::new(&dir),
             dir,
@@ -406,7 +419,15 @@ impl Editor {
         {
             app.new_tab();
         }
-        if !failures.is_empty() {
+        if let Some(error) = language_error {
+            app.notify(format!(
+                "{}: {error}",
+                app.tr(
+                    "无法载入自定义语言",
+                    "Could not load user-defined languages"
+                )
+            ));
+        } else if !failures.is_empty() {
             app.notify(format!(
                 "{}: {}",
                 app.tr("插件未加载", "Plugin skipped"),

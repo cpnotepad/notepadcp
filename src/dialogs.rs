@@ -33,6 +33,8 @@ enum Action {
     Review(notepadcp_plugins::PluginInfo),
     Uninstall(String),
     Language(Option<String>),
+    UserLanguage(crate::user_languages::Choice),
+    ManageUserLanguages,
     Documents(crate::open_documents::ManagerAction),
 }
 
@@ -122,6 +124,9 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::Path => ("输入路径", "Enter a path"),
         Modal::GoTo => ("转到行和列", "Go to line and column"),
         Modal::ChooseLanguage => ("语言模式", "Language mode"),
+        Modal::UserLanguages => ("自定义语言", "User Defined Language"),
+        Modal::EditUserLanguage => ("编辑自定义语言", "Edit User Defined Language"),
+        Modal::RemoveUserLanguage => ("删除自定义语言？", "Delete User Defined Language?"),
         Modal::ChooseEncoding => ("转换编码", "Convert encoding"),
         Modal::ChooseEol => ("转换换行符", "Convert line endings"),
     };
@@ -391,7 +396,7 @@ impl Editor {
                         (Some("text".to_owned()), tr("纯文本", "Plain text").to_owned()),
                     ];
                     options.extend(self.plugins.languages().filter(|l| l.id != "text").map(|l| {
-                        (Some(l.id.to_owned()), format!("{}  ·  {}", l.id, l.extensions.join(", ")))
+                        (Some(l.id.to_owned()), format!("{}  ·  {}", self.syntax_name(l.id), l.extensions.join(", ")))
                     }));
                     let mut result = Action::Wait;
                     let h = (ui.window_size().1 - 160.).clamp(190., 462.);
@@ -406,7 +411,37 @@ impl Editor {
                             });
                         }
                     });
-                    if matches!(result, Action::Wait) { dismiss_button(ui, cancel) } else { result }
+                    if !matches!(result, Action::Wait) {
+                        result
+                    } else if ui.button(tr("管理自定义语言…", "Manage User Defined Languages…")).outline().small().clicked() {
+                        Action::ManageUserLanguages
+                    } else {
+                        dismiss_button(ui, cancel)
+                    }
+                }
+                Modal::UserLanguages => {
+                    if !self.user_languages.error.is_empty() {
+                        ui.text(&self.user_languages.error).muted();
+                    }
+                    self.user_language_list(ui)
+                        .map_or_else(|| dismiss_button(ui, done), Action::UserLanguage)
+                }
+                Modal::EditUserLanguage => {
+                    if !self.user_languages.error.is_empty() {
+                        ui.text(&self.user_languages.error).muted();
+                    }
+                    self.user_languages.edit_fields(ui, english);
+                    footer(ui, cancel, tr("保存规则", "Save Rule"), true, false)
+                }
+                Modal::RemoveUserLanguage => {
+                    if !self.user_languages.error.is_empty() {
+                        ui.text(&self.user_languages.error).muted();
+                    }
+                    let name = self.user_languages.pending_remove.as_deref()
+                        .map(|id| self.syntax_name(id)).unwrap_or_default();
+                    ui.text(name).font_semibold();
+                    ui.text(tr("只删除高亮规则，不会改写文档。使用此规则的标签页会改为自动检测。", "Only the highlighting rule is removed. Files are untouched, and tabs using it switch to auto-detect.")).muted();
+                    footer(ui, cancel, tr("删除规则", "Delete Rule"), self.user_languages.pending_remove.is_some(), true)
                 }
                 Modal::ChooseEncoding => {
                     ui.text(tr("只转换保存时的编码，不会重新读取磁盘文件。", "Set the encoding for the next save; does not reopen from disk.")).muted();
@@ -481,6 +516,12 @@ impl Editor {
             self.prompt(Modal::Plugins);
             return;
         }
+        if matches!(mode, Modal::EditUserLanguage | Modal::RemoveUserLanguage) {
+            self.user_languages.error.clear();
+            self.user_languages.pending_remove = None;
+            self.prompt(Modal::UserLanguages);
+            return;
+        }
         self.modal = Modal::None;
         self.show_modal = false;
         self.editor_focus();
@@ -500,6 +541,63 @@ impl Editor {
             editor.editor_focus();
         };
         match action {
+            Action::ManageUserLanguages => {
+                ui.close_dialog(DIALOG);
+                self.user_languages.error.clear();
+                self.prompt(Modal::UserLanguages);
+            }
+            Action::UserLanguage(choice) => {
+                use crate::user_languages::Choice;
+                match choice {
+                    Choice::Apply(id) => {
+                        self.set_tab_language(Some(id));
+                        close(self, ui);
+                    }
+                    Choice::New | Choice::Edit(_) => {
+                        let id = match &choice {
+                            Choice::Edit(id) => Some(id.as_str()),
+                            _ => None,
+                        };
+                        self.user_languages.start_edit(id);
+                        ui.close_dialog(DIALOG);
+                        self.prompt(Modal::EditUserLanguage);
+                    }
+                    Choice::Remove(id) => {
+                        self.user_languages.error.clear();
+                        self.user_languages.pending_remove = Some(id);
+                        ui.close_dialog(DIALOG);
+                        self.prompt(Modal::RemoveUserLanguage);
+                    }
+                }
+            }
+            Action::Accept if mode == Modal::EditUserLanguage => {
+                match self.user_languages.save_draft(
+                    &self.dir,
+                    &mut self.plugins,
+                    self.prefs.english,
+                ) {
+                    Ok(_) => {
+                        self.apply_settings();
+                        self.user_languages.error.clear();
+                        ui.close_dialog(DIALOG);
+                        self.prompt(Modal::UserLanguages);
+                    }
+                    Err(error) => self.user_languages.error = error,
+                }
+            }
+            Action::Accept if mode == Modal::RemoveUserLanguage => {
+                if let Some(id) = self.user_languages.pending_remove.clone() {
+                    match self.remove_user_language(&id) {
+                        Ok(()) => {
+                            self.user_languages.error.clear();
+                            self.user_languages.pending_remove = None;
+                            ui.close_dialog(DIALOG);
+                            self.prompt(Modal::UserLanguages);
+                        }
+                        Err(error) => self.user_languages.error = error,
+                    }
+                }
+            }
             Action::Discard if mode == Modal::ConfirmClose => {
                 ui.close_dialog(DIALOG);
                 self.answer_close(ui, false);

@@ -3,7 +3,7 @@ use crate::{
     app::{Editor, Modal, Side},
     files::Flow,
 };
-use cpui::{Key, Shortcut, Ui};
+use cpui::{IconName, Key, Shortcut, Ui};
 use notepadcp_core::{Encoding, Eol};
 
 macro_rules! commands {
@@ -38,7 +38,7 @@ commands! {
  SaveSession=>("保存会话…","Save Session…","",""),
  Reload=>("从磁盘重新加载","Reload from Disk","",""),
  Save=>("保存","Save","mod-s","save"),
- SaveAs=>("另存为…","Save As…","mod-alt-s",""),
+ SaveAs=>("另存为…","Save As…","mod-alt-s","save-as"),
  SaveCopy=>("保存副本为…","Save a Copy As…","",""),
  Rename=>("重命名…","Rename…","",""),
  SaveAll=>("全部保存","Save All","mod-shift-s","save-all"),
@@ -49,7 +49,7 @@ commands! {
  CloseLeft=>("关闭左侧标签","Close All to the Left","",""),
  CloseRight=>("关闭右侧标签","Close All to the Right","",""),
  CloseUnchanged=>("关闭未修改标签","Close All Unchanged","",""),
- Reopen=>("重新打开最近关闭的文件","Restore Recent File","mod-shift-t",""),
+ Reopen=>("重新打开最近关闭的文件","Restore Recent File","mod-shift-t","reopen"),
  Print=>("打印…","Print…","mod-p","print"),
  Exit=>("退出","Exit","alt-f4",""),
  Undo=>("撤销","Undo","mod-z","undo"),
@@ -120,8 +120,8 @@ commands! {
  ZoomOut=>("缩小","Zoom Out","mod--","zoom-out"),
  ZoomReset=>("恢复默认缩放","Restore Default Zoom","mod-0",""),
  Workspace=>("文件夹工作区","Folder as Workspace","","folder"),
- Documents=>("文档列表","Document List","",""),
- Symbols=>("函数列表","Function List","",""),
+ Documents=>("文档列表","Document List","","documents"),
+ Symbols=>("函数列表","Function List","","symbols"),
  Split=>("移动到另一视图","Move to Other View","","split"),
  CloneView=>("克隆到另一视图","Clone to Other View","",""),
  SyncVerticalScroll=>("同步垂直滚动","Synchronize Vertical Scrolling","",""),
@@ -169,20 +169,45 @@ commands! {
  Pin=>("固定标签页","Pin Tab","","pin"),
  About=>("关于 NotepadCP","About NotepadCP","f1",""),
  CheckUpdate=>("检查更新…","Check for Updates…","",""),
+ UserLanguages=>("管理自定义语言…","Manage User Defined Languages…","","language"),
 }
 use Cmd::*;
 pub const TOOLBAR: &[&[Cmd]] = &[
-    &[New, Open, Save, SaveAll, Close, CloseAll, Print],
+    &[
+        New, Open, Save, SaveAs, SaveAll, Close, CloseAll, Reopen, Print,
+    ],
     &[Cut, Copy, Paste],
     &[Undo, Redo],
-    &[Find, Replace, FindFiles],
+    &[Find, Replace, FindFiles, FindPrev, FindNext],
     &[ZoomIn, ZoomOut],
     &[Wrap, Whitespace, Guides, Bookmark],
     &[Record, Stop, Play, PlayMany, SaveMacro],
-    &[Run, Workspace, Split],
-    &[AlwaysTop, Plugins, Settings],
+    &[Run, Workspace, Documents, Symbols, Split],
+    &[AlwaysTop, UserLanguages, Plugins, Settings],
 ];
+pub(crate) const EXTRA_TOOLBAR_ACTIONS: &[Cmd] = &[
+    SaveAs,
+    Reopen,
+    FindPrev,
+    FindNext,
+    Documents,
+    Symbols,
+    UserLanguages,
+];
+
 impl Editor {
+    fn language_item(&mut self, ui: &mut Ui<'_>, id: String, name: Option<String>) {
+        let name = name.unwrap_or_else(|| self.syntax_name(&id));
+        if ui
+            .menu_item(name)
+            .checked(self.tab().lang(&self.plugins) == id)
+            .clicked()
+        {
+            self.set_tab_language(Some(id));
+            self.editor_focus();
+        }
+    }
+
     pub fn reopen_path(&self) -> Option<&std::path::PathBuf> {
         self.closed
             .iter()
@@ -569,17 +594,37 @@ impl Editor {
                     self.editor_focus();
                 }
                 ui.menu_separator();
-                let languages: Vec<_> = self.plugins.languages().map(|l| l.id.to_owned()).collect();
+                let languages: Vec<_> = self
+                    .plugins
+                    .languages()
+                    .filter(|l| {
+                        self.plugins.user_language_name(l.id).is_none() && l.id != "markdown"
+                    })
+                    .map(|l| l.id.to_owned())
+                    .collect();
                 for lang in languages {
-                    if ui
-                        .menu_item(language_label(&lang))
-                        .checked(self.tab().lang(&self.plugins) == lang)
-                        .clicked()
-                    {
-                        self.set_tab_language(Some(lang));
-                        self.editor_focus();
-                    }
+                    self.language_item(ui, lang, None);
                 }
+                ui.menu_separator();
+                if self.plugins.languages().any(|l| l.id == "markdown") {
+                    self.language_item(ui, "markdown".into(), None);
+                }
+                ui.submenu(self.tr("自定义语言", "User Defined Language"))
+                    .children(|ui| {
+                        self.items(ui, &[UserLanguages]);
+                        let definitions = self
+                            .user_languages
+                            .entries
+                            .iter()
+                            .map(|l| (l.id.clone(), l.name.clone()))
+                            .collect::<Vec<_>>();
+                        if !definitions.is_empty() {
+                            ui.menu_separator();
+                            for (id, name) in definitions {
+                                self.language_item(ui, id, Some(name));
+                            }
+                        }
+                    });
             }
             6 => {
                 self.items(ui, &[Settings, Shortcuts]);
@@ -760,27 +805,22 @@ impl Editor {
 
     fn menu_quick_actions(&mut self, ui: &mut Ui<'_>) {
         ui.spacer();
-        if ui
-            .button("+")
-            .small()
-            .w(22.)
-            .ghost()
-            .aria_label(self.tr("新建文档", "New Document"))
-            .tab_stop(false)
-            .tooltip(self.tr("新建文档", "New Document"))
-            .clicked()
+        if menu_quick_button(
+            ui,
+            IconName::Plus,
+            self.tr("新建文档", "New Document"),
+            false,
+        )
+        .clicked()
         {
             self.command(ui, New);
         }
-        let dropdown = ui
-            .button("▾")
-            .small()
-            .w(22.)
-            .ghost()
-            .aria_label(self.tr("列出已打开文档", "List Open Documents"))
-            .tab_stop(false)
-            .tooltip(self.tr("列出已打开文档", "List Open Documents"))
-            .response();
+        let dropdown = menu_quick_button(
+            ui,
+            IconName::ChevronDown,
+            self.tr("列出已打开文档", "List Open Documents"),
+            false,
+        );
         ui.dropdown_menu(&dropdown).children(|ui| {
             let pane = self.active_tab_bar_pane();
             let members = pane.map_or_else(
@@ -809,16 +849,13 @@ impl Editor {
                 self.items(ui, &[OpenDocumentsDialog]);
             }
         });
-        if ui
-            .button("×")
-            .small()
-            .w(22.)
-            .ghost()
-            .aria_label(self.tr("关闭当前文档", "Close Current Document"))
-            .tab_stop(false)
-            .tooltip(self.tr("关闭当前文档", "Close Current Document"))
-            .disabled(!self.enabled(Close))
-            .clicked()
+        if menu_quick_button(
+            ui,
+            IconName::Close,
+            self.tr("关闭当前文档", "Close Current Document"),
+            !self.enabled(Close),
+        )
+        .clicked()
         {
             self.command(ui, Close);
         }
@@ -911,6 +948,31 @@ impl Editor {
         }
     }
 }
+fn menu_quick_button(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    label: &str,
+    disabled: bool,
+) -> cpui::Response {
+    // CPUI's icon-only button intentionally forces a square. Use an empty
+    // text slot and zero padding/gap instead, preserving the 22-pixel hit
+    // width and the original height in both classic and modern menus.
+    let mut theme = ui.theme();
+    theme.spacing = 0.;
+    ui.with_theme(theme, |ui| {
+        ui.button("")
+            .icon(icon)
+            .small()
+            .w(22.)
+            .ghost()
+            .aria_label(label)
+            .tab_stop(false)
+            .tooltip(label)
+            .disabled(disabled)
+            .response()
+    })
+}
+
 pub fn language_label(id: &str) -> String {
     match id {
         "text" => "Normal Text".into(),
