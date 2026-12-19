@@ -72,20 +72,27 @@ function Start-NotepadCPSmokeEditor([string]$Binary, [string]$Profile, [string]$
     return $proc
 }
 
-function Wait-NotepadCPWindow([Diagnostics.Process]$Process) {
+function Wait-NotepadCPWindow([Diagnostics.Process]$Process, [string]$ExpectedTitle = '') {
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $lastTitle = ''
     do {
         $Process.Refresh()
         if ($Process.HasExited) {
             throw "NotepadCP exited before opening a window (exit code $($Process.ExitCode))."
         }
         $window = $Process.MainWindowHandle
-        # Wait for the editor's own document title, not CPUI's boot title.
-        if ($Process.MainWindowTitle -like '* - NotepadCP' -and (Test-NotepadCPWindowOwner $window $Process.Id)) {
+        # A path-specific case must wait for that document, not a temporary
+        # untitled window or CPUI's initial title.
+        $lastTitle = $Process.MainWindowTitle
+        $titleReady = if ($ExpectedTitle) { $lastTitle -ceq $ExpectedTitle } else { $lastTitle -like '* - NotepadCP' }
+        if ($titleReady -and (Test-NotepadCPWindowOwner $window $Process.Id)) {
             return $window
         }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 30)
+    if ($ExpectedTitle) {
+        throw "NotepadCP did not open the requested document within 30 seconds. Expected [$ExpectedTitle], observed [$lastTitle]."
+    }
     throw "NotepadCP PID $($Process.Id) had no visible, initialized editor window within 30 seconds."
 }
 
@@ -120,6 +127,10 @@ function Wait-NotepadCPNormalExit([Diagnostics.Process]$Process, [string]$Profil
 
 function Remove-NotepadCPSmokeProcess([Diagnostics.Process]$Process, [IntPtr]$Window) {
     try {
+        if (-not $Process.HasExited -and $Window -eq [IntPtr]::Zero) {
+            $Process.Refresh()
+            $Window = $Process.MainWindowHandle
+        }
         if (-not $Process.HasExited -and (Test-NotepadCPWindowOwner $Window $Process.Id)) {
             Send-NotepadCPClose $Process $Window
             if (-not $Process.WaitForExit(5000)) {
@@ -136,16 +147,17 @@ function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
     $fixture = Join-Path $Scratch $fixtureName
     $fixtureText = 'NotepadCP Windows smoke fixture' + [Environment]::NewLine
     [IO.File]::WriteAllText($fixture, $fixtureText)
+    $fixture = (Resolve-Path -LiteralPath $fixture -ErrorAction Stop).ProviderPath
+    # The clean profile shows the complete, friendly Windows path by default.
+    $documentTitle = "$fixture - NotepadCP"
     foreach ($kind in @('blank', 'document')) {
         $profile = Join-Path $Scratch "gui-$kind"
         $file = if ($kind -eq 'document') { $fixture } else { '' }
         $proc = Start-NotepadCPSmokeEditor $Binary $profile $file
         $window = [IntPtr]::Zero
         try {
-            $window = Wait-NotepadCPWindow $proc
-            if ($kind -eq 'document' -and $proc.MainWindowTitle -cne "$fixtureName - NotepadCP") {
-                throw 'NotepadCP did not open the requested path containing Unicode and spaces.'
-            }
+            $expectedTitle = if ($kind -eq 'document') { $documentTitle } else { '' }
+            $window = Wait-NotepadCPWindow $proc $expectedTitle
             Send-NotepadCPClose $proc $window
             Wait-NotepadCPNormalExit $proc $profile
             Write-Host "Windows GUI smoke passed ($kind window, isolated profile, normal WM_CLOSE)."
