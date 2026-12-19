@@ -55,9 +55,11 @@ with tempfile.TemporaryDirectory(prefix="ncp-") as temp:
     with zipfile.ZipFile(archive) as z:
         if z.testzip() or z.read(binary.name) != binary.read_bytes():
             raise ValueError("Verification of portable payload failed")
-    subprocess.run([os.environ["MAKENSIS"], "-WX", "-V3", f"-DPAYLOAD={payload}",
-                    f"-DOUTPUT={setup}", f"-DVERSION={version}", f"-DICON={root/'assets'/'NotepadCP.ico'}",
-                    "packaging/installer.nsi"], check=True)
+    # NSIS rebases its working directory to the script's directory. An
+    # absolute script path keeps its nested __FILEDIR__ includes resolvable.
+    subprocess.run([os.environ["MAKENSIS"], "-WX", "-V3", "-INPUTCHARSET", "UTF8",
+                    f"-DPAYLOAD={payload}", f"-DOUTPUT={setup}", f"-DVERSION={version}",
+                    f"-DICON={root/'assets'/'NotepadCP.ico'}", str(root/'packaging'/'installer.nsi')], check=True)
     subprocess.run(["git", "archive", "--format=zip", "--prefix=NotepadCP/", "-o", source, "HEAD"], check=True)
     lines = []
     for p in [archive, setup, source]:
