@@ -4796,7 +4796,20 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
         ("Operators & Delimiters", "Delimiter starts", "<%"),
         ("Operators & Delimiters", "Delimiter ends", "%>"),
     ] {
-        click_accessible_button(&mut s, section);
+        let (tab, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Tab && n.label() == Some(section))
+            .unwrap_or_else(|| panic!("missing native language rule tab: {section}"));
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: tab,
+            data: None,
+        }));
+        s.settle();
         let (target, _) = s
             .ctx
             .accessibility()
@@ -4852,6 +4865,51 @@ fn language_menu_creates_and_applies_user_rules_through_native_dialogs() {
         "begin => <% set 25 %> 17 # note"
     );
     s.snapshot("user-defined-language-highlighting");
+}
+
+#[test]
+fn language_rule_pages_are_keyboard_navigable_in_a_narrow_dialog() {
+    use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let mut s = Desktop::new(510., 485.);
+    s.app.prefs.english = true;
+    s.app.prompt(Modal::UserLanguages);
+    s.settle();
+    click_accessible_button(&mut s, "New Language…");
+    assert_eq!(s.app.modal, Modal::EditUserLanguage);
+
+    let (tabs, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| {
+            node.role() == Role::TabList && node.label() == Some("Language rule sections")
+        })
+        .expect("labeled native tab list");
+    assert!(s.ctx.accessibility_action(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: tabs,
+        data: None,
+    }));
+    s.settle();
+
+    for (key, field) in [
+        (Key::Right, "Keywords"),
+        (Key::End, "Operators"),
+        (Key::Left, "Line comment delimiters"),
+        (Key::Home, "Language name"),
+    ] {
+        assert_eq!(s.ctx.accessibility().focus, tabs);
+        s.key(key);
+        s.settle();
+        assert!(s.ctx.accessibility().nodes.iter().any(|(_, node)| {
+            matches!(node.role(), Role::TextInput | Role::MultilineTextInput)
+                && node.label() == Some(field)
+        }), "tab key {key:?} should reveal {field}");
+    }
+    assert_eq!(s.app.modal, Modal::EditUserLanguage);
 }
 
 #[test]

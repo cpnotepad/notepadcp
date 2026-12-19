@@ -293,34 +293,15 @@ impl UserLanguages {
             ),
         ];
         ui.key("udl-section-tabs", |ui| {
-            let buttons = |ui: &mut Ui<'_>| {
-                for (section, label) in sections {
-                    if ui.key(label, |ui| {
-                        let button = ui.button(label).small();
-                        let appearance = if self.section == section {
-                            button.primary()
-                        } else {
-                            button.outline()
-                        };
-                        appearance.clicked()
-                    }) {
-                        self.section = section;
-                    }
-                }
-            };
-            if ui.window_size().0 < 700. {
-                ui.column().gap(5).children(buttons);
-            } else {
-                ui.row().w_fill().gap(5).children(buttons);
-            }
+            ui.tabs(&mut self.section, &sections)
+                .line()
+                .aria_label(tr("语言规则分类", "Language rule sections"));
         });
         let d = &mut self.draft;
+        // The tab strip stays one row even in a narrow dialog; leave room for
+        // the explanatory text to wrap without squeezing the editing area.
         let height = (ui.window_size().1
-            - if ui.window_size().0 < 700. {
-                298.
-            } else {
-                236.
-            })
+            - if ui.window_size().0 < 560. { 260. } else { 236. })
         .clamp(120., 338.);
         let t = ui.theme();
         ui.key(self.section as u8, |ui| {
