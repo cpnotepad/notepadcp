@@ -20,11 +20,11 @@ Reference: [official Notepad++ Preferences manual](https://npp-user-manual.org/d
 | Highlighting | Selected-word and current-line highlighting | Additional search styles and highlight-across-both-views behavior |
 | Print | Choice of initial selected-text scope; existing confirmation can override | Print colors, headers/footers, margins and platform-specific controls |
 | Searching | Initial case, whole words, wrapping and recursion; current search flags remain independently editable | Search history lists and all upstream selection-fill switches |
-| Backup | Restore session, opt-in/out draft snapshots, configurable interval | Save-time copy/version policies and arbitrary backup paths |
+| Backup | Restore session, configurable periodic snapshot interval, and default-on recovery of unsaved drafts on app exit | Ordinary tab close still confirms; no save-time copy/version policy or arbitrary backup paths |
 | Auto-Completion | Toggle automatic suggestions and minimum prefix; explicit completion, syntax terms and document words; five matching pairs, three Unicode custom pairs, and optional basic HTML/XML tag closure | Function signatures, separate source modes, and auto-pairing at multiple carets |
 | Multi-Instance and Date | Existing standalone processes; explicit session mode; UTC timestamp command | Instance policies and date format customization |
 | Delimiter | Existing normal word selection | Custom delimiters and custom word-character rules |
-| Performance | Fixed bounds on highlights/search, CPU renderer | Exposed performance strategies and configurable large-file threshold |
+| Performance | Fixed bounds on highlights/search, CPU renderer, and default-on minimized-window cache trimming without discarding documents or undo | No configurable large-file threshold; old Wayland compositors can lack minimize/suspend notification |
 | Cloud & Link | None | No cloud configuration sync or live-URL hotlink options |
 | Search Engine | None | No automatic external browser search |
 | MISC. | File Status Auto-Detection for the active file/all open files/off, prompt or silent reload for clean documents, optional move to end | Change history, tray and platform-specific settings |

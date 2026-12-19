@@ -16,8 +16,9 @@ itself. Both commands are available in **File**.
   sessions use the new path. It refuses unnamed tabs, preexisting targets,
   identical paths and source files whose disk content or file identity changed.
   Never use Rename to replace an existing file. On case-insensitive filesystems
-  a case-only change can be done via an intermediate unused name. Notepad++'s
-  separate display-only rename for unnamed tabs is not implemented.
+  a case-only change can be done via an intermediate unused name. For an
+  unnamed tab, Rename only sets its display name and never chooses a save
+  destination.
 - Rename uses the operating system's atomic no-overwrite operation: Linux
   `renameat2(RENAME_NOREPLACE)`, Apple `renameatx_np(RENAME_EXCL)` via
   rustix, and Windows `MoveFileExW` with neither replace nor copy allowed.

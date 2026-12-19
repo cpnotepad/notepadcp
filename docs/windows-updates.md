@@ -11,10 +11,11 @@ Nothing is downloaded or installed from a metadata check alone. A verified
 portable ZIP is offered in its own folder; extract it into a new folder next
 to the older copy. Its existing files are not touched. The per-user installer
 is recognized only at the fixed application path with a compatible NotepadCP
-receipt. For this installation, **Install and Quit** asks about all unsaved
-buffers before starting setup. Cancel keeps the editor and prepared download
-open. The installer waits for the identified editor process before it writes
-any files.
+receipt. For this installation, **Install and Quit** requests a normal editor
+exit. By default the editor keeps unsaved drafts locally for the next launch.
+If draft preservation is off or fails, the editor asks what to do with
+unsaved changes. Cancel keeps the editor and prepared download open. The
+installer waits for the identified editor process before it writes any files.
 
 If you open setup manually while the installed editor is running, choose
 **Close and install** to request a normal close. The editor still decides
