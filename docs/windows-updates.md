@@ -98,9 +98,9 @@ learn an untrusted replacement key from the network.
 Before setting the secret, create the `release-signing` environment with
 required reviewers and restrict deployment to `main`. Only reviewed commits
 should be permitted; the signer only accepts current `main` and a successful
-desktop workflow for that exact SHA on that branch.
-The manual `Sign private Windows update metadata` workflow checks a
-successful desktop workflow of the same repository and exact ref commit,
+desktop workflow started by the matching stable version tag at that exact SHA.
+The manual `Sign private Windows update metadata` workflow validates the
+tag, repository, workflow and commit,
 downloads the matching immutable private CI artifact, verifies the desktop
 checksum file, source archive commit and expected artifact types, then signs
 only metadata. Set any public feed/publish job up separately after explicit

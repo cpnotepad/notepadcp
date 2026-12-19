@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful desktop workflow in this repository for this exact ref SHA
+        description: Successful desktop workflow for the requested stable tag and this exact main SHA
         required: true
         type: string
       version:
@@ -38,18 +38,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DESKTOP_RUN: ${{ inputs.run_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           [[ "$DESKTOP_RUN" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" |
             jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' > /dev/null
+
+          tag="v$RELEASE_VERSION"
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          jq -e --arg tag "$tag" '.ref == ("refs/tags/" + $tag)' <<< "$tagged" > /dev/null
+          object="$(jq -er '.object.sha' <<< "$tagged")"
+          [[ "$object" =~ ^[0-9a-f]{40}$ ]]
+          case "$(jq -er '.object.type' <<< "$tagged")" in
+            commit) [[ "$object" == "$GITHUB_SHA" ]] ;;
+            tag)
+              gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" |
+                jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '
+                  .tag == $tag and .object.type == "commit" and .object.sha == $sha' > /dev/null
+              ;;
+            *) exit 1 ;;
+          esac
+
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN" > "$RUNNER_TEMP/desktop-run.json"
-          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg tag "$tag" '
             .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo
-            and .head_branch == "main" and .path == ".github/workflows/desktop.yml"
-            and .status == "completed" and .conclusion == "success"
-            and (.event == "push" or .event == "workflow_dispatch")' "$RUNNER_TEMP/desktop-run.json"
+            and .head_branch == $tag and .path == ".github/workflows/desktop.yml"
+            and .status == "completed" and .conclusion == "success" and .event == "push"
+            ' "$RUNNER_TEMP/desktop-run.json"
           artifact="NotepadCP-windows-x64-$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN/artifacts" |
             jq -e --arg a "$artifact" '[.artifacts[] | select(.name == $a and .expired == false and .size_in_bytes > 0 and .size_in_bytes <= 134217728)] | length == 1'

@@ -13,7 +13,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo run --locked --bin NotepadCP -- --no-session
 ```
 
-The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. The desktop workflow produces private CI packages on Linux, macOS and Windows; it does not publish a Release.
+The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. The desktop workflow produces private CI packages on Linux, macOS and Windows after a stable version tag is pushed. Ordinary branch pushes and pull requests do not start it. It does not publish a Release.
 
 ## Windows x64
 

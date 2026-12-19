@@ -28,8 +28,9 @@ drag-and-drop onto a launcher depends on the desktop environment.
 ## Private three-platform Actions packages
 
 `.github/workflows/desktop.yml` checks the workspace on native runners and
-uploads the following per-commit artifacts for `main`, version tags and manual
-runs. It does not create a GitHub Release or publish an update feed.
+uploads the following per-commit artifacts only when a stable version tag
+such as `v0.3.5` is pushed. Branch pushes and pull requests do not start it.
+The workflow does not create a GitHub Release or publish an update feed.
 
 | Platform | Artifact |
 | --- | --- |

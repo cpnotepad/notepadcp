@@ -2,10 +2,7 @@ name: Desktop checks and private multi-platform packages
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-  workflow_dispatch:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -66,7 +63,7 @@ jobs:
           cargo build --locked --release --target "$RUST_TARGET" --bin NotepadCP
           "target/$RUST_TARGET/release/NotepadCP" --version
       - name: Package and independently extract Linux AppImage
-        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        if: runner.os == 'Linux'
         run: |
           bash packaging/linux-appimage.sh target/x86_64-unknown-linux-gnu/release/NotepadCP dist/native
           shopt -s nullglob
@@ -75,13 +72,12 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 "${image[0]}" --version
           (cd dist/native && sha256sum --strict -c SHA256SUMS)
       - name: Package native macOS app
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        if: runner.os == 'macOS'
         env:
           RUST_TARGET: ${{ matrix.target }}
           APP_ARCH: ${{ matrix.arch }}
         run: bash packaging/macos.sh "target/$RUST_TARGET/release/NotepadCP" "$APP_ARCH" dist/native
       - name: Upload private CI package, not a release
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: NotepadCP-${{ matrix.package }}-${{ github.sha }}
@@ -112,9 +108,9 @@ jobs:
           }
       - name: Build, test and smoke the Windows executable
         env:
-          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_PUBLIC_KEY || '' }}
-          NOTEPADCP_UPDATE_FEED_URL: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_FEED_URL || '' }}
-          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ github.event_name != 'pull_request' && vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN || '' }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+          NOTEPADCP_UPDATE_FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
         run: |
           $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
           ./packaging/windows.ps1 -SmokeInstaller
@@ -128,7 +124,6 @@ jobs:
           $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath dist/NotepadCP-source.zip).Hash.ToLowerInvariant()
           Add-Content -Encoding ascii -LiteralPath dist/SHA256SUMS -Value "$sum  NotepadCP-source.zip"
       - name: Upload only to this workflow (no GitHub Release)
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: NotepadCP-windows-x64-${{ github.sha }}
@@ -138,7 +133,6 @@ jobs:
 
   windows-pe:
     name: WinPE x64 / single EXE and static CRT
-    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 35
     defaults:
