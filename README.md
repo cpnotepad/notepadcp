@@ -5,9 +5,9 @@
 <h1 align="center">NotepadCP</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT license"></a>
-  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="docs/badges/release.png" width="125" height="24" alt="Release downloads on GitHub"></a>
-  <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO community"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=License" width="96" height="24" alt="License MIT"></a>
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?display_name=tag&sort=semver&include_prereleases=true&label=Release" width="125" height="24" alt="Release on GitHub"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-Community-0a7?logo=linux&logoColor=white" width="156" height="24" alt="Linux DO community"></a>
 </p>
 
 <p align="center">English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
@@ -18,7 +18,7 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 
 ![Classic light theme in NotepadCP, showing the folder tree, tabs, and highlighted Rust](docs/screenshots/editor-classic-light.png)
 
-*Classic · Light*
+*Classic · Light. The screenshot is rendered from the English README workspace fixture.*
 
 ## Core features
 
@@ -31,7 +31,7 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 
 ![Modern dark theme in NotepadCP with the same sample workspace and Rust file](docs/screenshots/editor-modern-dark.png)
 
-*Modern · Dark. Both screenshots are rendered by NotepadCP with sample files.*
+*Modern · Dark. Both screenshots are rendered by NotepadCP with the same verified workspace fixture.*
 
 ## Downloads
 

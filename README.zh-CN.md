@@ -5,9 +5,9 @@
 <h1 align="center">NotepadCP</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT 许可"></a>
-  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="docs/badges/release.png" width="125" height="24" alt="到 GitHub Releases 查看版本与下载"></a>
-  <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO 社区"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=许可" width="96" height="24" alt="许可 MIT"></a>
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?display_name=tag&sort=semver&include_prereleases=true&label=版本" width="125" height="24" alt="版本 on GitHub"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-%E7%A4%BE%E5%8C%BA-0a7?logo=linux&logoColor=white" width="156" height="24" alt="LINUX DO 社区"></a>
 </p>
 
 <p align="center"><a href="README.md" lang="en">English</a> · 简体中文</p>
@@ -18,7 +18,7 @@
 
 ![NotepadCP 经典浅色主题，显示文件树、标签和 Rust 语法高亮](docs/screenshots/editor-classic-light.png)
 
-*经典 · 浅色*
+*经典 · 浅色。本截图使用 NotepadCP 的示例工作区实际渲染。*
 
 ## 核心功能
 
@@ -31,7 +31,7 @@
 
 ![NotepadCP 现代深色主题，显示同一个示例工作区和 Rust 文件](docs/screenshots/editor-modern-dark.png)
 
-*现代 · 深色。两张截图都由 NotepadCP 使用示例文件实际渲染。*
+*现代 · 深色。两张截图都由 NotepadCP 使用同一已核验示例工作区实际渲染。*
 
 ## 下载
 
