@@ -1,8 +1,16 @@
-# NotepadCP
+<p align="center">
+  <img src="assets/app.png" width="128" height="128" alt="NotepadCP app logo">
+</p>
 
-<img src="assets/app.png" width="64" height="64" alt="NotepadCP app logo">
+<h1 align="center">NotepadCP</h1>
 
-English · [简体中文](README.zh-CN.md)
+<p align="center">
+  <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT license"></a>
+  <img src="docs/badges/release.png" width="125" height="24" alt="Preview releases">
+  <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO community"></a>
+</p>
+
+<p align="center">English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
 
 A native text and code editor with familiar Notepad++ workflows. Built with Rust and [CPUI](https://github.com/DEEIX-AI/cpui), without a browser engine.
 

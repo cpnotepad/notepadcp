@@ -1,8 +1,16 @@
-# NotepadCP
+<p align="center">
+  <img src="assets/app.png" width="128" height="128" alt="NotepadCP 应用图标">
+</p>
 
-<img src="assets/app.png" width="64" height="64" alt="NotepadCP 应用图标">
+<h1 align="center">NotepadCP</h1>
 
-[English](README.md) · 简体中文
+<p align="center">
+  <a href="LICENSE"><img src="docs/badges/license.png" width="96" height="24" alt="MIT 许可"></a>
+  <img src="docs/badges/release.png" width="125" height="24" alt="预览版，查看 Releases">
+  <a href="https://linux.do/"><img src="docs/badges/linux-do.png" width="156" height="24" alt="LINUX DO 社区"></a>
+</p>
+
+<p align="center"><a href="README.md" lang="en">English</a> · 简体中文</p>
 
 一款沿用 Notepad++ 操作习惯的原生文本和代码编辑器。使用 Rust 与 [CPUI](https://github.com/DEEIX-AI/cpui) 开发，不内嵌浏览器。
 
