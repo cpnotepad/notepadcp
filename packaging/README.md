@@ -8,13 +8,22 @@ Run from a Windows session with the Rust x64 MSVC toolchain, the corresponding V
 
 The script tests the locked workspace, builds the release binary, stages the portable payload and checks that this exact staged executable opens a window titled NotepadCP and exits normally after receiving a close request. It tries only its own child process, uses a synthetic text file and isolates the configuration under a temporary directory. CI agents without an interactive desktop can pass `-SkipGuiSmoke`; this explicitly skips live validation and does not replace a real GUI test. `-Target x86_64-pc-windows-gnu` selects GNU on a machine with that Rust target and linker available. `-MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'` overrides discovery. Without NSIS the script emits only the portable ZIP and logs a warning.
 
-The artifacts use the version from `Cargo.toml`: `NotepadCP-<version>-windows-x64.zip`, `NotepadCP-<version>-windows-x64-setup.exe` and `SHA256SUMS`. The installer is per-user, does not request elevation or claim file associations, and does not remove configuration, custom plugins or arbitrary install-directory files. Its payload/uninstall paths are deliberately explicit; update both lists if packaged files change.
+The artifacts use the version from `Cargo.toml`: `NotepadCP-<version>-windows-x64.zip`, `NotepadCP-<version>-windows-x64-setup.exe` and `SHA256SUMS`. The installer is per-user, does not request elevation or change the default text editor. It registers NotepadCP as a current-user **Open with** candidate for common text and source types, and supplies file arguments to its shortcuts. Uninstall removes its own registration and does not remove configuration, custom plugins or arbitrary install-directory files. Its payload/uninstall paths are deliberately explicit; update both lists if packaged files change.
 
 ## Linux cross-compiled NSIS assembly
 
 Install the x86_64-pc-windows-gnu Rust target, MinGW-w64 GCC and windres, Git, Python 3 and NSIS 3. From a clean committed tree run ./packaging/windows-cross.sh. Override MAKENSIS and NSISDIR only for a custom NSIS installation. The script tests the workspace, cross-compiles, checks the ZIP payload, invokes makensis with warnings treated as errors and produces matching source plus SHA-256 hashes. Archive the matching source with any distribution.
 
 Cross-assembling the installer does not run a Windows GUI, upgrade or uninstall test. On an isolated Windows test profile, validate portable launch, setup without elevation, upgrade while closed, safe close or refusal while the app runs, and uninstall retaining a marker file or custom plugin deliberately added to the installed folder.
+
+## Explicit Linux file-manager integration
+
+The AppImage can start without registering anything. Move it to a permanent
+location, then run `./NotepadCP.AppImage --install-desktop-entry` once to add a
+launcher and **Open With** candidate for the current user. Run the same command
+with `--remove-desktop-entry` to remove the launcher. It leaves existing default
+applications untouched; re-register after moving the AppImage. File-manager
+drag-and-drop onto a launcher depends on the desktop environment.
 
 ## Private three-platform Actions packages
 

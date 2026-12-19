@@ -100,6 +100,9 @@ Var SetupShortcut
 Var SetupSucceeded
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
+!define OpenWithKey "Software\Classes\Applications\NotepadCP.exe"
+!define OpenWithCommand '"$INSTDIR\NotepadCP.exe" -- "%1"'
+!define OpenWithOwner "NotepadCPInstaller"
 Var IconSectionFlags
 
 
@@ -120,6 +123,100 @@ Var EditorProcess
 Var EditorProcessId
 Var EditorCloseResult
 Var SetupHomeBusy
+
+; Candidate only. Never touch a file class, default application or UserChoice.
+!macro WriteSupported EXT
+  WriteRegStr HKCU "${OpenWithKey}\SupportedTypes" "${EXT}" ""
+!macroend
+!macro DeleteSupported EXT
+  DeleteRegValue HKCU "${OpenWithKey}\SupportedTypes" "${EXT}"
+!macroend
+!macro SupportedTextTypes OP
+  !insertmacro ${OP} ".txt"
+  !insertmacro ${OP} ".log"
+  !insertmacro ${OP} ".md"
+  !insertmacro ${OP} ".markdown"
+  !insertmacro ${OP} ".mdx"
+  !insertmacro ${OP} ".json"
+  !insertmacro ${OP} ".jsonl"
+  !insertmacro ${OP} ".yaml"
+  !insertmacro ${OP} ".yml"
+  !insertmacro ${OP} ".toml"
+  !insertmacro ${OP} ".ini"
+  !insertmacro ${OP} ".conf"
+  !insertmacro ${OP} ".cfg"
+  !insertmacro ${OP} ".xml"
+  !insertmacro ${OP} ".html"
+  !insertmacro ${OP} ".css"
+  !insertmacro ${OP} ".csv"
+  !insertmacro ${OP} ".tsv"
+  !insertmacro ${OP} ".rs"
+  !insertmacro ${OP} ".py"
+  !insertmacro ${OP} ".js"
+  !insertmacro ${OP} ".jsx"
+  !insertmacro ${OP} ".ts"
+  !insertmacro ${OP} ".tsx"
+  !insertmacro ${OP} ".go"
+  !insertmacro ${OP} ".lua"
+  !insertmacro ${OP} ".sh"
+  !insertmacro ${OP} ".ps1"
+  !insertmacro ${OP} ".c"
+  !insertmacro ${OP} ".h"
+  !insertmacro ${OP} ".cpp"
+  !insertmacro ${OP} ".hpp"
+  !insertmacro ${OP} ".cs"
+  !insertmacro ${OP} ".java"
+  !insertmacro ${OP} ".sql"
+!macroend
+
+Function RegisterOpenWith
+  ; An unowned self-registration by Explorer can be refreshed only if it
+  ; already points at this installation. Leave different app paths alone.
+  ReadRegStr $0 HKCU "${OpenWithKey}\shell\open\command" ""
+  ReadRegStr $1 HKCU "${OpenWithKey}" "${OpenWithOwner}"
+  StrCmp $0 "" register_open_with
+  StrCmp $0 '${OpenWithCommand}' register_open_with
+  StrCmp $0 '"$INSTDIR\NotepadCP.exe" "%1"' register_open_with
+  StrCmp $1 "$INSTDIR" 0 open_with_in_use
+  register_open_with:
+    ClearErrors
+    WriteRegStr HKCU "${OpenWithKey}" "FriendlyAppName" "NotepadCP"
+    WriteRegStr HKCU "${OpenWithKey}\DefaultIcon" "" '"$INSTDIR\NotepadCP.exe",0'
+    WriteRegStr HKCU "${OpenWithKey}\shell\open\command" "" '${OpenWithCommand}'
+    !insertmacro SupportedTextTypes WriteSupported
+    WriteRegStr HKCU "${OpenWithKey}" "${OpenWithOwner}" "$INSTDIR"
+    IfErrors open_with_failed
+    ; SHCNE_ASSOCCHANGED | SHCNF_IDLIST, refresh Explorer's handlers.
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+    Return
+  open_with_in_use:
+    DetailPrint "Open with already points to another copy of NotepadCP. Leaving it unchanged."
+    Return
+  open_with_failed:
+    DetailPrint "NotepadCP was installed, but Windows Open with registration may be incomplete."
+FunctionEnd
+
+Function un.RemoveOpenWith
+  ; A registry entry edited to point at another copy no longer belongs to
+  ; this installation. Only remove our explicit values, not whole subtrees.
+  ReadRegStr $0 HKCU "${OpenWithKey}" "${OpenWithOwner}"
+  StrCmp $0 "$INSTDIR" 0 open_with_not_owned
+  ReadRegStr $0 HKCU "${OpenWithKey}\shell\open\command" ""
+  StrCmp $0 '${OpenWithCommand}' 0 open_with_not_owned
+  DeleteRegValue HKCU "${OpenWithKey}\shell\open\command" ""
+  DeleteRegValue HKCU "${OpenWithKey}\DefaultIcon" ""
+  DeleteRegValue HKCU "${OpenWithKey}" "FriendlyAppName"
+  DeleteRegValue HKCU "${OpenWithKey}" "${OpenWithOwner}"
+  !insertmacro SupportedTextTypes DeleteSupported
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}\SupportedTypes"
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}\DefaultIcon"
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}\shell\open\command"
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}\shell\open"
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}\shell"
+  DeleteRegKey /ifempty HKCU "${OpenWithKey}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  open_with_not_owned:
+FunctionEnd
 
 !macro SafeDirectory PATH FAILURE
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
@@ -327,7 +424,7 @@ Section "$(CoreName)" SEC_MAIN
   Call ClearTransaction
   ClearErrors
   CreateDirectory "$SMPROGRAMS\NotepadCP"
-  CreateShortcut "$SMPROGRAMS\NotepadCP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "" "$INSTDIR\NotepadCP.exe" 0
+  CreateShortcut "$SMPROGRAMS\NotepadCP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "--" "$INSTDIR\NotepadCP.exe" 0
   CreateShortcut "$SMPROGRAMS\NotepadCP\Uninstall NotepadCP.lnk" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UninstallKey}" "DisplayName" "NotepadCP"
   WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${VERSION}"
@@ -382,6 +479,7 @@ Section "$(CoreName)" SEC_MAIN
     SetErrorLevel 2
     Quit
   main_done:
+    Call RegisterOpenWith
     StrCpy $SetupSucceeded 1
 SectionEnd
 
@@ -394,7 +492,7 @@ Section /o "$(ShortcutName)" SEC_DESKTOP
   Goto desktop_done
   add_desktop:
     ClearErrors
-    CreateShortcut "$DESKTOP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "" "$INSTDIR\NotepadCP.exe" 0
+    CreateShortcut "$DESKTOP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "--" "$INSTDIR\NotepadCP.exe" 0
     IfErrors desktop_done
     WriteRegDWORD HKCU "${UninstallKey}" "DesktopShortcut" 1
   desktop_done:
@@ -726,6 +824,7 @@ Section "Uninstall"
   StrCmp $0 1 0 skip_desktop
   Delete "$DESKTOP\NotepadCP.lnk"
   skip_desktop:
+  Call un.RemoveOpenWith
   DeleteRegKey HKCU "${UninstallKey}"
   Delete "$INSTDIR\.notepadcp-package"
   Delete "$INSTDIR\Uninstall.exe"

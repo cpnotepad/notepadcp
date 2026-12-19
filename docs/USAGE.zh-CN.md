@@ -121,6 +121,14 @@
 「Markdown · 跟随主题」保留 Markdown 语法，或选「自动检测」恢复按扩展名识别。
 选择会随标签保存在会话和恢复草稿中，不写入 Markdown 文件。
 
+## 从系统文件管理器打开文件
+
+Windows 安装后，可在常见文本和源码文件的「打开方式」里选择 NotepadCP。若安装时
+勾选了桌面快捷方式，也可以把文件拖到桌面图标上。Linux 把 AppImage 放在固定位置
+后，运行一次 `./NotepadCP.AppImage --install-desktop-entry` 可把它加入应用列表和
+「打开方式」，用 `--remove-desktop-entry` 可撤销；桌面图标是否接收拖放由文件管理器
+决定。两种方式都不会更改默认编辑器。
+
 ## 插件与数据目录
 
 从「? → 关于 NotepadCP」可找到 GitHub 源码和插件模板。只有主动点击才会在默认浏览器打开。

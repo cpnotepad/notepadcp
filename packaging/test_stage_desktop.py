@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Dependency-free checks for the common staging code."""
+import os
 import plistlib
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ class DesktopStageTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.binary = self.dir / "NotepadCP"
-        self.binary.write_bytes(b"#!/bin/sh\nprintf '%s\\n' \"$1\"\n")
+        self.binary.write_bytes(b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
 
     def stage(self, kind, name):
         out = self.dir / name
@@ -36,11 +37,49 @@ class DesktopStageTests(unittest.TestCase):
     def test_linux(self):
         root = self.stage("linux", "NotepadCP.AppDir")
         self.assertTrue((root / ".DirIcon").read_bytes().startswith(b"\x89PNG"))
-        self.assertIn("Exec=NotepadCP %F", (root / "notepadcp.desktop").read_text())
+        desktop = (root / "notepadcp.desktop").read_text()
+        self.assertIn("Exec=NotepadCP -- %F", desktop)
+        self.assertIn("MimeType=text/plain;text/markdown;text/x-log;", desktop)
+        self.assertEqual((root / "usr/share/applications/notepadcp.desktop").read_text(), desktop)
         self.assertEqual((root / "usr/share/notepadcp/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         if sys.platform != "win32":
-            result = subprocess.check_output([str(root / "AppRun"), "path with spaces"], text=True)
-            self.assertEqual(result, "path with spaces\n")
+            result = subprocess.check_output(
+                [str(root / "AppRun"), "--", "中文 工作稿.md", "path with spaces.txt"], text=True)
+            self.assertEqual(result, "--\n中文 工作稿.md\npath with spaces.txt\n")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX AppImage runtime")
+    def test_linux_install_and_remove_desktop_entry_without_setting_defaults(self):
+        root = self.stage("linux", "NotepadCP.AppDir")
+        appimage = self.dir / "目录 100% with $dollar.AppImage"
+        appimage.touch(mode=0o755)
+        data = self.dir / "xdg"
+        config = self.dir / "config"
+        config.mkdir()
+        defaults = config / "mimeapps.list"
+        defaults.write_text("[Default Applications]\ntext/plain=original.desktop;\n")
+        env = dict(os.environ, APPIMAGE=str(appimage), APPDIR=str(root),
+                   XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(config))
+        desktop = data / "applications/org.notepadcp.editor.desktop"
+        icon = data / "icons/hicolor/256x256/apps/org.notepadcp.editor.png"
+        app_run = str(root / "AppRun")
+        subprocess.run([app_run], env=env, stdout=subprocess.DEVNULL, check=True)
+        self.assertFalse(desktop.exists())  # Normal AppImage startup never registers itself.
+        subprocess.run([app_run, "--install-desktop-entry"], env=env, capture_output=True, check=True)
+        contents = desktop.read_text()
+        expected = str(appimage).replace("%", "%%").replace("$", r"\\$")
+        self.assertIn("Exec=/bin/sh -c ", contents)
+        self.assertIn(f' "{expected}" -- %F\n', contents)
+        self.assertIn("MimeType=text/plain;text/markdown;text/x-log;", contents)
+        self.assertIn("Icon=org.notepadcp.editor", contents)
+        self.assertTrue(icon.is_file())
+        subprocess.run([app_run, "--remove-desktop-entry"], env=env, check=True)
+        self.assertFalse(desktop.exists())
+        self.assertFalse(icon.exists())
+        self.assertEqual(defaults.read_text(), "[Default Applications]\ntext/plain=original.desktop;\n")
+        desktop.write_text("not my launcher\n")
+        result = subprocess.run([app_run, "--install-desktop-entry"], env=env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(desktop.read_text(), "not my launcher\n")
 
     def test_refuses_existing_output(self):
         root = self.stage("linux", "NotepadCP.AppDir")

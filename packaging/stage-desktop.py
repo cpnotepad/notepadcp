@@ -76,7 +76,15 @@ def stage(kind, binary, out):
         share = out / "usr/share/notepadcp"
         share.mkdir(parents=True)
         support(share)
-        desktop = "[Desktop Entry]\nType=Application\nName=NotepadCP\nExec=NotepadCP %F\nIcon=notepadcp\nTerminal=false\nCategories=Utility;TextEditor;\nStartupWMClass=notepadcp\n"
+        desktop = (
+            "[Desktop Entry]\nType=Application\nName=NotepadCP\n"
+            "Exec=NotepadCP -- %F\nIcon=notepadcp\nTerminal=false\n"
+            "Categories=Utility;TextEditor;\nStartupWMClass=notepadcp\n"
+            "MimeType=text/plain;text/markdown;text/x-log;text/x-python;text/x-csrc;"
+            "text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-go;text/rust;"
+            "text/javascript;text/html;text/css;text/csv;application/xml;application/json;"
+            "application/yaml;application/toml;application/x-shellscript;\n"
+        )
         (out / "notepadcp.desktop").write_text(desktop, encoding="utf-8")
         (out / "notepadcp.png").write_bytes(imgs[256])
         (out / ".DirIcon").write_bytes(imgs[256])
@@ -85,13 +93,8 @@ def stage(kind, binary, out):
             target = out / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(out / source, target)
-        launcher = out / "AppRun"
-        launcher.write_text(
-            '#!/bin/sh\nset -eu\nif [ -z "${APPDIR:-}" ]; then\n'
-            '  APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nfi\n'
-            'exec "$APPDIR/usr/bin/NotepadCP" "$@"\n', encoding="utf-8",
-        )
-        launcher.chmod(0o755)
+        executable(ROOT / "packaging/appimage-apprun.sh", out / "AppRun")
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)

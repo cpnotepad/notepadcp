@@ -48,8 +48,64 @@ const MIN_WINDOW: (f32, f32) = (640., 390.);
 static APP_ICON: LazyLock<Bitmap> =
     LazyLock::new(|| Bitmap::from_png(include_bytes!("../assets/app.png")).expect("bundled icon"));
 
+#[derive(Debug, Default)]
+struct Launch {
+    no_session: bool,
+    line: Option<usize>,
+    paths: Vec<std::path::PathBuf>,
+    print: Option<LaunchInfo>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchInfo {
+    Version,
+    #[cfg(all(windows, feature = "winpe-fonts"))]
+    FontLicenses,
+}
+
+fn parse_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> Launch {
+    let mut launch = Launch::default();
+    let mut flags = true;
+    for arg in args {
+        match arg.to_str().unwrap_or_default() {
+            "--" if flags => flags = false,
+            "--no-session" | "-nosession" if flags => launch.no_session = true,
+            #[cfg(all(windows, feature = "winpe-fonts"))]
+            "--font-licenses" if flags => {
+                launch.print = Some(LaunchInfo::FontLicenses);
+                break;
+            }
+            "--version" | "-V" if flags => {
+                launch.print = Some(LaunchInfo::Version);
+                break;
+            }
+            s if flags && s.starts_with("-n") && s[2..].parse::<usize>().is_ok() => {
+                launch.line = s[2..].parse::<usize>().ok();
+            }
+            _ => launch.paths.push(arg.into()),
+        }
+    }
+    launch
+}
+
 fn main() -> Result<(), cpui::Error> {
-    let mut args = std::env::args_os().skip(1).peekable();
+    let launch = parse_launch(std::env::args_os().skip(1));
+    match launch.print {
+        Some(LaunchInfo::Version) => {
+            println!("NotepadCP {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        #[cfg(all(windows, feature = "winpe-fonts"))]
+        Some(LaunchInfo::FontLicenses) => {
+            print!(
+                "{}\n\n{}\n",
+                include_str!("../assets/pe-fonts/OFL-Noto-Sans-SC.txt"),
+                include_str!("../assets/pe-fonts/OFL-Noto-Sans-Mono.txt")
+            );
+            return Ok(());
+        }
+        None => {}
+    }
     let mut options = Options::new("NotepadCP")
         .app_id("org.notepadcp.editor")
         .size(1140, 760)
@@ -57,35 +113,8 @@ fn main() -> Result<(), cpui::Error> {
         .centered()
         .fonts(appearance_io::editor_fonts())
         .icon(APP_ICON.clone());
-    let mut clean = false;
-    let mut line = None;
-    let mut paths = vec![];
-    let mut flags = true;
-    for arg in args.by_ref() {
-        match arg.to_str().unwrap_or_default() {
-            "--" if flags => flags = false,
-            "--no-session" | "-nosession" if flags => clean = true,
-            #[cfg(all(windows, feature = "winpe-fonts"))]
-            "--font-licenses" if flags => {
-                print!(
-                    "{}\n\n{}\n",
-                    include_str!("../assets/pe-fonts/OFL-Noto-Sans-SC.txt"),
-                    include_str!("../assets/pe-fonts/OFL-Noto-Sans-Mono.txt")
-                );
-                return Ok(());
-            }
-            "--version" | "-V" if flags => {
-                println!("NotepadCP {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            s if flags && s.starts_with("-n") && s[2..].parse::<usize>().is_ok() => {
-                line = s[2..].parse::<usize>().ok()
-            }
-            _ => paths.push(std::path::PathBuf::from(arg)),
-        }
-    }
-    let mut editor = Editor::open(persistence::config_dir(), clean, paths);
-    if let Some(n) = line {
+    let mut editor = Editor::open(persistence::config_dir(), launch.no_session, launch.paths);
+    if let Some(n) = launch.line {
         editor.doc_mut().jump(n.saturating_sub(1), 0, false);
         editor.tab_mut().view.reveal = true;
     }
@@ -99,3 +128,57 @@ fn main() -> Result<(), cpui::Error> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod shell_launch_tests {
+    use super::*;
+    use std::{ffi::OsString, fs, path::PathBuf};
+
+    #[test]
+    fn desktop_shell_filenames_are_neither_split_nor_parsed_as_options() {
+        let paths = [
+            r"C:\a folder\中文笔记.md",
+            r"C:\b folder\second.txt",
+            "--version",
+            "-n45",
+        ];
+        let launch = parse_launch(std::iter::once("--").chain(paths).map(OsString::from));
+        assert_eq!(launch.paths, paths.map(PathBuf::from));
+        assert_eq!(launch.line, None);
+        assert_eq!(launch.print, None);
+        assert!(!launch.no_session);
+        let normal = parse_launch(["--no-session", "-n13", "abc"].map(OsString::from));
+        assert!(normal.no_session);
+        assert_eq!(normal.line, Some(13));
+        assert_eq!(
+            parse_launch(["--version"].map(OsString::from)).print,
+            Some(LaunchInfo::Version)
+        );
+    }
+
+    #[test]
+    fn shell_arguments_open_multiple_documents_with_or_without_another_window_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("中文 笔记.md");
+        let two = dir.path().join("second file.txt");
+        fs::write(&one, "first document").unwrap();
+        fs::write(&two, "second document").unwrap();
+        let args = [
+            OsString::from("--"),
+            one.clone().into_os_string(),
+            two.clone().into_os_string(),
+        ];
+        let launch = parse_launch(args.clone());
+        let mut primary = Editor::open(dir.path().join("profile-a"), true, launch.paths);
+        assert_eq!(primary.tabs.len(), 2);
+        assert_eq!(primary.tabs[0].doc.text(), "first document");
+        assert_eq!(primary.doc().text(), "second document");
+        primary.doc_mut().insert("unsaved ");
+        let launch = parse_launch(args);
+        let another = Editor::open(dir.path().join("profile-a"), true, launch.paths);
+        assert_eq!(another.tabs.len(), 2);
+        assert_eq!(another.doc().text(), "second document");
+        assert_eq!(primary.doc().text(), "unsaved second document");
+        assert_eq!(fs::read_to_string(two).unwrap(), "second document");
+    }
+}

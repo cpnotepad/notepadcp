@@ -61,7 +61,10 @@ function Start-NotepadCPSmokeEditor([string]$Binary, [string]$Profile, [string]$
     $launch = New-Object System.Diagnostics.ProcessStartInfo
     $launch.FileName = $Binary
     $launch.WorkingDirectory = Split-Path -Parent $Binary
-    if ($Fixture) { $launch.Arguments = '"' + $Fixture + '"' }
+    if ($Fixture) {
+        $launch.ArgumentList.Add('--')
+        $launch.ArgumentList.Add($Fixture)
+    }
     $launch.UseShellExecute = $false
     $launch.EnvironmentVariables['NOTEPADCP_CONFIG_DIR'] = $Profile
     $proc = [Diagnostics.Process]::Start($launch)
@@ -129,7 +132,8 @@ function Remove-NotepadCPSmokeProcess([Diagnostics.Process]$Process, [IntPtr]$Wi
 
 function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
     [IO.Directory]::CreateDirectory($Scratch) | Out-Null
-    $fixture = Join-Path $Scratch 'notepadcp-smoke.txt'
+    $fixtureName = ([string][char]0x4e2d) + ([string][char]0x6587) + ' smoke file.txt'
+    $fixture = Join-Path $Scratch $fixtureName
     $fixtureText = 'NotepadCP Windows smoke fixture' + [Environment]::NewLine
     [IO.File]::WriteAllText($fixture, $fixtureText)
     foreach ($kind in @('blank', 'document')) {
@@ -139,6 +143,9 @@ function Test-NotepadCPGui([string]$Binary, [string]$Scratch) {
         $window = [IntPtr]::Zero
         try {
             $window = Wait-NotepadCPWindow $proc
+            if ($kind -eq 'document' -and $proc.MainWindowTitle -cne "$fixtureName - NotepadCP") {
+                throw 'NotepadCP did not open the requested path containing Unicode and spaces.'
+            }
             Send-NotepadCPClose $proc $window
             Wait-NotepadCPNormalExit $proc $profile
             Write-Host "Windows GUI smoke passed ($kind window, isolated profile, normal WM_CLOSE)."
@@ -230,7 +237,9 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     }
     $root = Join-Path $env:LOCALAPPDATA 'Programs\NotepadCP'
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP'
-    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $key)) {
+    $openWith = 'HKCU:\Software\Classes\Applications\NotepadCP.exe'
+    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $key) -or
+        (Test-Path -LiteralPath $openWith)) {
         throw 'An existing NotepadCP installation was detected; leaving it untouched.'
     }
     $binary = Join-Path $root 'NotepadCP.exe'
@@ -251,6 +260,18 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned) {
             throw "Installer pass $pass did not install the expected application."
         }
+        $registered = Get-Item -LiteralPath (Join-Path $openWith 'shell\open\command')
+        try {
+            if ($registered.GetValue('') -cne ('"{0}" -- "%1"' -f $binary)) {
+                throw 'Explorer Open with does not use the expected quoted file argument.'
+            }
+        } finally { $registered.Dispose() }
+        $types = Get-Item -LiteralPath (Join-Path $openWith 'SupportedTypes')
+        try {
+            foreach ($ext in @('.txt', '.md', '.json')) {
+                if ($types.GetValueNames() -notcontains $ext) { throw "Open with missing $ext." }
+            }
+        } finally { $types.Dispose() }
         foreach ($notice in @('LICENSE','licenses\Apache-2.0.txt','licenses\CPUI-NOTICE','licenses\THIRD-PARTY-NOTICES.txt','docs\licensing.md')) {
             $stagedNotice = Join-Path (Split-Path -Parent $Expected) $notice
             $installedNotice = Join-Path $root $notice
@@ -393,11 +414,13 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         if (-not (Test-Path -LiteralPath $binary) -and -not (Test-Path -LiteralPath $marker) -and
-            -not (Test-Path -LiteralPath $un) -and -not (Test-Path -LiteralPath $key)) { break }
+            -not (Test-Path -LiteralPath $un) -and -not (Test-Path -LiteralPath $key) -and
+            -not (Test-Path -LiteralPath $openWith)) { break }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
     if ((Test-Path -LiteralPath $binary) -or (Test-Path -LiteralPath $marker) -or
-        (Test-Path -LiteralPath $un) -or (Test-Path -LiteralPath $key)) {
+        (Test-Path -LiteralPath $un) -or (Test-Path -LiteralPath $key) -or
+        (Test-Path -LiteralPath $openWith)) {
         throw 'Normal uninstall did not remove all owned app files and Windows registration.'
     }
     foreach ($shortcut in (Get-NotepadCPOwnedShortcuts)) {

@@ -149,6 +149,16 @@ Markdown without a fixed palette, or **Autodetect** to go back to detecting the
 language by extension. The choice is kept with the tab in saved sessions and
 recovered drafts, not written into the Markdown file.
 
+## Open files from the system file manager
+
+On Windows, install NotepadCP to add it under **Open with** for common text and
+source files. You can also drop files onto the NotepadCP desktop shortcut if you
+selected that shortcut during setup. On Linux, integrate the AppImage with your
+desktop or run `./NotepadCP.AppImage --install-desktop-entry` once to make it
+available under **Open With**. To remove it, use `--remove-desktop-entry`. Linux
+desktop icon drop support varies by file manager. Neither setup changes your
+default editor.
+
 ## Local extensions and settings
 
 Open **? → About NotepadCP** for the GitHub source and plugin template links. The links open in your default browser only when selected.
