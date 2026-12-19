@@ -4386,6 +4386,58 @@ fn about_shows_the_bundled_window_icon_in_both_languages() {
     }
 }
 #[test]
+fn about_details_scroll_without_moving_the_completion_button() {
+    let mut s = Desktop::new(640., 350.);
+    s.app.prefs.english = false;
+    // Exercise overflowing details even on platforms without the Windows
+    // updater's larger About section.
+    s.app.message = "关于 NotepadCP 的详细状态信息。".repeat(24);
+    s.app.prompt(Modal::About);
+    // Compare settled layouts, not the subpixel offset of the opening animation.
+    for _ in 0..9 {
+        s.frame();
+    }
+    let done_bounds = |s: &Desktop| {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some("完成") && n.role() == cpui::accesskit::Role::Button)
+            .and_then(|(_, n)| n.bounds())
+            .expect("accessible completion button")
+    };
+    let icon_bounds = |s: &Desktop| {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some("NotepadCP 图标"))
+            .and_then(|(_, n)| n.bounds())
+    };
+    let before = done_bounds(&s);
+    assert!(
+        before.y1 <= 334.,
+        "Done must keep the bottom margin: {before:?}"
+    );
+    let icon = icon_bounds(&s).expect("logo initially visible");
+    s.ctx.input.pointer = Some((icon.x0 as f32 + 12., icon.y0 as f32 + 12.));
+    s.frame();
+    s.ctx.input.scroll = 400.;
+    s.frame();
+    s.settle();
+    assert!(
+        icon_bounds(&s).is_none_or(|after| after.y0 < icon.y0),
+        "details should scroll"
+    );
+    assert_eq!(done_bounds(&s), before);
+    s.click(
+        ((before.x0 + before.x1) / 2.) as f32,
+        ((before.y0 + before.y1) / 2.) as f32,
+    );
+    assert_eq!(s.app.modal, Modal::None);
+}
+
+#[test]
 fn minimizing_preserves_unsaved_text_undo_and_split_view_state() {
     let mut desktop = Desktop::new(960., 640.);
     let editor = &mut desktop.app;

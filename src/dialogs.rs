@@ -322,25 +322,33 @@ impl Editor {
                 Modal::Settings => Action::Wait,
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
-                    ui.row().w_fill().items_center().gap(12).children(|ui| {
-                        ui.image(&crate::APP_ICON).size(44, 44).alt(tr("NotepadCP 图标", "NotepadCP icon"));
-                        ui.column().w_fill().gap(3).children(|ui| {
-                            ui.heading("NotepadCP");
-                            ui.text(format!("{}  ·  {}", env!("CARGO_PKG_VERSION"), tr("原生文本编辑器", "Native text editor"))).muted();
+                    // Keep the close button outside the scrolling details. Windows can
+                    // add a taller updater panel, and fonts in either locale can wrap.
+                    let details_height = (ui.window_size().1 - 136.).max(96.);
+                    let detail_action = ui.scroll().w_fill().max_h(details_height)
+                        .scrollbar(cpui::Scrollbar::Auto).scrollbar_gutter().children(|ui| {
+                            ui.column().w_fill().gap(gap).children(|ui| {
+                                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                                    ui.image(&crate::APP_ICON).size(44, 44).alt(tr("NotepadCP 图标", "NotepadCP icon"));
+                                    ui.column().w_fill().gap(3).children(|ui| {
+                                        ui.heading("NotepadCP");
+                                        ui.text(format!("{}  ·  {}", env!("CARGO_PKG_VERSION"), tr("原生文本编辑器", "Native text editor"))).muted();
+                                    });
+                                });
+                                ui.separator();
+                                ui.text(tr("MIT 许可", "MIT License"));
+                                ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
+                                ui.text(tr("许可见 LICENSE；第三方声明见 licenses/THIRD-PARTY-NOTICES.txt。", "See LICENSE and licenses/THIRD-PARTY-NOTICES.txt.")).muted();
+                                if !self.message.is_empty() { ui.text(&self.message).muted().text_sm().line_clamp(2); }
+                                if let Some(link) = self.project_links(ui) {
+                                    Action::ProjectLink(link)
+                                } else {
+                                    self.update_panel(ui).map_or(Action::Wait, Action::Update)
+                                }
+                            })
                         });
-                    });
-                    ui.separator();
-                    ui.text(tr("MIT 许可", "MIT License"));
-                    ui.text(tr("基于 Rust 与 CPUI 0.3.0。CPUI 以 Apache-2.0 许可分发。", "Built with Rust and CPUI 0.3.0 (Apache-2.0).")).muted();
-                    ui.text(tr("许可见 LICENSE；第三方声明见 licenses/THIRD-PARTY-NOTICES.txt。", "See LICENSE and licenses/THIRD-PARTY-NOTICES.txt.")).muted();
-                    if !self.message.is_empty() { ui.text(&self.message).muted().text_sm().line_clamp(2); }
-                    if let Some(link) = self.project_links(ui) {
-                        Action::ProjectLink(link)
-                    } else if let Some(action) = self.update_panel(ui) {
-                        Action::Update(action)
-                    } else {
-                        dismiss_button(ui, done)
-                    }
+                    let close = dismiss_button(ui, done);
+                    if matches!(detail_action, Action::Wait) { close } else { detail_action }
                 }
                 Modal::ConfirmUpdate => {
                     ui.text(tr("退出前会逐个询问是否保存未保存的文档。确认后打开安装程序，不会自动重启编辑器。", "You'll be asked to save unsaved documents before closing. Setup opens after confirmation, and the editor won't restart automatically.")).muted();
