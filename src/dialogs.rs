@@ -395,7 +395,11 @@ impl Editor {
                         (None, tr("自动识别", "Auto-detect").to_owned()),
                         (Some("text".to_owned()), tr("纯文本", "Plain text").to_owned()),
                     ];
-                    options.extend(self.plugins.languages().filter(|l| l.id != "text").map(|l| {
+                    if let Some(markdown) = self.plugins.languages().find(|l| l.id == crate::markdown::LANGUAGE) {
+                        options.push((Some(markdown.id.into()), format!("{}  ·  {}", self.markdown_follow_theme_label(), markdown.extensions.join(", "))));
+                        options.extend(crate::markdown::Preset::ALL.map(|p| (Some(p.choice().into()), p.menu_label(english))));
+                    }
+                    options.extend(self.plugins.languages().filter(|l| !matches!(l.id, "text" | crate::markdown::LANGUAGE)).map(|l| {
                         (Some(l.id.to_owned()), format!("{}  ·  {}", self.syntax_name(l.id), l.extensions.join(", ")))
                     }));
                     let mut result = Action::Wait;
@@ -975,7 +979,11 @@ impl Editor {
                     Eol::Cr => "CR",
                 },
             );
-            stat(ui, tr("语言", "Language"), self.tab().lang(&self.plugins));
+            stat(
+                ui,
+                tr("语言", "Language"),
+                &self.tab_language_label(self.tab()),
+            );
         }
         stat(ui, tr("行数", "Lines"), doc.line_count());
         stat(ui, tr("字符数", "Characters"), text.chars().count());

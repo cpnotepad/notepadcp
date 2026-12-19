@@ -25,7 +25,7 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 - **Edit your way.** Pin and reorder tabs, split the editor, or open the same file in two panes. Use multiple carets, column selections, code folding, and bookmarks.
 - **Find and revise.** Match regular expressions, search across open tabs or a folder, and record macros for repeated edits.
 - **Keep your drafts.** Unsaved changes are restored on the next launch by default, without changing the original files.
-- **Make it yours.** Choose Classic or Modern in light or dark, follow the system, and customize shortcuts and syntax highlighting.
+- **Make it yours.** Choose Classic or Modern in light or dark, follow the system, customize shortcuts and syntax rules, or choose a light or dark Markdown preset for a single tab.
 
 ## Modern theme
 

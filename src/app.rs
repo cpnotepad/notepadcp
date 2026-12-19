@@ -142,9 +142,14 @@ impl Tab {
     pub fn lang<'a>(&'a self, plugins: &'a PluginManager) -> &'a str {
         self.language
             .as_deref()
-            .filter(|id| {
-                !id.starts_with(notepadcp_plugins::USER_LANGUAGE_PREFIX)
-                    || plugins.languages().any(|language| language.id == *id)
+            .and_then(|id| {
+                if crate::markdown::Preset::from_choice(id).is_some() {
+                    return crate::markdown::available(plugins)
+                        .then_some(crate::markdown::LANGUAGE);
+                }
+                (!id.starts_with(notepadcp_plugins::USER_LANGUAGE_PREFIX)
+                    || plugins.languages().any(|language| language.id == id))
+                .then_some(id)
             })
             .unwrap_or_else(|| {
                 self.doc
@@ -549,7 +554,8 @@ impl Editor {
         let tab = &mut self.tabs[self.current];
         if tab.language != language {
             tab.language = language;
-            tab.syntax_rev = None;
+            // Refresh draft metadata even when the document bytes did not change.
+            tab.backed_up = None;
             tab.apply_indentation(&self.prefs, &self.plugins);
             self.changed_settings = true;
         }

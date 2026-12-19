@@ -198,11 +198,15 @@ pub(crate) const EXTRA_TOOLBAR_ACTIONS: &[Cmd] = &[
 impl Editor {
     fn language_item(&mut self, ui: &mut Ui<'_>, id: String, name: Option<String>) {
         let name = name.unwrap_or_else(|| self.syntax_name(&id));
-        if ui
-            .menu_item(name)
-            .checked(self.tab().lang(&self.plugins) == id)
-            .clicked()
-        {
+        let checked = if id == crate::markdown::LANGUAGE {
+            self.tab().markdown_preset(&self.plugins).is_none()
+                && self.tab().lang(&self.plugins) == id
+        } else if let Some(preset) = crate::markdown::Preset::from_choice(&id) {
+            self.tab().markdown_preset(&self.plugins) == Some(preset)
+        } else {
+            self.tab().lang(&self.plugins) == id
+        };
+        if ui.menu_item(name).checked(checked).clicked() {
             self.set_tab_language(Some(id));
             self.editor_focus();
         }
@@ -598,7 +602,8 @@ impl Editor {
                     .plugins
                     .languages()
                     .filter(|l| {
-                        self.plugins.user_language_name(l.id).is_none() && l.id != "markdown"
+                        self.plugins.user_language_name(l.id).is_none()
+                            && l.id != crate::markdown::LANGUAGE
                     })
                     .map(|l| l.id.to_owned())
                     .collect();
@@ -606,8 +611,19 @@ impl Editor {
                     self.language_item(ui, lang, None);
                 }
                 ui.menu_separator();
-                if self.plugins.languages().any(|l| l.id == "markdown") {
-                    self.language_item(ui, "markdown".into(), None);
+                if crate::markdown::available(&self.plugins) {
+                    self.language_item(
+                        ui,
+                        crate::markdown::LANGUAGE.into(),
+                        Some(self.markdown_follow_theme_label().into()),
+                    );
+                    for preset in crate::markdown::Preset::ALL {
+                        self.language_item(
+                            ui,
+                            preset.choice().into(),
+                            Some(preset.menu_label(self.prefs.english)),
+                        );
+                    }
                 }
                 ui.submenu(self.tr("自定义语言", "User Defined Language"))
                     .children(|ui| {

@@ -392,6 +392,8 @@ impl Editor {
                 .and_then(crate::untitled::clean_label);
             tab.language = snapshot.language.filter(|lang| {
                 lang == "text"
+                    || (crate::markdown::Preset::from_choice(lang).is_some()
+                        && crate::markdown::available(&self.plugins))
                     || self
                         .plugins
                         .languages()

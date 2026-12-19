@@ -135,9 +135,19 @@ rule from the Language menu or use **Apply to This Tab**. Unclaimed extensions
 are auto-detected; a built-in or installed plugin match still wins unless you
 select the user-defined rule manually.
 
-Rules are local, editable and removable without touching any document. Markdown
-uses the same syntax in light and dark themes. Notepad++ UDL XML and independent
-per-token colors are not imported; the active theme supplies highlighting colors.
+Rules are local, editable and removable without touching any document. Notepad++
+UDL XML cannot be imported, and user-defined rules use the active theme's colors.
+
+## Markdown light and dark presets
+
+Markdown files (`.md`, `.markdown`, `.mdx`) are detected automatically and their
+editor colors follow the app theme by default. In **Language** or the status
+bar language picker, choose **Markdown · Light (Built-in)** or **Markdown ·
+Dark (Built-in)** to set this tab's editor colors only. Both presets use the
+same Markdown highlighting rules. Choose **Markdown · Follow Theme** to keep
+Markdown without a fixed palette, or **Autodetect** to go back to detecting the
+language by extension. The choice is kept with the tab in saved sessions and
+recovered drafts, not written into the Markdown file.
 
 ## Local extensions and settings
 

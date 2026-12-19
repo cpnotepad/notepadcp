@@ -18,6 +18,7 @@ mod extensions;
 mod file_watch;
 mod files;
 mod keymap;
+mod markdown;
 mod menu;
 mod multi;
 mod open_documents;

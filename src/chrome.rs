@@ -101,7 +101,10 @@ impl Editor {
         self.skin_for(self.dark_now)
     }
     pub fn skin_for(&self, dark: bool) -> Skin {
-        let family = self.current_family(dark);
+        self.skin_with_family(dark, self.current_family(dark))
+    }
+
+    pub(crate) fn skin_with_family(&self, dark: bool, family: &notepadcp_plugins::Theme) -> Skin {
         let t = family.palette(dark);
         let classic = family.id == "classic";
         let modern = (family.id == "modern")
@@ -1103,12 +1106,17 @@ impl Editor {
     pub fn status_bar(&mut self, ui: &mut Ui<'_>) {
         let skin = self.skin();
         let height = if skin.classic { 23. } else { 26. };
+        let label = format!(
+            "{}: {}",
+            self.tr("状态栏", "Status bar"),
+            self.status_language_label()
+        );
         // A separate hit target keeps INS/OVR and transient messages out of the grip.
         let resp = ui.row().w_fill().h(height).gap(0).children(|ui| {
             let status = ui
                 .custom_area(3, Sizing::FILL, height)
                 .opaque()
-                .aria_label(self.tr("状态栏", "Status bar"))
+                .aria_label(&label)
                 .response();
             if !self.fullscreen && !ui.window_maximized() {
                 self.resize_grip(ui, skin, height);
@@ -1199,6 +1207,14 @@ impl Editor {
             }
         }
     }
+    fn status_language_label(&self) -> String {
+        if self.tab().lang(&self.plugins) == "text" {
+            self.tr("普通文本文件", "Normal text file").to_owned()
+        } else {
+            self.tab_language_label(self.tab())
+        }
+    }
+
     pub fn paint_status(&mut self, f: &mut Frame<'_>, area: Rect) {
         let sk = self.skin();
         let small = area.w < 900.;
@@ -1224,12 +1240,7 @@ impl Editor {
             Eol::Lf => "Unix (LF)",
             Eol::Cr => "Macintosh (CR)",
         };
-        let lang = self.tab().lang(&self.plugins);
-        let name = if lang == "text" {
-            self.tr("普通文本文件", "Normal text file").to_owned()
-        } else {
-            self.syntax_name(lang)
-        };
+        let name = self.status_language_label();
         let status = if self.recording {
             format!("●  {}", self.tr("正在录制", "Recording"))
         } else if self.tab().read_only {

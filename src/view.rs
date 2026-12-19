@@ -1057,11 +1057,11 @@ impl Editor {
             None
         };
         let active = tab.id == self.tab().id && sibling.is_none();
-        let sk = self.skin();
+        let markdown = self.markdown_document_palette(tab);
+        let (sk, theme) = markdown.unwrap_or_else(|| (self.skin(), self.current_palette()));
         let v = sibling.map_or(&tab.view, |side| &side.view);
         let folded = sibling.map_or(&tab.folded, |side| &side.folded);
         let d = &tab.doc;
-        let theme = self.current_palette();
         let font =
             crate::appearance_io::editor_font(&self.prefs.editor_family, self.prefs.font_size);
         let line_font = crate::appearance_io::editor_font(
@@ -1123,8 +1123,14 @@ impl Editor {
             Color::hex(theme.number),
             Color::hex(theme.markup),
         ];
-        let light_inks = (sk.modern.is_some() && !sk.dark).then(|| {
-            [sk.paper, over_surface(sk.paper, line_fill)].map(|under| {
+        let surfaces = [sk.paper, over_surface(sk.paper, line_fill)];
+        let normal_inks = if markdown.is_some() {
+            surfaces.map(|surface| token_colors.map(|ink| highlight_ink(ink, surface)))
+        } else {
+            [token_colors; 2]
+        };
+        let highlight_inks = (markdown.is_some() || (sk.modern.is_some() && !sk.dark)).then(|| {
+            surfaces.map(|under| {
                 highlight_colors.map(|layer| {
                     let background = over_surface(under, layer);
                     token_colors.map(|ink| highlight_ink(ink, background))
@@ -1320,11 +1326,12 @@ impl Editor {
                             Some(TokenKind::Number) => 4,
                             Some(TokenKind::Markup) => 5,
                         };
-                        let ink = light_inks
+                        let row = usize::from(current_fill);
+                        let ink = highlight_inks
                             .as_ref()
                             .zip(highlight)
-                            .map_or(token_colors[style_index], |(map, kind)| {
-                                map[usize::from(current_fill)][kind][style_index]
+                            .map_or(normal_inks[row][style_index], |(map, kind)| {
+                                map[row][kind][style_index]
                             });
                         match unit {
                             "\t" => {

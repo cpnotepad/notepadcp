@@ -4869,3 +4869,277 @@ fn menu_quick_action_vectors_keep_accessibility_and_coverage_across_themes_and_d
         }
     }
 }
+
+#[test]
+fn markdown_presets_switch_real_editor_colors_from_language_menu_without_retheming_other_tabs() {
+    use crate::{
+        chrome_preferences::{contrast_ratio, highlight_ink, over_surface},
+        markdown::Preset,
+    };
+    use cpui::{
+        Color,
+        accesskit::{Action, ActionRequest, Role, TreeId},
+    };
+    use notepadcp_plugins::TokenKind;
+
+    fn click_menu(s: &mut Desktop, label: &str) {
+        let (target, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| {
+                matches!(n.role(), Role::MenuItem | Role::MenuItemCheckBox)
+                    && n.label() == Some(label)
+            })
+            .unwrap_or_else(|| panic!("missing menu item {label}"));
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: None,
+        }));
+        s.settle();
+    }
+
+    let mut s = Desktop::new(1120., 710.);
+    s.app.prefs.english = true;
+    s.app.prefs.current_line = Some(crate::preferences::CurrentLine::Background);
+    s.app.select_mode(crate::theme::Mode::System);
+    let source =
+        "\n# HEADING AND SECTION\nPlain text with `inline code` and 42\n<!-- comment -->\n";
+    s.open("README.md", source);
+    let markdown = s.app.current;
+    s.open("other.rs", "fn other() {}\n");
+    let rust = s.app.current;
+    s.app.activate(markdown);
+    let canonical_spans = |s: &Desktop| {
+        s.app
+            .tab()
+            .syntax
+            .iter()
+            .map(|h| (h.kind, h.range.clone()))
+            .collect::<Vec<_>>()
+    };
+    let rgb = |c: Color| {
+        let channel = |v: f32| (v * 255.).round() as u32;
+        channel(c.r) << 16 | channel(c.g) << 8 | channel(c.b)
+    };
+    let pixel = |s: &Desktop, x: usize, y: usize| {
+        let image = s.surface.snapshot();
+        image.pixels[y * image.width as usize + x] & 0xffffff
+    };
+    let status_text = |s: &Desktop, label: &str| {
+        assert!(
+            s.ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .any(|(_, n)| n.label() == Some(label))
+        );
+    };
+    for (system_dark, preset) in [(false, Preset::Dark), (true, Preset::Light)] {
+        s.ctx.set_system_dark(system_dark);
+        s.settle();
+        let app_skin = s.app.skin();
+        assert_eq!(app_skin.dark, system_dark);
+        assert_eq!(s.app.tab().lang(&s.app.plugins), "markdown");
+        assert_eq!(s.app.tab().language, None);
+        assert!(s.app.markdown_document_palette(s.app.tab()).is_none());
+        assert_eq!(pixel(&s, 370, 430), rgb(app_skin.paper));
+        assert_eq!(pixel(&s, 390, 701), rgb(app_skin.status));
+        let spans = canonical_spans(&s);
+        for kind in [
+            TokenKind::Markup,
+            TokenKind::String,
+            TokenKind::Comment,
+            TokenKind::Number,
+        ] {
+            assert!(spans.iter().any(|(token, _)| *token == kind));
+        }
+
+        click_menu(&mut s, "Language");
+        click_menu(&mut s, &preset.menu_label(true));
+        s.key(Key::Escape); // CPUI keeps checkable menu items open.
+        s.settle();
+        assert_eq!(s.app.tab().markdown_preset(&s.app.plugins), Some(preset));
+        assert_eq!(s.app.tab().lang(&s.app.plugins), "markdown");
+        assert_eq!(canonical_spans(&s), spans);
+        let (skin, t) = s.app.markdown_document_palette(s.app.tab()).unwrap();
+        let t = *t;
+        let palette = skin.modern.unwrap();
+        assert_ne!(skin.dark, system_dark);
+        assert_eq!(pixel(&s, 370, 430), rgb(skin.paper));
+        assert_eq!(pixel(&s, 390, 701), rgb(app_skin.status));
+        status_text(&s, &format!("Status bar: {}", preset.label(true)));
+        assert_eq!(s.app.skin().dark, system_dark);
+
+        let bounds = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(_, n)| {
+                (n.role() == Role::MultilineTextInput && n.label() == Some("README.md"))
+                    .then(|| n.bounds())
+                    .flatten()
+            })
+            .unwrap();
+        let line_height = s.app.tab().view.line_height();
+        let heading_y = bounds.y0 as usize + line_height.ceil() as usize;
+        let count_ink = |s: &Desktop, ink: Color| {
+            let ink = rgb(ink);
+            let near = |observed: u32| {
+                [0, 8, 16]
+                    .into_iter()
+                    .all(|shift| ((observed >> shift) & 255).abs_diff((ink >> shift) & 255) <= 4)
+            };
+            (heading_y..heading_y + line_height.ceil() as usize)
+                .flat_map(|y| (44..240).map(move |x| (x, y)))
+                .filter(|&(x, y)| near(pixel(s, x, y)))
+                .count()
+        };
+        let markup = Color::hex(t.markup);
+        let unselected = highlight_ink(markup, skin.paper);
+        assert!(contrast_ratio(unselected, skin.paper) >= 4.5);
+        assert!(
+            count_ink(&s, unselected) > 10,
+            "the rendered heading should have its Markdown ink"
+        );
+
+        let end = source[1..].find('\n').unwrap() + 1;
+        s.click(300., 430.);
+        assert!(s.app.tab().view.focused);
+        s.app.doc_mut().set_selection(1, end).unwrap();
+        s.settle();
+        let line = over_surface(skin.paper, palette.line_highlight);
+        let selection = over_surface(line, palette.selection);
+        let selected = highlight_ink(markup, selection);
+        assert!(contrast_ratio(selected, selection) >= 4.5);
+        assert!(
+            count_ink(&s, selection) > 24,
+            "selection is actually drawn over the new editor background"
+        );
+        assert!(
+            count_ink(&s, selected) > 10,
+            "selected Markdown remains legible"
+        );
+        for under in [skin.paper, line] {
+            for layer in [
+                palette.selection,
+                palette.inactive_selection,
+                palette.marked,
+                palette.word,
+                palette.brace,
+            ] {
+                let bg = over_surface(under, layer);
+                for fg in [t.foreground, t.markup, t.string, t.number, t.comment] {
+                    assert!(contrast_ratio(highlight_ink(Color::hex(fg), bg), bg) >= 4.5);
+                }
+            }
+        }
+        s.snapshot(if skin.dark {
+            "markdown-dark-in-light-app"
+        } else {
+            "markdown-light-in-dark-app"
+        });
+
+        s.app.activate(rust);
+        s.settle();
+        assert_eq!(s.app.tab().lang(&s.app.plugins), "rust");
+        assert!(s.app.markdown_document_palette(s.app.tab()).is_none());
+        assert_eq!(pixel(&s, 370, 430), rgb(app_skin.paper));
+        s.app.activate(markdown);
+        s.settle();
+        assert_eq!(s.app.tab().markdown_preset(&s.app.plugins), Some(preset));
+
+        s.click(49., 699.);
+        assert_eq!(s.app.modal, Modal::ChooseLanguage);
+        click_accessible_button(&mut s, "Markdown · Follow Theme  ·  md, markdown, mdx");
+        assert_eq!(s.app.tab().language.as_deref(), Some("markdown"));
+        assert_eq!(pixel(&s, 370, 430), rgb(app_skin.paper));
+        status_text(&s, "Status bar: Markdown");
+        click_menu(&mut s, "Language");
+        click_menu(&mut s, "Autodetect");
+        s.key(Key::Escape); // CPUI keeps checkable menu items open.
+        s.settle();
+        assert_eq!(s.app.tab().language, None);
+        assert_eq!(s.app.tab().lang(&s.app.plugins), "markdown");
+        assert_eq!(s.app.doc().text(), source);
+        assert!(!s.app.doc().is_dirty());
+    }
+}
+
+#[test]
+fn markdown_presets_roundtrip_in_sessions_and_recovered_cleanly_without_changing_files() {
+    use crate::markdown::Preset;
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("notes.md");
+    let legacy = temp.path().join("legacy.markdown");
+    let profile = temp.path().join("profile");
+    fs::write(&notes, "Original notes\n").unwrap();
+    fs::write(&legacy, "# Older session\n").unwrap();
+    let session = temp.path().join("notes.session.json");
+    {
+        let mut editor = Editor::open(profile.clone(), false, vec![notes.clone()]);
+        editor.set_tab_language(Some(Preset::Dark.choice().into()));
+        assert!(editor.open_path(&legacy));
+        editor.set_tab_language(Some("markdown".into())); // Older explicit ID: still follows app theme.
+        editor.activate(0);
+        super::session::Session::capture(&editor)
+            .save(&session)
+            .unwrap();
+        assert!(editor.save_settings());
+    }
+    {
+        let mut editor = Editor::open(profile.clone(), false, vec![]);
+        assert_eq!(editor.tabs.len(), 2);
+        assert_eq!(
+            editor.tab().markdown_preset(&editor.plugins),
+            Some(Preset::Dark)
+        );
+        assert!(
+            editor
+                .tabs
+                .iter()
+                .any(|tab| tab.language.as_deref() == Some("markdown")
+                    && tab.markdown_preset(&editor.plugins).is_none())
+        );
+        editor.doc_mut().insert("unsaved ");
+        editor.backup_dirty();
+        assert!(editor.tab().snapshot.is_some());
+        editor.set_tab_language(Some(Preset::Light.choice().into()));
+        editor.backup_dirty(); // Palette-only changes should refresh periodic draft metadata.
+        assert_eq!(
+            serde_json::from_slice::<crate::persistence::Backup>(
+                &fs::read(editor.tab().snapshot.as_ref().unwrap()).unwrap()
+            )
+            .unwrap()
+            .language
+            .as_deref(),
+            Some(Preset::Light.choice())
+        );
+        assert!(editor.close_requested(Window::MAIN));
+    }
+    {
+        let mut editor = Editor::open(profile, false, vec![]);
+        assert_eq!(
+            editor.tab().markdown_preset(&editor.plugins),
+            Some(Preset::Light)
+        );
+        assert_eq!(editor.doc().text(), "unsaved Original notes\n");
+        assert!(editor.doc().is_dirty());
+        let mut separate = Editor::open(temp.path().join("other-profile"), true, vec![]);
+        let read = super::session::Session::read(&session).unwrap();
+        assert_eq!(separate.import_session(read), 0);
+        assert_eq!(
+            separate.tab().markdown_preset(&separate.plugins),
+            Some(Preset::Dark)
+        );
+        editor.set_tab_language(None);
+        assert!(editor.tab().markdown_preset(&editor.plugins).is_none());
+        assert_eq!(editor.tab().lang(&editor.plugins), "markdown");
+    }
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "Original notes\n");
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), "# Older session\n");
+}

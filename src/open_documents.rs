@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Stable IDs for active-pane document sorting, navigation and the Window list.
-use crate::{app::Editor, menu::language_label};
+use crate::app::Editor;
 use cpui::{Date, Sort, SortDirection};
 use std::{cmp::Ordering, collections::BTreeMap, time::SystemTime};
 
@@ -136,7 +136,7 @@ impl Editor {
                         .and_then(std::path::Path::parent)
                         .map(crate::appearance_io::display_path)
                         .unwrap_or_default(),
-                    language: language_label(t.lang(&self.plugins)).to_owned(),
+                    language: self.tab_language_label(t),
                     bytes: t.doc.text().len(),
                     modified: t.doc.disk_marker().and_then(|m| m.modified_time()),
                     pinned: t.pinned,
