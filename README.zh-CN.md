@@ -5,9 +5,9 @@
 <h1 align="center">NotepadCP</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=许可" width="96" height="24" alt="许可 MIT"></a>
-  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?display_name=tag&sort=semver&include_prereleases=true&label=版本" width="125" height="24" alt="版本 on GitHub"></a>
-  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-%E7%A4%BE%E5%8C%BA-0a7?logo=linux&logoColor=white" width="156" height="24" alt="LINUX DO 社区"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=%E8%AE%B8%E5%8F%AF" alt="许可：MIT"></a>
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?style=flat&display_name=tag&label=%E7%89%88%E6%9C%AC" alt="GitHub 发布版本"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-%E7%A4%BE%E5%8C%BA-0a7?style=flat&logo=linux&logoColor=white" alt="LINUX DO 社区"></a>
 </p>
 
 <p align="center"><a href="README.md" lang="en">English</a> · 简体中文</p>

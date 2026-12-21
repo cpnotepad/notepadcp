@@ -5,9 +5,9 @@
 <h1 align="center">NotepadCP</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=License" width="96" height="24" alt="License MIT"></a>
-  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?display_name=tag&sort=semver&include_prereleases=true&label=Release" width="125" height="24" alt="Release on GitHub"></a>
-  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-Community-0a7?logo=linux&logoColor=white" width="156" height="24" alt="Linux DO community"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cpnotepad/notepadcp?style=flat&label=License" alt="License: MIT"></a>
+  <a href="https://github.com/cpnotepad/notepadcp/releases"><img src="https://img.shields.io/github/v/release/cpnotepad/notepadcp?style=flat&display_name=tag&label=Release" alt="Release on GitHub"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Linux_DO-Community-0a7?style=flat&logo=linux&logoColor=white" alt="Linux DO community"></a>
 </p>
 
 <p align="center">English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
