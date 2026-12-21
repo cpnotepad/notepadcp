@@ -167,7 +167,11 @@ impl Editor {
         };
         let wide_udl = matches!(mode, Modal::UserLanguages | Modal::EditUserLanguage);
         let dialog_width = (ui.window_size().0 - 48.).clamp(250., 660.);
-        let dialog = ui.dialog(DIALOG).title(modal_title(english, mode));
+        let dialog = if mode == Modal::About {
+            ui.dialog(DIALOG).aria_label(modal_title(english, mode))
+        } else {
+            ui.dialog(DIALOG).title(modal_title(english, mode))
+        };
         let dialog = if wide_udl {
             dialog.w(dialog_width)
         } else {

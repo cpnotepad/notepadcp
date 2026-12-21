@@ -16,9 +16,9 @@
 
 [使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/cpnotepad/plugin-template)
 
-![NotepadCP 经典浅色主题，显示文件树、标签和 Rust 语法高亮](docs/screenshots/editor-classic-light.png)
+![NotepadCP 经典浅色主题（中文界面），显示文件树、标签和 Rust 语法高亮](docs/screenshots/editor-classic-light-zh-cn.png)
 
-*经典 · 浅色。本截图使用 NotepadCP 的示例工作区实际渲染。*
+*经典 · 浅色。本截图由当前版本 NotepadCP 中文界面基于示例工作区实际渲染。*
 
 ## 核心功能
 
@@ -29,9 +29,9 @@
 
 ## 现代主题
 
-![NotepadCP 现代深色主题，显示同一个示例工作区和 Rust 文件](docs/screenshots/editor-modern-dark.png)
+![NotepadCP 现代深色主题（中文界面），显示同一个示例工作区和 Rust 文件](docs/screenshots/editor-modern-dark-zh-cn.png)
 
-*现代 · 深色。两张截图都由 NotepadCP 使用同一已核验示例工作区实际渲染。*
+*现代 · 深色。两张中文界面截图都由 NotepadCP 使用同一已核验示例工作区实际渲染。*
 
 ## 下载
 

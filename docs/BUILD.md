@@ -13,11 +13,11 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo run --locked --bin NotepadCP -- --no-session
 ```
 
-The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. The desktop workflow produces private CI packages on Linux, macOS and Windows after a stable version tag is pushed. Ordinary branch pushes and pull requests do not start it. It does not publish a Release.
+The Rust suite drives real CPUI layout, input and software rendering offscreen. Set `NCP_TEST_OUTPUT` to an absolute path for illustrative PNG output. Offscreen tests do not verify a physical IME, native file picker, printer, package upgrade or OS window manager. Pushing a stable version tag (such as `v0.3.5`) runs `.github/workflows/desktop.yml` across Linux, macOS and Windows; after all five build jobs succeed, the `release` job verifies all six packages, `SHA256SUMS` and `docs/releases/<tag>.md`, stages a draft GitHub Release, verifies the uploaded assets and publishes it using `GITHUB_TOKEN`. Ordinary branch pushes and pull requests do not start packaging or publishing.
 
 ## Windows x64
 
-On Windows install current Rust with the x64 MSVC target, the Visual Studio C++ Build Tools/Windows SDK and Unicode NSIS 3. From PowerShell run `./packaging/windows.ps1`. Tests and the native release build run before the visible-window/clean-close smoke test. The script builds a portable ZIP; NSIS adds the installation EXE. The private CI workflow also archives corresponding source and publishes SHA-256 checksums as an Actions artifact, not as a Release.
+On Windows install current Rust with the x64 MSVC target, the Visual Studio C++ Build Tools/Windows SDK and Unicode NSIS 3. From PowerShell run `./packaging/windows.ps1`. Tests and the native release build run before the visible-window/clean-close smoke test. The script builds a portable ZIP; NSIS adds the installation EXE. The CI job also archives matching source and SHA-256 checksums for verification and optional signed update metadata.
 
 Linux can cross-build for Windows GNU using the x64 target, MinGW-w64 (including windres), NSIS 3, Bash, Python 3 and Git. Commit any changes and run `./packaging/windows-cross.sh`; it verifies the payload and includes matching source. This route does not launch a Windows window. The Windows manifest includes user-level execution, long paths and per-monitor DPI metadata.
 

@@ -25,12 +25,17 @@ with `--remove-desktop-entry` to remove the launcher. It leaves existing default
 applications untouched; re-register after moving the AppImage. File-manager
 drag-and-drop onto a launcher depends on the desktop environment.
 
-## Private three-platform Actions packages
+## Three-platform Actions packages and automated Release
 
 `.github/workflows/desktop.yml` checks the workspace on native runners and
-uploads the following per-commit artifacts only when a stable version tag
-such as `v0.3.5` is pushed. Branch pushes and pull requests do not start it.
-The workflow does not create a GitHub Release or publish an update feed.
+runs only when a stable version tag such as `v0.3.5` is pushed. Ordinary branch
+pushes and pull requests do not start it. Only after all five platform build
+jobs succeed does the final `release` job (the sole job with `contents: write`,
+using `GITHUB_TOKEN`) download all CI packages, verify `docs/releases/<tag>.md`
+and every SHA-256 checksum, stage a draft GitHub Release with the six official
+packages plus combined `SHA256SUMS`, read back and verify the uploaded draft
+assets, and then publish. Reruns refuse to silently overwrite differing
+already-published assets. The workflow does not publish an automatic update feed.
 
 | Platform | Artifact |
 | --- | --- |

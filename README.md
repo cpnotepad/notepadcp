@@ -16,9 +16,9 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 
 [User guide](docs/USAGE.md) · [Platform support](docs/compatibility.md) · [Plugin template](https://github.com/cpnotepad/plugin-template)
 
-![Classic light theme in NotepadCP, showing the folder tree, tabs, and highlighted Rust](docs/screenshots/editor-classic-light.png)
+![Classic light theme in NotepadCP (English UI), showing the folder tree, tabs, and highlighted Rust](docs/screenshots/editor-classic-light-en.png)
 
-*Classic · Light. The screenshot is rendered from the English README workspace fixture.*
+*Classic · Light. Rendered by NotepadCP in English from the sample workspace.*
 
 ## Core features
 
@@ -29,9 +29,9 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 
 ## Modern theme
 
-![Modern dark theme in NotepadCP with the same sample workspace and Rust file](docs/screenshots/editor-modern-dark.png)
+![Modern dark theme in NotepadCP (English UI) with the same sample workspace and Rust file](docs/screenshots/editor-modern-dark-en.png)
 
-*Modern · Dark. Both screenshots are rendered by NotepadCP with the same verified workspace fixture.*
+*Modern · Dark. Both English screenshots are rendered by NotepadCP with the same verified workspace fixture.*
 
 ## Downloads
 

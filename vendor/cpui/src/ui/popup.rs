@@ -538,6 +538,7 @@ impl<'a> Ui<'a> {
             ui: self,
             id: dialog_id(key),
             title: None,
+            aria_label: None,
             width: None,
         }
     }
@@ -1449,6 +1450,7 @@ pub struct Dialog<'u, 'a> {
     ui: &'u mut Ui<'a>,
     id: Id,
     title: Option<Range<u32>>,
+    aria_label: Option<Range<u32>>,
     width: Option<f32>,
 }
 
@@ -1466,6 +1468,14 @@ impl<'a> Dialog<'_, 'a> {
     /// ```
     pub fn title(mut self, title: impl Display) -> Self {
         self.title = Some(self.ui.push_text(title));
+        self
+    }
+
+    /// Names the dialog for assistive technology without adding a visible heading.
+    ///
+    /// Overrides the accessible name taken from [`title`](Self::title) when both are set.
+    pub fn aria_label(mut self, label: impl Display) -> Self {
+        self.aria_label = Some(self.ui.push_text(label));
         self
     }
 
@@ -1501,6 +1511,9 @@ impl<'a> Dialog<'_, 'a> {
         }
         let panel = ui.dialog_panel(self.width.unwrap_or_else(|| ui.ctx.theme.wider(DIALOG_WIDTH)), shown);
         let result = ui.modal(panel, (self.title, None), (open, shown), f).0;
+        if let (Some(label), Some(access)) = (self.aria_label, ui.ctx.access.last_mut()) {
+            access.label = label;
+        }
         open.then_some(result)
     }
 }

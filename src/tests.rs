@@ -778,6 +778,40 @@ fn native_appearance_switches_between_all_four_palettes_and_stays_persisted() {
 }
 
 #[test]
+fn readme_bilingual_screenshots_render_both_locales_and_themes() {
+    let mut shots = std::collections::BTreeMap::new();
+    for (english, suffix, menu_label) in [(true, "en", "File"), (false, "zh-cn", "文件")] {
+        let mut s = Desktop::new(1050., 700.);
+        s.app.prefs.english = english;
+        s.samples();
+        s.ctx.set_system_dark(false);
+        s.settle();
+        assert!(!s.app.dark_now);
+        assert_eq!(s.app.current_family(false).id, "classic");
+        let a11y = s.ctx.accessibility();
+        assert!(
+            a11y.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(menu_label))
+        );
+        s.snapshot(&format!("editor-classic-light-{suffix}"));
+        let light_pixels = s.surface.snapshot().pixels.to_vec();
+
+        s.ctx.set_system_dark(true);
+        s.settle();
+        assert!(s.app.dark_now);
+        assert_eq!(s.app.current_family(true).id, "modern");
+        s.snapshot(&format!("editor-modern-dark-{suffix}"));
+        let dark_pixels = s.surface.snapshot().pixels.to_vec();
+
+        assert_ne!(light_pixels, dark_pixels);
+        shots.insert(suffix, (light_pixels, dark_pixels));
+    }
+    assert_ne!(shots["en"].0, shots["zh-cn"].0);
+    assert_ne!(shots["en"].1, shots["zh-cn"].1);
+}
+
+#[test]
 fn only_current_theme_preferences_and_paired_palettes_are_used() {
     use crate::theme::Mode;
     let dir = tempfile::tempdir().unwrap();
@@ -4349,11 +4383,32 @@ fn about_shows_the_bundled_window_icon_in_both_languages() {
         } else {
             "NotepadCP 图标"
         };
-        let icon = s
-            .ctx
-            .accessibility()
-            .nodes
-            .into_iter()
+        let dialog_title = if english {
+            "About NotepadCP"
+        } else {
+            "关于 NotepadCP"
+        };
+        let nodes = s.ctx.accessibility().nodes;
+        assert!(
+            nodes.iter().any(|(_, n)| {
+                n.role() == cpui::accesskit::Role::Dialog && n.label() == Some(dialog_title)
+            }),
+            "About dialog must retain its accessible name"
+        );
+        assert!(
+            !nodes.iter().any(|(_, n)| {
+                n.role() == cpui::accesskit::Role::Heading && n.label() == Some(dialog_title)
+            }),
+            "About dialog must not render a redundant visible dialog title"
+        );
+        assert!(
+            nodes.iter().any(|(_, n)| {
+                n.role() == cpui::accesskit::Role::Heading && n.label() == Some("NotepadCP")
+            }),
+            "About dialog must keep the visible app name heading"
+        );
+        let icon = &nodes
+            .iter()
             .find(|(_, n)| n.label() == Some(label))
             .unwrap()
             .1;
@@ -4362,11 +4417,8 @@ fn about_shows_the_bundled_window_icon_in_both_languages() {
         assert_eq!((at.width(), at.height()), (44., 44.));
         assert!(at.x0 >= 0. && at.y0 >= 0. && at.x1 <= width as f64 && at.y1 <= height as f64);
         let done = if english { "Done" } else { "完成" };
-        let button = s
-            .ctx
-            .accessibility()
-            .nodes
-            .into_iter()
+        let button = nodes
+            .iter()
             .find(|(_, node)| node.label() == Some(done))
             .unwrap()
             .1

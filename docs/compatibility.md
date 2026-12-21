@@ -7,7 +7,7 @@ NotepadCP 是用 Rust 和 CPUI 构建的独立原生编辑器，不加载 Notepa
 | 区域 | 0.3.5 已有 | 仍有差异或限制 |
 | --- | --- | --- |
 | 界面与外观 | 简体中文／英文，带分类搜索的首选项，经典／现代主题均有浅色和深色，可跟随系统并分别选主题；两种模式可独立配置工具栏和标签外观；扩展命令可关，窄窗进溢出菜单，菜单栏三个快捷键用矢量图标。状态栏右下角可拖动缩放 | 不追求逐像素复刻；字体、窗口置顶和系统文件选择器随平台而异 |
-| 文件与标签 | 多文件拖放、固定、重排、最近使用切换、文档管理器批量操作；标签可在顶部、底部或左侧，并可多行显示。支持保存副本、重命名保存过的文件、给未命名标签起显示名称 | Windows 安装、macOS 应用包及 Linux 桌面登记可提供打开方式，不接管默认；Linux 图标拖放取决于桌面环境。没有标签配色或右键加滚轮切换；不会读取上游的自动草稿 |
+| 文件与标签 | 多文件拖放、固定、重排、最近使用切换、文档管理器批量操作；标签可在顶部、底部或左侧，并可多行显示。支持保存副本、重命名保存过的文件、给未命名标签起显示名称 | 打包脚本已提供 Windows 安装版「打开方式」／快捷方式拖放、macOS 应用包文档声明与回调、Linux AppImage 可选 `--install-desktop-entry`，均不接管默认；Windows／Linux 暂未实现单实例转发，三平台文件管理器实机打开与图标拖放仍以实机验收为准。没有标签配色或右键加滚轮切换；不会读取上游的自动草稿 |
 | 会话和草稿 | 本地 JSON 会话、只读导入 Notepad++ XML 会话、定时恢复快照；默认退出时保留未保存草稿，下次正常启动恢复，不改原文件 | 手动关标签仍询问；原文件有变化或无法核实时，恢复为独立草稿。无法保留草稿时仍询问，可在首选项关闭退出恢复 |
 | 文本与编码 | Unicode 字素、输入法预编辑、撤销重做、多种缩进、行编辑、按语言自动补全；UTF-8 / BOM、UTF-16 LE / BE、Windows-1252、GBK、Big5、Shift JIS；CRLF / LF / CR | 不覆盖全部 Scintilla 高级命令，也不自动识别所有旧编码 |
 | 自定义语言 | 在语言菜单创建、编辑、删除、应用本地词法规则；通过原生页签配置扩展名、关键字、注释、数字、运算符、引号和成对分隔符。Markdown 默认采用系统浅深对应的内置高亮，也可为单标签手动覆盖 | 不直接导入 Notepad++ UDL XML；不提供逐词法自定义颜色或完整语法树 |
@@ -27,7 +27,7 @@ NotepadCP 是用 Rust 和 CPUI 构建的独立原生编辑器，不加载 Notepa
 | Linux x86_64 | AppImage 打包；有 X11 下的试用验证 | Wayland 标题栏图标等由桌面环境决定；解包运行不等于所有发行版与 FUSE 挂载都已验证 |
 | macOS Intel / Apple Silicon | Intel 与 Apple Silicon 分别打包为应用 ZIP | 仅凭 CI 不能判定已完成真机、Developer ID 签名或公证验证 |
 
-实际可下载的版本及产物以 [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) 为准。精确的构建入口和产物见 [构建与验证](BUILD.md)、[平台打包说明](../packaging/README.md) 与 [WinPE 字体说明](winpe-font-fallback.md)。私有 CI 产物不等于 Release，签名更新清单也不等于 Windows 安装包签名。无可信更新源时不检查网络；详见 [Windows 更新](windows-updates.md)。
+实际可下载的版本及产物以 [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) 为准。精确的构建入口和产物见 [构建与验证](BUILD.md)、[平台打包说明](../packaging/README.md) 与 [WinPE 字体说明](winpe-font-fallback.md)。工作流仅在正式版本标签推送且五平台构建与校验全部通过后由最终发布任务公开 Release；CI 临时产物不等于 Release，签名更新清单也不等于 Windows 安装包签名。无可信更新源时不检查网络；详见 [Windows 更新](windows-updates.md)。
 
 ## 资源与数据边界
 
