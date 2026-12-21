@@ -45,7 +45,7 @@ already-published assets. The workflow does not publish an automatic update feed
 | Windows x64 | Existing portable ZIP and per-user NSIS setup |
 | Windows PE x64 | Separate single executable with static VC runtime and embedded font fallback |
 
-The macOS job checks the exact architecture and verifies the re-extracted app.
+The macOS Intel job runs native tests and packages `x86_64`; the macOS Apple Silicon job cross-compiles `aarch64-apple-darwin` on `macos-15-intel` with Xcode SDK (`--no-run` test compilation plus `lipo`, `plutil`, and `codesign` verification, without executing arm64 binaries on CI).
 Its local ad-hoc signature is not Developer ID signing or notarization. The
 Linux job pins both official AppImage packaging tools by SHA-256, checks
 the extracted files and runs the AppImage in extract-and-run mode. A GUI
