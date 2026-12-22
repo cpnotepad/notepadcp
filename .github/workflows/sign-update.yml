@@ -1,14 +1,14 @@
-name: Sign private Windows update metadata
+name: Sign initial Windows update metadata
 
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful desktop workflow for the requested stable tag and this exact main SHA
+        description: Successful desktop workflow run ID for the requested stable tag
         required: true
         type: string
       version:
-        description: Exact stable desktop version
+        description: Exact new stable desktop version (X.Y.Z, newer than current feed)
         required: true
         type: string
       sequence:
@@ -24,6 +24,10 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: windows-update-metadata-signing
+  cancel-in-progress: false
+
 jobs:
   sign:
     if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
@@ -31,67 +35,82 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Verify and download exact repository CI artifact
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Verify release provenance, anti-rollback, and download CI artifact
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
           DESKTOP_RUN: ${{ inputs.run_id }}
           RELEASE_VERSION: ${{ inputs.version }}
+          UPDATE_SEQUENCE: ${{ inputs.sequence }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+          EXPECTED_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+          WEBSITE_REPO: cpnotepad/cpnotepad.github.io
         run: |
           set -euo pipefail
           [[ "$DESKTOP_RUN" =~ ^[0-9]+$ ]]
-          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$UPDATE_SEQUENCE" =~ ^[1-9][0-9]*$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" |
-            jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' > /dev/null
 
-          tag="v$RELEASE_VERSION"
-          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
-          jq -e --arg tag "$tag" '.ref == ("refs/tags/" + $tag)' <<< "$tagged" > /dev/null
-          object="$(jq -er '.object.sha' <<< "$tagged")"
-          [[ "$object" =~ ^[0-9a-f]{40}$ ]]
-          case "$(jq -er '.object.type' <<< "$tagged")" in
-            commit) [[ "$object" == "$GITHUB_SHA" ]] ;;
-            tag)
-              gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" |
-                jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '
-                  .tag == $tag and .object.type == "commit" and .object.sha == $sha' > /dev/null
-              ;;
-            *) exit 1 ;;
-          esac
+          website_feed_args=()
+          git clone --depth 1 --filter=blob:none --no-checkout --branch main \
+            "https://github.com/${WEBSITE_REPO}.git" "$RUNNER_TEMP/website-ro"
+          git -C "$RUNNER_TEMP/website-ro" sparse-checkout set --no-cone updates/latest-windows-x64.json
+          git -C "$RUNNER_TEMP/website-ro" checkout
+          if [[ -f "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json" ]]; then
+            website_feed_args=(--website-feed-file "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json")
+          fi
 
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN" > "$RUNNER_TEMP/desktop-run.json"
-          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg tag "$tag" '
-            .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo
-            and .head_branch == $tag and .path == ".github/workflows/desktop.yml"
-            and .status == "completed" and .conclusion == "success" and .event == "push"
-            ' "$RUNNER_TEMP/desktop-run.json"
-          artifact="NotepadCP-windows-x64-$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESKTOP_RUN/artifacts" |
-            jq -e --arg a "$artifact" '[.artifacts[] | select(.name == $a and .expired == false and .size_in_bytes > 0 and .size_in_bytes <= 134217728)] | length == 1'
-          gh run download "$DESKTOP_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$RUNNER_TEMP/verified-desktop"
+          python3 scripts/update_metadata.py verify-initial \
+            --repo "$GITHUB_REPOSITORY" \
+            --main-sha "$GITHUB_SHA" \
+            --website-repo "$WEBSITE_REPO" \
+            --feed-url "$FEED_URL" \
+            --origin "$EXPECTED_ORIGIN" \
+            --version "$RELEASE_VERSION" \
+            --run-id "$DESKTOP_RUN" \
+            --sequence "$UPDATE_SEQUENCE" \
+            --artifact-prefix "$ARTIFACT_PREFIX" \
+            --bundle-dir "$RUNNER_TEMP/verified-desktop" \
+            --github-output "$GITHUB_OUTPUT" \
+            "${website_feed_args[@]}"
       - name: Sign bounded metadata, without publishing
         env:
           UPDATE_VERSION: ${{ inputs.version }}
           UPDATE_SEQUENCE: ${{ inputs.sequence }}
           ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
-          EXPECTED_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          RELEASE_SHA: ${{ steps.verify.outputs.release_sha }}
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
           NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
           NOTEPADCP_UPDATE_SIGNING_PEM: ${{ secrets.NOTEPADCP_UPDATE_SIGNING_PEM }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_ORIGIN" =~ ^https://[a-z0-9.-]+$ ]]
-          [[ "$ARTIFACT_PREFIX" == "$EXPECTED_ORIGIN" || "$ARTIFACT_PREFIX" == "$EXPECTED_ORIGIN/"* ]]
-          [[ "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" == "$UPDATE_VERSION" ]]
-          python3 scripts/sign-update.py --bundle "$RUNNER_TEMP/verified-desktop" \
-            --version "$UPDATE_VERSION" --sequence "$UPDATE_SEQUENCE" \
-            --artifact-prefix "$ARTIFACT_PREFIX" --commit "$GITHUB_SHA" \
-            --output "$RUNNER_TEMP/latest-windows-x64.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          prev_args=()
+          if [[ -f "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json" ]]; then
+            prev_args=(--previous-feed "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json")
+          fi
+          python3 scripts/sign-update.py \
+            --bundle "$RUNNER_TEMP/verified-desktop" \
+            --version "$UPDATE_VERSION" \
+            --sequence "$UPDATE_SEQUENCE" \
+            --artifact-prefix "$ARTIFACT_PREFIX" \
+            --commit "$RELEASE_SHA" \
+            --output "$RUNNER_TEMP/latest-windows-x64.json" \
+            "${prev_args[@]}"
+          python3 scripts/update_metadata.py verify-envelope \
+            --input "$RUNNER_TEMP/latest-windows-x64.json" \
+            --expected-version "$UPDATE_VERSION" \
+            --min-sequence "$UPDATE_SEQUENCE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: signed-update-metadata-${{ github.sha }}
+          name: signed-update-metadata-v${{ inputs.version }}-seq${{ inputs.sequence }}-${{ steps.verify.outputs.release_sha }}
           path: ${{ runner.temp }}/latest-windows-x64.json
           if-no-files-found: error
           retention-days: 7

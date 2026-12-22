@@ -1,0 +1,270 @@
+name: Renew Windows update metadata
+
+on:
+  schedule:
+    # Daily check at 03:17 UTC (11:17 UTC+8); renews when <= 72 hours remain.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional published stable version (leave empty to renew current live feed version)
+        required: false
+        default: ''
+        type: string
+      force:
+        description: Force renewal even if remaining validity exceeds threshold
+        required: false
+        default: false
+        type: boolean
+      min_remaining_hours:
+        description: Renew when remaining validity is at or below this many hours (1-168)
+        required: false
+        default: '72'
+        type: string
+      dry_run:
+        description: Verify provenance, signature, and live assets without signing or publishing
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: windows-update-metadata-renewal
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check feed expiry and verify release provenance
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.repository == 'cpnotepad/notepadcp')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      should_renew: ${{ steps.check.outputs.should_renew }}
+      version: ${{ steps.check.outputs.version }}
+      previous_sequence: ${{ steps.check.outputs.previous_sequence }}
+      next_sequence: ${{ steps.check.outputs.next_sequence }}
+      release_sha: ${{ steps.check.outputs.release_sha }}
+      build_run_id: ${{ steps.check.outputs.build_run_id }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Check live feed freshness and verify published release provenance
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBSITE_REPO: cpnotepad/cpnotepad.github.io
+          FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          EXPECTED_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_MIN_HOURS: ${{ inputs.min_remaining_hours }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+          min_hours="${INPUT_MIN_HOURS:-72}"
+          [[ "$min_hours" =~ ^[0-9]+$ ]]
+
+          git clone --depth 1 --filter=blob:none --no-checkout --branch main \
+            "https://github.com/${WEBSITE_REPO}.git" "$RUNNER_TEMP/website-ro"
+          git -C "$RUNNER_TEMP/website-ro" sparse-checkout set --no-cone updates/latest-windows-x64.json
+          git -C "$RUNNER_TEMP/website-ro" checkout
+
+          extra_args=()
+          if [[ -n "$INPUT_VERSION" ]]; then
+            extra_args+=(--version "$INPUT_VERSION")
+          fi
+          if [[ "$INPUT_FORCE" == "true" ]]; then
+            extra_args+=(--force)
+          fi
+          if [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            extra_args+=(--dry-run)
+          fi
+
+          python3 scripts/update_metadata.py check-renewal \
+            --repo "$GITHUB_REPOSITORY" \
+            --main-sha "$GITHUB_SHA" \
+            --website-repo "$WEBSITE_REPO" \
+            --website-feed-file "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json" \
+            --feed-url "$FEED_URL" \
+            --origin "$EXPECTED_ORIGIN" \
+            --min-remaining-hours "$min_hours" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-output "$GITHUB_STEP_SUMMARY" \
+            "${extra_args[@]}"
+
+  sign:
+    name: Sign renewed metadata (isolated signing)
+    needs: [check]
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.should_renew == 'true'
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
+      previous_sequence: ${{ steps.sign.outputs.previous_sequence }}
+      sequence: ${{ steps.sign.outputs.sequence }}
+      issued_unix: ${{ steps.sign.outputs.issued_unix }}
+      expires_unix: ${{ steps.sign.outputs.expires_unix }}
+      release_sha: ${{ steps.sign.outputs.release_sha }}
+      build_run_id: ${{ steps.sign.outputs.build_run_id }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Re-verify provenance and sign renewed metadata without publishing
+        id: sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBSITE_REPO: cpnotepad/cpnotepad.github.io
+          FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          EXPECTED_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+          NOTEPADCP_UPDATE_SIGNING_PEM: ${{ secrets.NOTEPADCP_UPDATE_SIGNING_PEM }}
+          TARGET_VERSION: ${{ needs.check.outputs.version }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_MIN_HOURS: ${{ inputs.min_remaining_hours }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+          min_hours="${INPUT_MIN_HOURS:-72}"
+          [[ "$min_hours" =~ ^[0-9]+$ ]]
+
+          git clone --depth 1 --filter=blob:none --no-checkout --branch main \
+            "https://github.com/${WEBSITE_REPO}.git" "$RUNNER_TEMP/website-ro"
+          git -C "$RUNNER_TEMP/website-ro" sparse-checkout set --no-cone updates/latest-windows-x64.json
+          git -C "$RUNNER_TEMP/website-ro" checkout
+
+          mkdir -p "$RUNNER_TEMP/signed-renewal"
+          extra_args=()
+          if [[ "$INPUT_FORCE" == "true" ]]; then
+            extra_args+=(--force)
+          fi
+
+          python3 scripts/update_metadata.py renew-sign \
+            --repo "$GITHUB_REPOSITORY" \
+            --main-sha "$GITHUB_SHA" \
+            --website-repo "$WEBSITE_REPO" \
+            --website-feed-file "$RUNNER_TEMP/website-ro/updates/latest-windows-x64.json" \
+            --feed-url "$FEED_URL" \
+            --origin "$EXPECTED_ORIGIN" \
+            --version "$TARGET_VERSION" \
+            --min-remaining-hours "$min_hours" \
+            --output "$RUNNER_TEMP/signed-renewal/latest-windows-x64.json" \
+            --receipt-output "$RUNNER_TEMP/signed-renewal/receipt.json" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-output "$GITHUB_STEP_SUMMARY" \
+            "${extra_args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: renewed-update-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-renewal/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Verify, publish to website repo, and confirm Pages
+    needs: [check, sign]
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.should_renew == 'true'
+    environment: website-publish
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify website publishing credential is configured
+        env:
+          HAS_DEPLOY_KEY: ${{ secrets.WEBSITE_DEPLOY_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_DEPLOY_KEY" != "true" ]]; then
+            echo "ERROR: Environment secret WEBSITE_DEPLOY_KEY is missing in environment 'website-publish'." >&2
+            echo "Configure a write-enabled SSH Deploy Key scoped solely to cpnotepad/cpnotepad.github.io." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: renewed-update-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-renewal
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: cpnotepad/cpnotepad.github.io
+          ref: main
+          path: _website-publish
+          ssh-key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: true
+      - name: Verify signed metadata, sequence, and website binaries before staging
+        id: stage
+        env:
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update_metadata.py prepare-publish \
+            --website-dir _website-publish \
+            --candidate "$RUNNER_TEMP/signed-renewal/latest-windows-x64.json" \
+            --receipt "$RUNNER_TEMP/signed-renewal/receipt.json" \
+            --mode renewal \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Commit and push metadata-only update (non-force)
+        id: push
+        env:
+          UPDATE_VERSION: ${{ steps.stage.outputs.version }}
+          UPDATE_SEQUENCE: ${{ steps.stage.outputs.sequence }}
+        run: |
+          set -euo pipefail
+          diff_files="$(git -C _website-publish diff --name-only)"
+          untracked="$(git -C _website-publish ls-files --others --exclude-standard)"
+          if [[ "$diff_files" != "updates/latest-windows-x64.json" || -n "$untracked" ]]; then
+            echo "Refusing to commit unexpected website changes: diff='$diff_files' untracked='$untracked'" >&2
+            exit 1
+          fi
+          git -C _website-publish config user.name "github-actions[bot]"
+          git -C _website-publish config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C _website-publish add -- updates/latest-windows-x64.json
+          git -C _website-publish commit -m "Renew signed v${UPDATE_VERSION} Windows x64 update metadata (sequence ${UPDATE_SEQUENCE})"
+          git -C _website-publish push origin HEAD:main
+          site_commit="$(git -C _website-publish rev-parse HEAD)"
+          echo "site_commit=$site_commit" >> "$GITHUB_OUTPUT"
+          echo "Pushed website commit: $site_commit"
+      - name: Wait for GitHub Pages deployment and verify live feed and assets
+        env:
+          WEBSITE_REPO: cpnotepad/cpnotepad.github.io
+          SITE_COMMIT: ${{ steps.push.outputs.site_commit }}
+          FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update_metadata.py wait-pages \
+            --website-repo "$WEBSITE_REPO" \
+            --commit "$SITE_COMMIT" \
+            --feed-url "$FEED_URL" \
+            --expected-file "$RUNNER_TEMP/signed-renewal/latest-windows-x64.json" \
+            --timeout-seconds 420 \
+            --poll-interval 15 \
+            --summary-output "$GITHUB_STEP_SUMMARY"

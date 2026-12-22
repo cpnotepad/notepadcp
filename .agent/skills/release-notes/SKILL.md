@@ -69,6 +69,7 @@ cargo fmt --all -- --check
 cargo test --offline --locked --workspace
 python3 scripts/check_project_licensing.py --self-test
 python3 scripts/verify_release_assets.py --self-test
+python3 -m unittest scripts/test_update_metadata.py
 python3 packaging/test_stage_desktop.py
 python3 .agent/skills/release-notes/scripts/test_release_notes.py
 actionlint .github/workflows/*.yml
@@ -84,7 +85,13 @@ pwsh -NoProfile -NonInteractive -File packaging/test_windows_smoke.ps1
   platform build jobs (`native`, `windows`, `windows-pe`), reads `docs/releases/<tag>.md`,
   verifies all six assets + `SHA256SUMS`, stages as draft and reads back uploaded
   assets before publishing, and refuses to silently overwrite differing already-published
-  assets. Verify `.github/workflows/sign-update.yml` remains a protected manual workflow.
+  assets. Verify `.github/workflows/sign-update.yml` remains a protected manual workflow
+  for initial new-version signing (using `release-signing`, read-only permissions, never
+  publishing directly), and verify `.github/workflows/renew-update-metadata.yml` keeps
+  `check` (no secrets), `sign` (`release-signing` only, read-only permissions), and
+  `publish` (`website-publish` deploy key only, no signing key, non-force push) isolated,
+  with `cancel-in-progress: false`, monotonic sequence checks, permanent GitHub Release +
+  `desktop.yml` provenance verification, and post-push Pages deployment readback.
 - **Window title verification**: The default clean profile displays the **complete
   file path** (`<full_path> - NotepadCP`, `show_full_title: true`). Both the portable
   PowerShell test (`packaging/test_windows_smoke.ps1`) and runnable GUI smoke checks
@@ -165,10 +172,25 @@ After pushing the verified tag and confirming the workflow succeeds:
    - GitHub `README.zh-CN.md` (Chinese copy + Chinese screenshots)
    - Deployed website English homepage (`https://cpnotepad.github.io/`)
    - Deployed website Simplified Chinese page (`https://cpnotepad.github.io/zh-cn.html`)
-4. **Update feed (only when configured & authorized)**: Read back the signed update
-   feed and verify signatures and target artifacts before claiming automatic update
-   support. Never report the release as verified while any required check fails.
+4. **Update feed (initial publish & ongoing renewal)**:
+   - **New stable release**: Upload the verified Windows x64 installer and portable ZIP to
+     `cpnotepad/cpnotepad.github.io/updates/v<version>/`, run `.github/workflows/sign-update.yml`
+     with a strictly incremented `sequence` (`> previous`), publish the signed
+     `updates/latest-windows-x64.json`, and wait for GitHub Pages deployment to succeed.
+   - **Metadata renewal (existing published version)**: Use `.github/workflows/renew-update-metadata.yml`
+     (runs daily at `17 3 * * *` UTC and renews automatically at `<= 72` hours remaining, or
+     trigger manually via `workflow_dispatch`). Never reset `sequence`, never re-release or swap
+     same-version binaries, and never move published tags.
+   - **Mandatory post-publish readback**: Run
+     `python3 scripts/update_metadata.py verify-envelope --url https://cpnotepad.github.io/updates/latest-windows-x64.json --public-key <pubkey> --origin https://cpnotepad.github.io --expected-version <version> --min-sequence <seq> --check-live-assets`
+     to confirm live Ed25519 signature verification under the pinned public key, strictly
+     incremented `sequence`, fresh 7-day validity window, and zero-redirect direct HTTPS SHA-256
+     match for both Windows x64 binaries against the official GitHub Release `SHA256SUMS`.
+     Confirm in-app check behavior on Windows x64 when a real Windows environment is available;
+     if not, record the physical-Windows gap explicitly. Never report the release or renewal as
+     verified while any required check fails.
 
-Validate the generator and release verifier with:
-`python3 .agent/skills/release-notes/scripts/test_release_notes.py` and
-`python3 scripts/verify_release_assets.py --self-test`.
+Validate the generator, release verifier, and update metadata tests with:
+`python3 .agent/skills/release-notes/scripts/test_release_notes.py`,
+`python3 scripts/verify_release_assets.py --self-test`, and
+`python3 -m unittest scripts/test_update_metadata.py`.

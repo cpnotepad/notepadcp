@@ -57,6 +57,7 @@ jobs:
           rustup target add "$RUST_TARGET"
       - run: python3 scripts/check_project_licensing.py --self-test
       - run: python3 scripts/verify_release_assets.py --self-test
+      - run: python3 -m unittest scripts/test_update_metadata.py
       - run: python3 packaging/test_stage_desktop.py
       - run: cargo fmt --all -- --check
       - name: Run native workspace tests

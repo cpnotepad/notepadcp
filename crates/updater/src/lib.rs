@@ -693,4 +693,83 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn renewed_same_version_metadata_advances_checkpoint_and_reports_up_to_date() {
+        let ch = channel();
+        let current = Version::new(1, 2, 3);
+        let mut m1 = manifest();
+        m1["sequence"] = json!(1);
+        m1["issued_unix"] = json!(NOW - 10);
+        m1["expires_unix"] = json!(NOW + 7 * 86_400 - 10);
+        let first = ch
+            .check(&Mock::feed(envelope(&m1)), &current, NOW, None)
+            .unwrap();
+        assert!(first.offer.is_none());
+        assert_eq!(first.checkpoint.sequence, 1);
+
+        // Renewed manifest for the same version with incremented sequence and fresh window.
+        let mut m2 = m1.clone();
+        m2["sequence"] = json!(2);
+        m2["issued_unix"] = json!(NOW + 4 * 86_400);
+        m2["expires_unix"] = json!(NOW + 11 * 86_400);
+        let renewed = ch
+            .check(
+                &Mock::feed(envelope(&m2)),
+                &current,
+                NOW + 5 * 86_400,
+                Some(&first.checkpoint),
+            )
+            .unwrap();
+        assert!(renewed.offer.is_none());
+        assert_eq!(renewed.checkpoint.sequence, 2);
+
+        // Older client sees an offer from the renewed manifest.
+        let older = ch
+            .check(
+                &Mock::feed(envelope(&m2)),
+                &Version::new(1, 2, 2),
+                NOW + 5 * 86_400,
+                Some(&first.checkpoint),
+            )
+            .unwrap();
+        assert_eq!(older.offer.unwrap().version(), &current);
+
+        // Sequence rollback after renewal is rejected.
+        assert!(
+            ch.check(
+                &Mock::feed(envelope(&m1)),
+                &current,
+                NOW + 5 * 86_400,
+                Some(&renewed.checkpoint),
+            )
+            .is_err()
+        );
+
+        // Equal-sequence timestamp modification is rejected.
+        let mut reused = m2.clone();
+        reused["issued_unix"] = json!(NOW + 4 * 86_400 + 1);
+        assert!(
+            ch.check(
+                &Mock::feed(envelope(&reused)),
+                &current,
+                NOW + 5 * 86_400,
+                Some(&renewed.checkpoint),
+            )
+            .is_err()
+        );
+
+        // Silent binary swap on same version with higher sequence is rejected.
+        let mut swapped = m2.clone();
+        swapped["sequence"] = json!(3);
+        swapped["installer"]["sha256"] = json!(hex::encode([0xaa; 32]));
+        assert!(
+            ch.check(
+                &Mock::feed(envelope(&swapped)),
+                &current,
+                NOW + 5 * 86_400,
+                Some(&renewed.checkpoint),
+            )
+            .is_err()
+        );
+    }
 }
