@@ -3,9 +3,11 @@
 """Verify release notes and exact multi-platform CI artifacts before GitHub Release publication."""
 import argparse
 import hashlib
+import io
 from pathlib import Path
 import re
 import shutil
+import tarfile
 import tempfile
 import tomllib
 import zipfile
@@ -71,6 +73,30 @@ def check_zip_entries(path: Path, required_entries: set[str], exe_entry: str | N
                 raise ValueError(f"Unexpected PE header in {path.name}:{exe_entry}")
 
 
+def check_tar_gz_entries(
+    path: Path,
+    required_entries: set[str],
+    elf_entry: str,
+    symlink_entries: dict[str, str],
+) -> None:
+    check_header(path, b"\x1f\x8b")
+    with tarfile.open(path, "r:gz") as archive:
+        members = {member.name.lstrip("./"): member for member in archive.getmembers()}
+        missing = required_entries - set(members)
+        if missing:
+            raise ValueError(f"Missing required tar.gz entries in {path.name}: {sorted(missing)}")
+        elf_member = members.get(elf_entry)
+        if elf_member is None or not elf_member.isfile():
+            raise ValueError(f"Missing regular executable {elf_entry} in {path.name}")
+        extracted = archive.extractfile(elf_member)
+        if extracted is None or extracted.read(4) != b"\x7fELF":
+            raise ValueError(f"Unexpected ELF header in {path.name}:{elf_entry}")
+        for link_name, target in symlink_entries.items():
+            link_member = members.get(link_name)
+            if link_member is None or not link_member.issym() or link_member.linkname != target:
+                raise ValueError(f"Expected symlink {link_name} -> {target} in {path.name}")
+
+
 def check_release_notes(repo_root: Path, tag: str) -> Path:
     notes = repo_root / "docs" / "releases" / f"{tag}.md"
     if not notes.is_file() or notes.is_symlink():
@@ -102,6 +128,8 @@ def verify_and_stage(repo_root: Path, tag: str, commit: str, artifacts_dir: Path
     win_zip = f"NotepadCP-{version}-windows-x64.zip"
     winpe_exe = f"NotepadCP-{version}-winpe-x64.exe"
     linux_appimage = f"NotepadCP-{version}-linux-x86_64.AppImage"
+    linux_stem = f"NotepadCP-{version}-linux-x86_64"
+    linux_tarball = f"{linux_stem}.tar.gz"
     macos_x64 = f"NotepadCP-{version}-macos-x86_64.zip"
     macos_arm64 = f"NotepadCP-{version}-macos-arm64.zip"
 
@@ -124,8 +152,21 @@ def verify_and_stage(repo_root: Path, tag: str, commit: str, artifacts_dir: Path
     check_header(winpe_dir / winpe_exe, b"MZ")
 
     linux_dir = artifacts_dir / "linux-x86_64"
-    linux_hashes = parse_checksums(linux_dir / "SHA256SUMS", {linux_appimage})
+    linux_hashes = parse_checksums(linux_dir / "SHA256SUMS", {linux_appimage, linux_tarball})
     check_header(linux_dir / linux_appimage, b"\x7fELF")
+    check_tar_gz_entries(
+        linux_dir / linux_tarball,
+        {
+            f"{linux_stem}/bin/NotepadCP",
+            f"{linux_stem}/bin/notepadcp",
+            f"{linux_stem}/share/applications/org.notepadcp.editor.desktop",
+            f"{linux_stem}/share/icons/hicolor/256x256/apps/org.notepadcp.editor.png",
+            f"{linux_stem}/share/notepadcp/LICENSE",
+            f"{linux_stem}/share/notepadcp/licenses/THIRD-PARTY-NOTICES.txt",
+        },
+        elf_entry=f"{linux_stem}/bin/NotepadCP",
+        symlink_entries={f"{linux_stem}/bin/notepadcp": "NotepadCP"},
+    )
 
     macos_x64_dir = artifacts_dir / "macos-x86_64"
     macos_x64_hashes = parse_checksums(macos_x64_dir / "SHA256SUMS", {macos_x64})
@@ -143,6 +184,7 @@ def verify_and_stage(repo_root: Path, tag: str, commit: str, artifacts_dir: Path
 
     staged = [
         (linux_dir / linux_appimage, linux_hashes[linux_appimage]),
+        (linux_dir / linux_tarball, linux_hashes[linux_tarball]),
         (macos_arm64_dir / macos_arm64, macos_arm64_hashes[macos_arm64]),
         (macos_x64_dir / macos_x64, macos_x64_hashes[macos_x64]),
         (win_dir / win_setup, win_hashes[win_setup]),
@@ -167,6 +209,27 @@ def verify_and_stage(repo_root: Path, tag: str, commit: str, artifacts_dir: Path
     sums_path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
     parse_checksums(sums_path, {src.name for src, _ in staged})
     return lines
+
+
+def _write_test_tar_gz(path: Path, stem: str, include_symlink: bool = True) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        files = {
+            f"{stem}/bin/NotepadCP": b"\x7fELFnative",
+            f"{stem}/share/applications/org.notepadcp.editor.desktop": b"[Desktop Entry]\n",
+            f"{stem}/share/icons/hicolor/256x256/apps/org.notepadcp.editor.png": b"\x89PNG\r\n\x1a\n",
+            f"{stem}/share/notepadcp/LICENSE": b"MIT",
+            f"{stem}/share/notepadcp/licenses/THIRD-PARTY-NOTICES.txt": b"notices",
+        }
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755 if name.endswith("NotepadCP") else 0o644
+            archive.addfile(info, io.BytesIO(data))
+        if include_symlink:
+            sym = tarfile.TarInfo(f"{stem}/bin/notepadcp")
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = "NotepadCP"
+            archive.addfile(sym)
 
 
 def self_test() -> None:
@@ -210,7 +273,11 @@ def self_test() -> None:
 
         linux = artifacts / "linux-x86_64"
         (linux / "NotepadCP-0.3.5-linux-x86_64.AppImage").write_bytes(b"\x7fELFappimage")
-        write_sums(linux, ["NotepadCP-0.3.5-linux-x86_64.AppImage"])
+        _write_test_tar_gz(linux / "NotepadCP-0.3.5-linux-x86_64.tar.gz", "NotepadCP-0.3.5-linux-x86_64")
+        write_sums(
+            linux,
+            ["NotepadCP-0.3.5-linux-x86_64.AppImage", "NotepadCP-0.3.5-linux-x86_64.tar.gz"],
+        )
 
         for arch in ("x86_64", "arm64"):
             mac = artifacts / f"macos-{arch}"
@@ -222,10 +289,10 @@ def self_test() -> None:
 
         out = root / "release-assets"
         lines = verify_and_stage(repo, "v0.3.5", commit, artifacts, out)
-        assert len(lines) == 6
-        assert len(list(out.iterdir())) == 7
+        assert len(lines) == 7
+        assert len(list(out.iterdir())) == 8
 
-        # Negative checks: missing release notes, draft placeholder, corrupt checksum, wrong commit.
+        # Negative checks: missing release notes, draft placeholder, corrupt checksum, wrong commit, bad tar.gz.
         notes.write_text("# v0.3.5 · Draft\n\nTODO fill in notes for 0.3.5 release assets.\n", encoding="utf-8")
         try:
             verify_and_stage(repo, "v0.3.5", commit, artifacts, root / "bad-draft")
@@ -252,6 +319,28 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("Mismatched source commit should fail")
+
+        _write_test_tar_gz(
+            linux / "NotepadCP-0.3.5-linux-x86_64.tar.gz",
+            "NotepadCP-0.3.5-linux-x86_64",
+            include_symlink=False,
+        )
+        write_sums(
+            linux,
+            ["NotepadCP-0.3.5-linux-x86_64.AppImage", "NotepadCP-0.3.5-linux-x86_64.tar.gz"],
+        )
+        try:
+            verify_and_stage(repo, "v0.3.5", commit, artifacts, root / "bad-tarball")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Incomplete Linux tar.gz should fail")
+
+        _write_test_tar_gz(linux / "NotepadCP-0.3.5-linux-x86_64.tar.gz", "NotepadCP-0.3.5-linux-x86_64")
+        write_sums(
+            linux,
+            ["NotepadCP-0.3.5-linux-x86_64.AppImage", "NotepadCP-0.3.5-linux-x86_64.tar.gz"],
+        )
 
         (winpe / "NotepadCP-0.3.5-winpe-x64.exe").write_bytes(b"MZtampered")
         try:

@@ -1,0 +1,455 @@
+name: Publish AUR packages
+
+on:
+  workflow_run:
+    workflows: ["Desktop checks and release packages"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (e.g. v0.3.6; leave empty for latest stable release)
+        required: false
+        default: ''
+        type: string
+      pkgrel:
+        description: AUR package release integer (default 1; increment for PKGBUILD-only updates)
+        required: false
+        default: '1'
+        type: string
+      packages:
+        description: Which AUR package(s) to render, verify, and publish
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - notepadcp
+          - notepadcp-bin
+      dry_run:
+        description: Verify packages in Arch Linux without pushing to AUR
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-publish
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve release hashes and render AUR files
+    if: >-
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event_name == 'workflow_run' &&
+       github.repository == 'cpnotepad/notepadcp' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+      version: ${{ steps.prepare.outputs.version }}
+      pkgrel: ${{ steps.prepare.outputs.pkgrel }}
+      packages: ${{ steps.prepare.outputs.packages }}
+      packages_json: ${{ steps.prepare.outputs.packages_json }}
+      dry_run: ${{ steps.prepare.outputs.dry_run }}
+      release_sha: ${{ steps.prepare.outputs.release_sha }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Run AUR renderer self-tests
+        run: python3 packaging/aur/test_aur.py
+      - name: Verify published release, compute checksums, and render PKGBUILDs
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PKGREL: ${{ inputs.pkgrel }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          AUR_MAINTAINER_NAME: ${{ vars.AUR_MAINTAINER_NAME }}
+          AUR_MAINTAINER_EMAIL: ${{ vars.AUR_MAINTAINER_EMAIL }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            tag="$WORKFLOW_RUN_TAG"
+            expected_sha="$WORKFLOW_RUN_SHA"
+            pkgrel="1"
+            packages="all"
+            dry_run="false"
+          else
+            tag="$INPUT_TAG"
+            expected_sha=""
+            pkgrel="${INPUT_PKGREL:-1}"
+            packages="${INPUT_PACKAGES:-all}"
+            dry_run="${INPUT_DRY_RUN:-false}"
+            if [[ -z "$tag" ]]; then
+              tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" | jq -r '
+                [.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))]
+                | .[0].tag_name // empty
+              ')"
+            fi
+          fi
+
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "ERROR: Expected stable release tag vX.Y.Z, got '$tag'." >&2
+            exit 1
+          fi
+          if [[ ! "$pkgrel" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: Expected positive integer pkgrel, got '$pkgrel'." >&2
+            exit 1
+          fi
+          case "$packages" in
+            all) packages_json='["notepadcp","notepadcp-bin"]' ;;
+            notepadcp) packages_json='["notepadcp"]' ;;
+            notepadcp-bin) packages_json='["notepadcp-bin"]' ;;
+            *) echo "ERROR: Invalid packages selection '$packages'." >&2; exit 1 ;;
+          esac
+
+          version="${tag#v}"
+
+          # Resolve the exact git commit behind the tag.
+          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          tag_type="$(jq -er '.object.type' <<< "$tag_ref")"
+          tag_obj="$(jq -er '.object.sha' <<< "$tag_ref")"
+          if [[ "$tag_type" == "tag" ]]; then
+            release_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_obj" --jq '.object.sha')"
+          else
+            release_sha="$tag_obj"
+          fi
+          if [[ -n "$expected_sha" && "$release_sha" != "$expected_sha" ]]; then
+            echo "ERROR: Tag $tag points to $release_sha, expected $expected_sha." >&2
+            exit 1
+          fi
+
+          # Confirm the GitHub Release is published and non-prerelease.
+          release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          jq -e --arg tag "$tag" '.draft == false and .prerelease == false and .tag_name == $tag' <<< "$release_json" > /dev/null
+
+          work="$RUNNER_TEMP/aur-fetch"
+          rm -rf "$work"
+          mkdir -p "$work"
+
+          render_args=(
+            --package "$packages"
+            --version "$version"
+            --pkgrel "$pkgrel"
+            --output "$RUNNER_TEMP/aur-rendered"
+          )
+          if [[ -n "$AUR_MAINTAINER_NAME" ]]; then
+            render_args+=(--maintainer-name "$AUR_MAINTAINER_NAME")
+          fi
+          if [[ -n "$AUR_MAINTAINER_EMAIL" ]]; then
+            render_args+=(--maintainer-email "$AUR_MAINTAINER_EMAIL")
+          fi
+
+          if [[ "$packages" == "all" || "$packages" == "notepadcp" ]]; then
+            source_url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/${tag}.tar.gz"
+            curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+              "$source_url" -o "$work/source.tar.gz"
+            source_sha256="$(sha256sum "$work/source.tar.gz" | awk '{print $1}')"
+            tar -xzf "$work/source.tar.gz" -C "$work" \
+              "notepadcp-${version}/Cargo.toml" \
+              "notepadcp-${version}/packaging/stage-desktop.py"
+            cargo_ver="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["package"]["version"])' "$work/notepadcp-${version}/Cargo.toml")"
+            if [[ "$cargo_ver" != "$version" ]]; then
+              echo "ERROR: Source archive Cargo.toml version '$cargo_ver' != '$version'." >&2
+              exit 1
+            fi
+            render_args+=(--source-sha256 "$source_sha256")
+          fi
+
+          if [[ "$packages" == "all" || "$packages" == "notepadcp-bin" ]]; then
+            tarball_name="NotepadCP-${version}-linux-x86_64.tar.gz"
+            sums_id="$(jq -r '.assets[] | select(.name == "SHA256SUMS") | .id' <<< "$release_json")"
+            tarball_id="$(jq -r --arg name "$tarball_name" '.assets[] | select(.name == $name) | .id' <<< "$release_json")"
+            if [[ -z "$sums_id" || -z "$tarball_id" ]]; then
+              echo "ERROR: Published release $tag does not contain required assets '$tarball_name' and 'SHA256SUMS'." >&2
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$sums_id" > "$work/SHA256SUMS"
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$tarball_id" > "$work/$tarball_name"
+            bin_sha256="$(sha256sum "$work/$tarball_name" | awk '{print $1}')"
+            expected_bin_sha="$(awk -v name="$tarball_name" '$2 == name { print $1 }' "$work/SHA256SUMS")"
+            if [[ -z "$expected_bin_sha" || "$bin_sha256" != "$expected_bin_sha" ]]; then
+              echo "ERROR: Downloaded $tarball_name SHA-256 '$bin_sha256' does not match release SHA256SUMS '$expected_bin_sha'." >&2
+              exit 1
+            fi
+            render_args+=(--bin-sha256 "$bin_sha256")
+          fi
+
+          rm -rf "$RUNNER_TEMP/aur-rendered"
+          python3 packaging/aur/render.py "${render_args[@]}"
+
+          for pkg in $(jq -r '.[]' <<< "$packages_json"); do
+            bash -n "$RUNNER_TEMP/aur-rendered/$pkg/PKGBUILD"
+          done
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "pkgrel=$pkgrel"
+            echo "packages=$packages"
+            echo "packages_json=$packages_json"
+            echo "dry_run=$dry_run"
+            echo "release_sha=$release_sha"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aur-rendered-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aur-rendered/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify Arch package / ${{ matrix.package }}
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.prepare.outputs.packages_json) }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: aur-rendered-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aur-rendered
+      - name: Build, lint, and verify package in Arch Linux
+        env:
+          PKG: ${{ matrix.package }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          deps=(
+            git
+            namcap
+            desktop-file-utils
+            fontconfig
+            hicolor-icon-theme
+            libx11
+            libxcb
+            libxkbcommon
+            libxkbcommon-x11
+            wayland
+          )
+          if [[ "$PKG" == "notepadcp" ]]; then
+            deps+=(rust python)
+          fi
+          pacman -Syu --noconfirm --needed "${deps[@]}"
+
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          work="/tmp/aur-build-$PKG"
+          rm -rf "$work"
+          mkdir -p "$work"
+          cp "$RUNNER_TEMP/aur-rendered/$PKG/PKGBUILD" "$work/PKGBUILD"
+          cp "$RUNNER_TEMP/aur-rendered/$PKG/.SRCINFO" "$work/.SRCINFO"
+          chown -R builder:builder "$work"
+
+          su - builder -c "cd '$work' && makepkg --printsrcinfo > .SRCINFO.actual"
+          diff -u "$work/.SRCINFO" "$work/.SRCINFO.actual"
+
+          su - builder -c "cd '$work' && makepkg --noconfirm"
+
+          shopt -s nullglob
+          pkgs=("$work/${PKG}-${VERSION}"-*.pkg.tar.*)
+          test "${#pkgs[@]}" -ge 1
+          pkg_file=""
+          for candidate in "${pkgs[@]}"; do
+            if [[ "$(basename "$candidate")" == "${PKG}-debug-"* ]]; then
+              continue
+            fi
+            pkg_file="$candidate"
+            break
+          done
+          test -n "$pkg_file"
+
+          echo "=== namcap PKGBUILD ==="
+          namcap_pkgbuild="$(namcap "$work/PKGBUILD" || true)"
+          printf '%s\n' "$namcap_pkgbuild"
+          if grep -q ' E: ' <<< "$namcap_pkgbuild"; then
+            echo "ERROR: namcap reported errors on PKGBUILD." >&2
+            exit 1
+          fi
+
+          echo "=== namcap package ==="
+          namcap_pkg="$(namcap "$pkg_file" || true)"
+          printf '%s\n' "$namcap_pkg"
+          if grep -q ' E: ' <<< "$namcap_pkg"; then
+            echo "ERROR: namcap reported errors on built package." >&2
+            exit 1
+          fi
+
+          inspect="/tmp/aur-inspect-$PKG"
+          rm -rf "$inspect"
+          mkdir -p "$inspect"
+          bsdtar -xf "$pkg_file" -C "$inspect"
+
+          test "$("$inspect/usr/bin/NotepadCP" --version)" = "NotepadCP $VERSION"
+          test -L "$inspect/usr/bin/notepadcp"
+          test "$(readlink "$inspect/usr/bin/notepadcp")" = "NotepadCP"
+          test "$("$inspect/usr/bin/notepadcp" --version)" = "NotepadCP $VERSION"
+          desktop-file-validate "$inspect/usr/share/applications/org.notepadcp.editor.desktop"
+          for size in 16 24 32 48 64 128 256; do
+            test -f "$inspect/usr/share/icons/hicolor/${size}x${size}/apps/org.notepadcp.editor.png"
+          done
+          for lic in LICENSE Apache-2.0.txt CPUI-NOTICE THIRD-PARTY-NOTICES.txt; do
+            test -f "$inspect/usr/share/licenses/${PKG}/${lic}"
+          done
+          test -f "$inspect/usr/share/notepadcp/LICENSE"
+          test -f "$inspect/usr/share/notepadcp/licenses/THIRD-PARTY-NOTICES.txt"
+
+          verified="$RUNNER_TEMP/aur-verified/$PKG"
+          rm -rf "$verified"
+          mkdir -p "$verified"
+          cp "$work/PKGBUILD" "$verified/PKGBUILD"
+          cp "$work/.SRCINFO.actual" "$verified/.SRCINFO"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aur-verified-${{ matrix.package }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aur-verified/${{ matrix.package }}/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Push verified packages to AUR
+    needs: [prepare, verify]
+    if: >-
+      github.repository == 'cpnotepad/notepadcp' &&
+      github.ref == 'refs/heads/main' &&
+      needs.prepare.outputs.dry_run != 'true'
+    environment: aur-publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify AUR SSH credential is configured
+        env:
+          HAS_AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_AUR_KEY" != "true" ]]; then
+            echo "ERROR: Environment secret AUR_SSH_PRIVATE_KEY is missing in environment 'aur-publish'." >&2
+            echo "See packaging/aur/README.md for AUR account, SSH key, and GitHub Environment setup." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: aur-verified-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aur-verified-all
+      - name: Push PKGBUILD and .SRCINFO to AUR (non-force)
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_MAINTAINER_NAME: ${{ vars.AUR_MAINTAINER_NAME }}
+          AUR_MAINTAINER_EMAIL: ${{ vars.AUR_MAINTAINER_EMAIL }}
+          AUR_SSH_HOST_KEY_FINGERPRINT: ${{ vars.AUR_SSH_HOST_KEY_FINGERPRINT }}
+          PACKAGES_JSON: ${{ needs.prepare.outputs.packages_json }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PKGREL: ${{ needs.prepare.outputs.pkgrel }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          ssh_dir="$RUNNER_TEMP/aur-ssh"
+          rm -rf "$ssh_dir"
+          mkdir -p "$ssh_dir"
+          chmod 700 "$ssh_dir"
+          key_file="$ssh_dir/id_ed25519"
+          known_hosts="$ssh_dir/known_hosts"
+          trap 'rm -rf "$ssh_dir"' EXIT
+
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | tr -d '\r' > "$key_file"
+          chmod 600 "$key_file"
+
+          expected_fp="${AUR_SSH_HOST_KEY_FINGERPRINT:-SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4}"
+          ssh-keyscan -t ed25519 aur.archlinux.org > "$known_hosts"
+          actual_fp="$(ssh-keygen -lf "$known_hosts" | awk '{print $2}' | head -n 1)"
+          if [[ "$actual_fp" != "$expected_fp" ]]; then
+            echo "ERROR: aur.archlinux.org SSH host key fingerprint '$actual_fp' != expected '$expected_fp'." >&2
+            exit 1
+          fi
+
+          export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known_hosts"
+
+          author_name="${AUR_MAINTAINER_NAME:-Bang Liu}"
+          author_email="${AUR_MAINTAINER_EMAIL:-xuedang666@hotmail.com}"
+
+          {
+            echo "### AUR Publication Summary (${TAG}, pkgrel ${PKGREL})"
+            echo ""
+            echo "| Package | Status | AUR Commit | URL |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for pkg in $(jq -r '.[]' <<< "$PACKAGES_JSON"); do
+            src_dir="$RUNNER_TEMP/aur-verified-all/aur-verified-${pkg}-${RUN_ID}-${RUN_ATTEMPT}"
+            test -f "$src_dir/PKGBUILD"
+            test -f "$src_dir/.SRCINFO"
+
+            repo_dir="$RUNNER_TEMP/aur-repo-${pkg}"
+            rm -rf "$repo_dir"
+            git clone "ssh://aur@aur.archlinux.org/${pkg}.git" "$repo_dir"
+
+            if git -C "$repo_dir" rev-parse --verify HEAD >/dev/null 2>&1; then
+              git -C "$repo_dir" checkout master
+            else
+              git -C "$repo_dir" symbolic-ref HEAD refs/heads/master
+            fi
+
+            install -m 0644 "$src_dir/PKGBUILD" "$repo_dir/PKGBUILD"
+            install -m 0644 "$src_dir/.SRCINFO" "$repo_dir/.SRCINFO"
+
+            status="$(git -C "$repo_dir" status --porcelain)"
+            if [[ -z "$status" ]]; then
+              head_sha="$(git -C "$repo_dir" rev-parse HEAD)"
+              echo "AUR package $pkg is already up to date at $head_sha."
+              echo "| \`$pkg\` | Already up to date | \`$head_sha\` | https://aur.archlinux.org/packages/${pkg} |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+
+            changed="$(git -C "$repo_dir" status --porcelain | awk '{print $2}' | LC_ALL=C sort)"
+            while IFS= read -r file; do
+              if [[ "$file" != "PKGBUILD" && "$file" != ".SRCINFO" ]]; then
+                echo "ERROR: Refusing to commit unexpected file '$file' in AUR repo $pkg." >&2
+                exit 1
+              fi
+            done <<< "$changed"
+
+            git -C "$repo_dir" config user.name "$author_name"
+            git -C "$repo_dir" config user.email "$author_email"
+            git -C "$repo_dir" add -- PKGBUILD .SRCINFO
+            git -C "$repo_dir" commit -m "Update ${pkg} to ${VERSION}-${PKGREL}"
+            git -C "$repo_dir" push origin HEAD:master
+
+            local_sha="$(git -C "$repo_dir" rev-parse HEAD)"
+            remote_sha="$(git -C "$repo_dir" ls-remote origin refs/heads/master | awk '{print $1}')"
+            if [[ "$remote_sha" != "$local_sha" ]]; then
+              echo "ERROR: Post-push readback mismatch for $pkg: remote=$remote_sha local=$local_sha." >&2
+              exit 1
+            fi
+
+            echo "Published $pkg ($VERSION-$PKGREL) at $local_sha."
+            echo "| \`$pkg\` | Published | \`$local_sha\` | https://aur.archlinux.org/packages/${pkg} |" >> "$GITHUB_STEP_SUMMARY"
+          done

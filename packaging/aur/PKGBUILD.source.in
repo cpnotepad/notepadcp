@@ -1,0 +1,63 @@
+# Maintainer: @MAINTAINER_NAME@ <@MAINTAINER_EMAIL@>
+
+pkgname=notepadcp
+pkgver=@PKGVER@
+pkgrel=@PKGREL@
+pkgdesc='Native cross-platform text and code editor built with Rust and CPUI'
+arch=('x86_64')
+url='https://github.com/cpnotepad/notepadcp'
+license=('MIT')
+depends=(
+    'fontconfig'
+    'gcc-libs'
+    'glibc'
+    'hicolor-icon-theme'
+    'libx11'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'wayland'
+)
+makedepends=(
+    'cargo'
+    'python'
+)
+optdepends=(
+    'xdg-desktop-portal: native file dialogs on Linux'
+    'zenity: fallback file dialogs on GTK desktops'
+    'kdialog: fallback file dialogs on KDE desktops'
+    'xdg-utils: open repository and documentation links in browser'
+    'cups: print documents via lp'
+)
+options=('!lto')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+
+prepare() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release --bin NotepadCP
+}
+
+check() {
+    cd "${pkgname}-${pkgver}"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo test --frozen --workspace
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+    python3 packaging/stage-desktop.py linux-native target/release/NotepadCP "${pkgdir}/usr"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 licenses/Apache-2.0.txt "${pkgdir}/usr/share/licenses/${pkgname}/Apache-2.0.txt"
+    install -Dm644 licenses/CPUI-NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/CPUI-NOTICE"
+    install -Dm644 licenses/THIRD-PARTY-NOTICES.txt "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES.txt"
+}

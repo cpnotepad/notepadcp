@@ -29,7 +29,7 @@ the files touched by the latest change:
   - Must be committed in the release tree before pushing the tag; `.github/workflows/desktop.yml`
     reads `docs/releases/<tag>.md` and fails if it is missing, empty, or still contains
     draft/placeholder markers.
-  - Must accurately match the version in `Cargo.toml`, the six official release assets
+  - Must accurately match the version in `Cargo.toml`, the seven official release assets
     plus `SHA256SUMS`, code-signing boundaries, updater configuration status, and
     unverified platform items.
 - The in-repo `site/` preview and the independent official website repository
@@ -71,6 +71,7 @@ python3 scripts/check_project_licensing.py --self-test
 python3 scripts/verify_release_assets.py --self-test
 python3 -m unittest scripts/test_update_metadata.py
 python3 packaging/test_stage_desktop.py
+python3 packaging/aur/test_aur.py
 python3 .agent/skills/release-notes/scripts/test_release_notes.py
 actionlint .github/workflows/*.yml
 for script in packaging/*.sh; do bash -n "$script" || exit 1; done
@@ -83,14 +84,18 @@ pwsh -NoProfile -NonInteractive -File packaging/test_windows_smoke.ps1
   `permissions` stays `contents: read`, only the final `release` job sets
   `permissions: contents: write` using `GITHUB_TOKEN`, `release` depends on all
   platform build jobs (`native`, `windows`, `windows-pe`), reads `docs/releases/<tag>.md`,
-  verifies all six assets + `SHA256SUMS`, stages as draft and reads back uploaded
+  verifies all seven assets + `SHA256SUMS`, stages as draft and reads back uploaded
   assets before publishing, and refuses to silently overwrite differing already-published
-  assets. Verify `.github/workflows/sign-update.yml` remains a protected manual workflow
-  for initial new-version signing (using `release-signing`, read-only permissions, never
-  publishing directly), and verify `.github/workflows/renew-update-metadata.yml` keeps
-  `check` (no secrets), `sign` (`release-signing` only, read-only permissions), and
-  `publish` (`website-publish` deploy key only, no signing key, non-force push) isolated,
-  with `cancel-in-progress: false`, monotonic sequence checks, permanent GitHub Release +
+  assets. Verify `.github/workflows/aur.yml` keeps `prepare` and `verify` (`archlinux:base-devel`
+  `makepkg` + `namcap`) secret-free and isolates `AUR_SSH_PRIVATE_KEY` to the
+  `aur-publish` environment (`publish` job, non-force push to `master` with pinned
+  AUR host key fingerprint). Verify `.github/workflows/sign-update.yml` remains a
+  protected manual workflow for initial new-version signing (using `release-signing`,
+  read-only permissions, never publishing directly), and verify
+  `.github/workflows/renew-update-metadata.yml` keeps `check` (no secrets), `sign`
+  (`release-signing` only, read-only permissions), and `publish` (`website-publish`
+  deploy key only, no signing key, non-force push) isolated, with
+  `cancel-in-progress: false`, monotonic sequence checks, permanent GitHub Release +
   `desktop.yml` provenance verification, and post-push Pages deployment readback.
 - **Window title verification**: The default clean profile displays the **complete
   file path** (`<full_path> - NotepadCP`, `show_full_title: true`). Both the portable
@@ -99,9 +104,10 @@ pwsh -NoProfile -NonInteractive -File packaging/test_windows_smoke.ps1
   basename-only title, or same filename in another directory must fail.
 - **Packaging scripts and runnable launch smoke**:
   - On a native Linux host: build release binary, verify `--version`, run
-    `packaging/linux-appimage.sh` (or `packaging/stage-desktop.py` when offline),
-    and run a launch smoke opening a Unicode/space fixture when a GUI display is
-    available; record headless limitations explicitly when no display is present.
+    `packaging/linux-appimage.sh` and `packaging/linux-tarball.sh` (or
+    `packaging/stage-desktop.py` when offline), and run a launch smoke opening a
+    Unicode/space fixture when a GUI display is available; record headless
+    limitations explicitly when no display is present.
   - On a native Windows host: run `./packaging/windows.ps1 -SmokeInstaller` (with
     PowerShell and Unicode NSIS) to validate normal GUI launch, full-path Unicode
     window title, clean `WM_CLOSE` exit, and install/upgrade/uninstall smoke; run
@@ -158,11 +164,11 @@ After pushing the verified tag and confirming the workflow succeeds:
 2. **GitHub Release readback**: Open the published GitHub Release page and verify:
    - Release is public (`draft: false`) and displays the real release notes from
      `docs/releases/v<version>.md`.
-   - All 7 expected files are attached:
+   - All 8 expected files are attached:
      `NotepadCP-<v>-windows-x64-setup.exe`, `NotepadCP-<v>-windows-x64.zip`,
      `NotepadCP-<v>-winpe-x64.exe`, `NotepadCP-<v>-linux-x86_64.AppImage`,
-     `NotepadCP-<v>-macos-x86_64.zip`, `NotepadCP-<v>-macos-arm64.zip`, and
-     `SHA256SUMS`.
+     `NotepadCP-<v>-linux-x86_64.tar.gz`, `NotepadCP-<v>-macos-x86_64.zip`,
+     `NotepadCP-<v>-macos-arm64.zip`, and `SHA256SUMS`.
    - Download the assets (or verify via API download) and confirm `sha256sum --strict -c SHA256SUMS`
      passes cleanly.
 3. **Bilingual README & deployed website check**: Open all four live pages and
