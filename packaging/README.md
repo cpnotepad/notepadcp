@@ -32,7 +32,7 @@ runs only when a stable version tag such as `v0.3.5` is pushed. Ordinary branch
 pushes and pull requests do not start it. Only after all five platform build
 jobs succeed does the final `release` job (the sole job with `contents: write`,
 using `GITHUB_TOKEN`) download all CI packages, verify `docs/releases/<tag>.md`
-and every SHA-256 checksum, stage a draft GitHub Release with the six official
+and every SHA-256 checksum, stage a draft GitHub Release with the seven official
 packages plus combined `SHA256SUMS`, read back and verify the uploaded draft
 assets, and then publish. Reruns refuse to silently overwrite differing
 already-published assets. The workflow does not publish an automatic update feed.
@@ -41,24 +41,33 @@ already-published assets. The workflow does not publish an automatic update feed
 | --- | --- |
 | macOS Intel | ZIP containing `NotepadCP.app` (x86_64) |
 | macOS Apple Silicon | ZIP containing `NotepadCP.app` (arm64) |
-| Linux x86_64 | AppImage, built on Ubuntu 22.04 |
+| Linux x86_64 | AppImage and native `tar.gz`, built on Ubuntu 22.04 |
 | Windows x64 | Existing portable ZIP and per-user NSIS setup |
 | Windows PE x64 | Separate single executable with static VC runtime and embedded font fallback |
 
 The macOS Intel job runs native tests and packages `x86_64`; the macOS Apple Silicon job cross-compiles `aarch64-apple-darwin` on `macos-15-intel` with Xcode SDK (`--no-run` test compilation plus `lipo`, `plutil`, and `codesign` verification, without executing arm64 binaries on CI).
 Its local ad-hoc signature is not Developer ID signing or notarization. The
 Linux job pins both official AppImage packaging tools by SHA-256, checks
-the extracted files and runs the AppImage in extract-and-run mode. A GUI
-desktop with system graphics/input libraries and fonts is still required.
+the extracted files and runs the AppImage in extract-and-run mode, and also
+builds a deterministic native `NotepadCP-<version>-linux-x86_64.tar.gz` archive
+(containing `bin/NotepadCP`, `bin/notepadcp`, desktop entry, hicolor icons,
+plugins, docs, and licenses). A GUI desktop with system graphics/input libraries
+and fonts is still required.
 The WinPE job builds in an isolated Cargo directory, rejects direct dynamic
 VC-runtime imports, and emits one EXE plus a separate SHA-256 checksum.
 A Windows-hosted build is not a WinPE boot test.
 
 For native packaging outside CI, build a release binary first and pass it
-to `packaging/macos.sh` (binary, architecture, output directory) or
-`packaging/linux-appimage.sh` (binary and output directory); use
+to `packaging/macos.sh` (binary, architecture, output directory),
+`packaging/linux-appimage.sh` (binary and output directory), or
+`packaging/linux-tarball.sh` (binary and output directory); use
 `packaging/windows-pe.ps1 -OutputDirectory dist/winpe` from an x64 MSVC
 Windows setup. The Unix staging scripts use Python 3.11 or newer.
+
+Arch Linux AUR automation (`notepadcp` from source and `notepadcp-bin` from the
+native `tar.gz`) lives in `packaging/aur/` and `.github/workflows/aur.yml`; see
+[packaging/aur/README.md](aur/README.md) for the one-time AUR account, SSH key,
+and `aur-publish` GitHub Environment setup.
 
 Windows x64 update signing is still a separate, protected manual workflow.
 The other packages do not enroll in that update feed and work without the

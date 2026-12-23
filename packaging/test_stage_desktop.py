@@ -93,6 +93,34 @@ class DesktopStageTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(desktop.read_text(), "not my launcher\n")
 
+    def test_linux_native(self):
+        root = self.stage("linux-native", "NotepadCP-native")
+        binary = root / "bin/NotepadCP"
+        self.assertEqual(binary.read_bytes(), self.binary.read_bytes())
+        if sys.platform != "win32":
+            self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+            symlink = root / "bin/notepadcp"
+            self.assertTrue(symlink.is_symlink())
+            self.assertEqual(os.readlink(symlink), "NotepadCP")
+            result = subprocess.check_output([str(symlink), "--", "sample.txt"], text=True)
+            self.assertEqual(result, "--\nsample.txt\n")
+        desktop = (root / "share/applications/org.notepadcp.editor.desktop").read_text(encoding="utf-8")
+        self.assertIn("Exec=NotepadCP -- %F\n", desktop)
+        self.assertIn("Icon=org.notepadcp.editor\n", desktop)
+        self.assertIn("StartupWMClass=org.notepadcp.editor\n", desktop)
+        self.assertIn("MimeType=text/plain;text/markdown;text/x-log;", desktop)
+        for px in (16, 24, 32, 48, 64, 128, 256):
+            icon = root / f"share/icons/hicolor/{px}x{px}/apps/org.notepadcp.editor.png"
+            self.assertTrue(icon.read_bytes().startswith(b"\x89PNG"), f"Missing {px}px icon")
+        self.assertEqual((root / "share/notepadcp/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+        self.assertEqual(
+            (root / "share/notepadcp/licenses/THIRD-PARTY-NOTICES.txt").read_bytes(),
+            (ROOT / "licenses/THIRD-PARTY-NOTICES.txt").read_bytes(),
+        )
+        if sys.platform != "win32":
+            self.assertEqual((root / "share/notepadcp/LICENSE").stat().st_mode & 0o777, 0o644)
+        self.assertFalse((root / "AppRun").exists())
+
     def test_refuses_existing_output(self):
         root = self.stage("linux", "NotepadCP.AppDir")
         result = subprocess.run([sys.executable, str(STAGE), "linux", str(self.binary), str(root)],

@@ -59,6 +59,7 @@ jobs:
       - run: python3 scripts/verify_release_assets.py --self-test
       - run: python3 -m unittest scripts/test_update_metadata.py
       - run: python3 packaging/test_stage_desktop.py
+      - run: python3 packaging/aur/test_aur.py
       - run: cargo fmt --all -- --check
       - name: Run native workspace tests
         if: ${{ !matrix.cross }}
@@ -83,14 +84,26 @@ jobs:
           else
             "target/$RUST_TARGET/release/NotepadCP" --version
           fi
-      - name: Package and independently extract Linux AppImage
+      - name: Package and independently verify Linux AppImage and native tar.gz
         if: runner.os == 'Linux'
         run: |
           bash packaging/linux-appimage.sh target/x86_64-unknown-linux-gnu/release/NotepadCP dist/native
+          bash packaging/linux-tarball.sh target/x86_64-unknown-linux-gnu/release/NotepadCP dist/native
           shopt -s nullglob
           image=(dist/native/*.AppImage)
+          tarball=(dist/native/*.tar.gz)
           test "${#image[@]}" = 1
+          test "${#tarball[@]}" = 1
           APPIMAGE_EXTRACT_AND_RUN=1 "${image[0]}" --version
+          verify_tar="$RUNNER_TEMP/verify-linux-tarball"
+          rm -rf "$verify_tar"
+          mkdir -p "$verify_tar"
+          tar -xzf "${tarball[0]}" -C "$verify_tar"
+          extracted=("$verify_tar"/NotepadCP-*-linux-x86_64)
+          test "${#extracted[@]}" = 1
+          "${extracted[0]}/bin/NotepadCP" --version
+          "${extracted[0]}/bin/notepadcp" --version
+          (cd dist/native && sha256sum "$(basename "${image[0]}")" "$(basename "${tarball[0]}")" | LC_ALL=C sort -k2 > SHA256SUMS)
           (cd dist/native && sha256sum --strict -c SHA256SUMS)
       - name: Package native macOS app
         if: runner.os == 'macOS'
@@ -221,7 +234,7 @@ jobs:
         with:
           name: NotepadCP-winpe-x64-${{ github.sha }}
           path: ${{ runner.temp }}/artifacts/winpe-x64
-      - name: Verify release notes, all 6 assets and SHA256SUMS
+      - name: Verify release notes, all 7 assets and SHA256SUMS
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -310,7 +323,7 @@ jobs:
           release_id="$(jq -er '.id' <<< "$release_json")"
           echo "Created draft release id=$release_id for $RELEASE_TAG."
 
-          # Upload all 6 binary assets plus SHA256SUMS to the draft release.
+          # Upload all 7 binary assets plus SHA256SUMS to the draft release.
           for file in "$stage"/*; do
             name="$(basename "$file")"
             content_type="application/octet-stream"
@@ -363,14 +376,14 @@ jobs:
 
           # Final public readback check by tag.
           public_check="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
-          jq -e --arg tag "$RELEASE_TAG" '.draft == false and .tag_name == $tag and (.assets | length) == 7' <<< "$public_check" > /dev/null
+          jq -e --arg tag "$RELEASE_TAG" '.draft == false and .tag_name == $tag and (.assets | length) == 8' <<< "$public_check" > /dev/null
           echo "Published verified release: $release_url"
           {
             echo "### Published Release: $RELEASE_TAG"
             echo ""
             echo "- Release URL: $release_url"
             echo "- Commit: \`$GITHUB_SHA\`"
-            echo "- Verified assets (7 files including \`SHA256SUMS\`):"
+            echo "- Verified assets (8 files including \`SHA256SUMS\`):"
             echo ""
             echo '```text'
             cat "$stage/SHA256SUMS"

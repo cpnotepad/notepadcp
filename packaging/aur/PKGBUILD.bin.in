@@ -1,0 +1,55 @@
+# Maintainer: @MAINTAINER_NAME@ <@MAINTAINER_EMAIL@>
+
+pkgname=notepadcp-bin
+pkgver=@PKGVER@
+pkgrel=@PKGREL@
+pkgdesc='Native cross-platform text and code editor built with Rust and CPUI (binary)'
+arch=('x86_64')
+url='https://github.com/cpnotepad/notepadcp'
+license=('MIT')
+depends=(
+    'fontconfig'
+    'gcc-libs'
+    'glibc'
+    'hicolor-icon-theme'
+    'libx11'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'wayland'
+)
+optdepends=(
+    'xdg-desktop-portal: native file dialogs on Linux'
+    'zenity: fallback file dialogs on GTK desktops'
+    'kdialog: fallback file dialogs on KDE desktops'
+    'xdg-utils: open repository and documentation links in browser'
+    'cups: print documents via lp'
+)
+provides=('notepadcp')
+conflicts=('notepadcp')
+options=('!strip' '!debug')
+source_x86_64=("${url}/releases/download/v${pkgver}/NotepadCP-${pkgver}-linux-x86_64.tar.gz")
+sha256sums_x86_64=('@BIN_SHA256@')
+
+package() {
+    cd "NotepadCP-${pkgver}-linux-${CARCH}"
+    install -Dm755 bin/NotepadCP "${pkgdir}/usr/bin/NotepadCP"
+    ln -s NotepadCP "${pkgdir}/usr/bin/notepadcp"
+    install -Dm644 share/applications/org.notepadcp.editor.desktop \
+        "${pkgdir}/usr/share/applications/org.notepadcp.editor.desktop"
+    local size
+    for size in 16 24 32 48 64 128 256; do
+        install -Dm644 "share/icons/hicolor/${size}x${size}/apps/org.notepadcp.editor.png" \
+            "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/org.notepadcp.editor.png"
+    done
+    install -dm755 "${pkgdir}/usr/share/notepadcp"
+    cp -R --no-preserve=ownership share/notepadcp/. "${pkgdir}/usr/share/notepadcp/"
+    install -Dm644 share/notepadcp/LICENSE \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 share/notepadcp/licenses/Apache-2.0.txt \
+        "${pkgdir}/usr/share/licenses/${pkgname}/Apache-2.0.txt"
+    install -Dm644 share/notepadcp/licenses/CPUI-NOTICE \
+        "${pkgdir}/usr/share/licenses/${pkgname}/CPUI-NOTICE"
+    install -Dm644 share/notepadcp/licenses/THIRD-PARTY-NOTICES.txt \
+        "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES.txt"
+}
