@@ -473,7 +473,8 @@ impl Document {
         self.text.replace_range(patch.at..old_end, new);
         let mut rescanned = starts(&self.text[scan_start..scan_end]);
         if suffix_exists {
-            debug_assert_eq!(rescanned.pop(), Some(scan_end - scan_start));
+            let trailing = rescanned.pop();
+            debug_assert_eq!(trailing, Some(scan_end - scan_start));
         }
         for start in &mut self.lines[suffix_index..] {
             *start = *start - old.len() + new.len();
