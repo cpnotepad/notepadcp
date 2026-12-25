@@ -342,6 +342,19 @@ impl Editor {
         else {
             return;
         };
+        // The older market 1.0.0 and untrusted third-party pure JSON actions keep
+        // their previous semantics. Only the exact newer reviewed package exposes this tool.
+        if matches!(
+            id,
+            "cpnotepad-json-tools.format" | "cpnotepad-json-tools.minify"
+        ) && self
+            .plugins
+            .commands()
+            .any(|c| c.host_tool && c.id == "cpnotepad-json-tools.settings")
+            && self.try_json_format(id)
+        {
+            return;
+        }
         if host {
             if !self.try_json_tool(id) && !self.try_converter_tool(id) && !self.try_export_tool(id)
             {

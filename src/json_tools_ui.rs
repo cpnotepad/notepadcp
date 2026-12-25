@@ -5,7 +5,7 @@ use notepadcp_plugins::{json_schema_tools as schema, json_suite as j};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeSet, ops::Range, path::Path, sync::mpsc, time::Duration};
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
     descending: bool,
@@ -13,8 +13,29 @@ struct Saved {
     show_paths: bool,
     validate_on_open: bool,
     associations: Vec<(String, Value)>,
+    hard_tabs: bool,
+    indent_width: usize,
+    compact_spaces: bool,
 }
-
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            descending: false,
+            recursive: false,
+            show_paths: false,
+            validate_on_open: false,
+            associations: vec![],
+            hard_tabs: false,
+            indent_width: 2,
+            compact_spaces: false,
+        }
+    }
+}
+#[derive(Clone)]
+struct Diagnostic {
+    message: String,
+    location: Option<(u64, u64, usize, usize, usize)>, // tab,revision,byte,line,column
+}
 #[derive(Default)]
 pub struct JsonToolsState {
     mode: String,
@@ -28,7 +49,10 @@ pub struct JsonToolsState {
     filename: String,
     descending: bool,
     recursive: bool,
-    history: Vec<String>,
+    history: Vec<Diagnostic>,
+    hard_tabs: bool,
+    indent_width: usize,
+    compact_spaces: bool,
     associations: Vec<(String, Value)>,
     show_paths: bool,
     validate_on_open: bool,
@@ -43,6 +67,7 @@ impl JsonToolsState {
             return;
         }
         self.loaded = true;
+        self.indent_width = 2;
         if !dir.is_absolute() {
             return;
         }
@@ -53,6 +78,9 @@ impl JsonToolsState {
                 self.recursive = saved.recursive;
                 self.show_paths = saved.show_paths;
                 self.validate_on_open = saved.validate_on_open;
+                self.hard_tabs = saved.hard_tabs;
+                self.indent_width = saved.indent_width.clamp(1, 8);
+                self.compact_spaces = saved.compact_spaces;
                 self.associations = saved
                     .associations
                     .into_iter()
@@ -73,6 +101,9 @@ impl JsonToolsState {
             show_paths: self.show_paths,
             validate_on_open: self.validate_on_open,
             associations: self.associations.clone(),
+            hard_tabs: self.hard_tabs,
+            indent_width: self.indent_width.clamp(1, 8),
+            compact_spaces: self.compact_spaces,
         };
         let data = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
         if data.len() > j::MAX_INPUT {
@@ -88,7 +119,27 @@ impl JsonToolsState {
         if self.history.len() >= 100 {
             self.history.remove(0);
         }
-        self.history.push(e);
+        self.history.push(Diagnostic {
+            message: e,
+            location: None,
+        });
+    }
+    fn located_error(&mut self, message: String, location: (u64, u64, usize, usize, usize)) {
+        self.status = message.clone();
+        if self
+            .history
+            .last()
+            .is_some_and(|d| d.message == message && d.location == Some(location))
+        {
+            return;
+        }
+        if self.history.len() >= 100 {
+            self.history.remove(0);
+        }
+        self.history.push(Diagnostic {
+            message,
+            location: Some(location),
+        });
     }
     fn set_tree(&mut self, nodes: Vec<j::Node>, source: Option<(u64, u64, usize)>) {
         self.nodes = nodes;
@@ -99,6 +150,84 @@ impl JsonToolsState {
     }
 }
 impl Editor {
+    /// Caller must restrict to trusted enabled built-in JsonTools native commands.
+    pub fn try_json_format(&mut self, id: &str) -> bool {
+        let pretty = match id {
+            "cpnotepad-json-tools.format" => true,
+            "cpnotepad-json-tools.minify" => false,
+            _ => return false,
+        };
+        if self.tab().read_only {
+            return true;
+        }
+        if self.tab().multi.active(self.doc()) {
+            self.notify("Select a single JSON range first");
+            return true;
+        }
+        self.json_tools.load(&self.dir);
+        let len = self.doc().selection().len();
+        if (if len == 0 {
+            self.doc().text().len()
+        } else {
+            len
+        }) > j::MAX_INPUT
+        {
+            self.notify("Input exceeds 1 MiB");
+            return true;
+        }
+        let (r, text) = self.json_input();
+        if text.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
+            self.notify(self.tr(
+                "没有可处理的 JSON，请先输入 JSON 内容。",
+                "No JSON to process. Enter a JSON value first.",
+            ));
+            return true;
+        }
+        let indent = if self.json_tools.hard_tabs {
+            "\t".into()
+        } else {
+            " ".repeat(self.json_tools.indent_width.clamp(1, 8))
+        };
+        match j::format_lexemes(
+            &text,
+            pretty.then_some(indent.as_str()),
+            self.json_tools.compact_spaces,
+        ) {
+            Ok(result) => {
+                if let Err(e) = self.json_output(result, false) {
+                    self.json_tools.error(e.clone());
+                    self.notify(e);
+                }
+            }
+            Err(e) => {
+                if let Ok(Some((detail, line, col, offset))) = j::syntax_location(&text) {
+                    self.record_json_syntax(detail, r.start + offset, line, col);
+                } else {
+                    self.json_tools.error(e.clone());
+                }
+                self.notify(e);
+            }
+        }
+        true
+    }
+    fn record_json_syntax(&mut self, message: String, at: usize, _line: usize, _column: usize) {
+        let absolute = self.doc().view_position(at);
+        let line = self.doc().line_index(absolute);
+        let col = self.doc().text()[self.doc().line_start(line)..absolute]
+            .chars()
+            .count()
+            + 1;
+        self.json_tools.located_error(
+            message,
+            (
+                self.tab().id,
+                self.doc().revision(),
+                absolute,
+                line + 1,
+                col,
+            ),
+        );
+    }
     pub fn cancel_json_tools_dialog(&mut self) {
         if self.json_tools.mode == "json-from-url" {
             // The bounded worker may still be running; keep its receiver to prevent
@@ -203,8 +332,7 @@ impl Editor {
         let (r, s) = self.json_input();
         let source = (self.tab().id, self.doc().revision(), r.start);
         if ini {
-            let data = j::pretty(&j::ini(&s)?)?;
-            self.json_tools.set_tree(j::tree(&data)?, None);
+            self.json_tools.set_tree(j::ini_tree(&s)?, Some(source));
         } else {
             self.json_tools.set_tree(j::tree(&s)?, Some(source));
         };
@@ -240,6 +368,7 @@ impl Editor {
                 let n = j::tree(self.doc().text())?;
                 let path = j::path_at(&n, self.doc().cursor())
                     .ok_or("Caret is not inside a JSON value")?;
+                self.json_tools.text = path.to_owned();
                 self.json_tools.status = if path.is_empty() {
                     "JSON Pointer: (root)".into()
                 } else {
@@ -289,17 +418,18 @@ impl Editor {
                 self.notify(format!("{count} JSON fragment(s) selected"));
                 Ok(())
             }
-            "check-syntax" => {
-                j::parse(&s)?;
-                self.notify(self.tr("JSON 语法有效", "JSON syntax is valid"));
-                Ok(())
-            }
-            "error-history" => {
-                let result = j::parse(&s);
-                if let Err(e) = result {
-                    self.json_tools.error(e)
+            "check-syntax" | "error-history" => {
+                if let Some((detail, line, col, offset)) = j::syntax_location(&s)? {
+                    self.record_json_syntax(detail.clone(), r.start + offset, line, col);
+                    if mode == "check-syntax" {
+                        self.notify(detail);
+                    }
                 } else {
-                    self.json_tools.status = "Current JSON syntax is valid".into()
+                    let status = self.tr("JSON 语法有效", "JSON syntax is valid");
+                    self.json_tools.status = status.into();
+                    if mode == "check-syntax" {
+                        self.notify(status);
+                    }
                 }
                 Ok(())
             }
@@ -508,9 +638,23 @@ impl Editor {
         let mut run = false;
         let mut close = false;
         let mut jump = None;
+        let mut error_jump = None;
         match mode.as_str() {
             "tree" | "path-at-caret" | "ini-tree" => {
                 let state = &mut self.json_tools;
+                if mode == "path-at-caret" {
+                    ui.row().w_fill().gap(4).children(|ui| {
+                        ui.text_input(&mut state.text).w_fill().read_only();
+                        if ui
+                            .button(tr("复制路径", "Copy path"))
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            ui.copy_text(&state.text);
+                        }
+                    });
+                }
                 ui.row().w_fill().children(|ui| {
                     if ui
                         .button(tr("全部折叠", "Collapse all"))
@@ -540,13 +684,6 @@ impl Editor {
                     ui.text(format!("{} {}", state.nodes.len(), tr("节点", "nodes")))
                         .muted();
                 });
-                if mode == "ini-tree" {
-                    ui.text(tr(
-                        "INI 解析树（不支持定位到原始文本）",
-                        "Parsed INI tree (no source navigation)",
-                    ))
-                    .muted();
-                }
                 let mut shown = Vec::new();
                 for (i, n) in state.nodes.iter().enumerate() {
                     if n.parent.is_none() || n.parent.is_some_and(|p| state.expanded.contains(&p)) {
@@ -633,7 +770,20 @@ impl Editor {
                 }
                 ui.scroll().h(h).w_fill().scrollbar_gutter().children(|ui| {
                     for e in self.json_tools.history.iter().rev() {
-                        ui.text(e).w_fill().text_sm();
+                        let current = e.location.filter(|(tab, rev, _, _, _)| {
+                            *tab == self.tab().id && *rev == self.doc().revision()
+                        });
+                        ui.row().w_fill().gap(4).children(|ui| {
+                            if let Some((_, _, _, line, col)) = e.location {
+                                ui.text(format!("{line}:{col}")).mono().text_sm();
+                            }
+                            ui.text(&e.message).w_fill().text_sm();
+                            if let Some((_, _, at, _, _)) = current {
+                                if ui.button(tr("定位", "Go")).outline().small().clicked() {
+                                    error_jump = Some(at);
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -656,6 +806,9 @@ impl Editor {
                     self.json_tools.descending,
                     self.json_tools.recursive,
                     self.json_tools.validate_on_open,
+                    self.json_tools.hard_tabs,
+                    self.json_tools.indent_width,
+                    self.json_tools.compact_spaces,
                 );
                 ui.text(tr(
                     "本地保存的 JSON 工具设置",
@@ -684,11 +837,41 @@ impl Editor {
                         "Validate matching documents on open",
                     ),
                 );
+                ui.separator();
+                ui.checkbox(
+                    &mut self.json_tools.hard_tabs,
+                    tr("使用制表符缩进", "Indent with hard tabs"),
+                );
+                ui.text(tr("空格缩进宽度", "Space indentation width"));
+                ui.select(
+                    &mut self.json_tools.indent_width,
+                    &[
+                        (1, "1"),
+                        (2, "2"),
+                        (3, "3"),
+                        (4, "4"),
+                        (5, "5"),
+                        (6, "6"),
+                        (7, "7"),
+                        (8, "8"),
+                    ],
+                )
+                .disabled(self.json_tools.hard_tabs);
+                ui.checkbox(
+                    &mut self.json_tools.compact_spaces,
+                    tr(
+                        "压缩时保留逗号和冒号后的空格",
+                        "Keep spaces after commas and colons in compact output",
+                    ),
+                );
                 let after = (
                     self.json_tools.show_paths,
                     self.json_tools.descending,
                     self.json_tools.recursive,
                     self.json_tools.validate_on_open,
+                    self.json_tools.hard_tabs,
+                    self.json_tools.indent_width,
+                    self.json_tools.compact_spaces,
                 );
                 if before != after {
                     if let Err(e) = self.json_tools.save(&self.dir) {
@@ -697,6 +880,9 @@ impl Editor {
                             self.json_tools.descending,
                             self.json_tools.recursive,
                             self.json_tools.validate_on_open,
+                            self.json_tools.hard_tabs,
+                            self.json_tools.indent_width,
+                            self.json_tools.compact_spaces,
                         ) = before;
                         self.json_tools.error(e);
                     }
@@ -880,6 +1066,12 @@ impl Editor {
         ui.row().w_fill().justify_end().children(|ui| {
             close |= ui.button(tr("完成", "Done")).outline().clicked();
         });
+        if let Some(at) = error_jump {
+            let _ = self.doc_mut().set_selection(at, at);
+            self.tab_mut().reveal();
+            self.editor_focus();
+            close = true;
+        }
         if let Some(r) = jump {
             if let Some((id, revision, base)) = self.json_tools.source {
                 if self.tab().id == id && self.doc().revision() == revision {
@@ -967,6 +1159,79 @@ mod tests {
         assert_eq!(editor.json_tools.history.len(), 1);
         assert!(editor.try_json_tool("cpnotepad-json-tools.error-history"));
         assert_eq!(editor.modal, Modal::JsonTools);
+    }
+    #[test]
+    fn formatting_keeps_duplicate_keys_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        let input = "\u{feff}{\"x\":1e+3, \"x\":-0}";
+        editor.doc_mut().replace_range(0..0, input).unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        assert!(editor.try_json_format("cpnotepad-json-tools.format"));
+        assert!(editor.doc().text().starts_with('\u{feff}'));
+        assert_eq!(editor.doc().text().matches("\"x\"").count(), 2);
+        assert!(editor.doc().text().contains("1e+3"));
+        editor.doc_mut().undo();
+        assert_eq!(editor.doc().text(), input);
+    }
+    #[test]
+    fn offscreen_copy_path_and_error_navigation() {
+        use cpui::{Context, Offscreen};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.prefs.english = true;
+        let mut ctx = Context::new(editor.skin().ui);
+        ctx.set_window_focused(true);
+        let mut surface =
+            Offscreen::with_fonts(850., 640., 1., &crate::appearance_io::editor_fonts()).unwrap();
+        fn click(ctx: &mut Context, label: &str) {
+            let (node, _) = ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, item)| {
+                    item.label() == Some(label) && item.role() == cpui::accesskit::Role::Button
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert!(ctx.accessibility_action(cpui::accesskit::ActionRequest {
+                action: cpui::accesskit::Action::Click,
+                target_tree: cpui::accesskit::TreeId::ROOT,
+                target_node: node,
+                data: None
+            }));
+        }
+        let text = r#"{"a":[20]}"#;
+        editor.doc_mut().replace_range(0..0, text).unwrap();
+        let at = text.find("20").unwrap();
+        editor.doc_mut().set_selection(at, at).unwrap();
+        assert!(editor.try_json_tool("cpnotepad-json-tools.path-at-caret"));
+        for _ in 0..5 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        click(&mut ctx, "Copy path");
+        let copied = ctx.frame(&mut surface, &mut editor);
+        assert_eq!(copied.clipboard.as_deref(), Some("/a/0"));
+        click(&mut ctx, "Done");
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        let source = "{\n  \"a\": ]}";
+        editor
+            .doc_mut()
+            .replace_range(0..text.len(), source)
+            .unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        editor.try_json_tool("cpnotepad-json-tools.check-syntax");
+        editor.try_json_tool("cpnotepad-json-tools.error-history");
+        for _ in 0..5 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        click(&mut ctx, "Go");
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        assert_eq!(editor.doc().cursor(), source.find(']').unwrap());
+        assert_eq!(editor.modal, Modal::None);
     }
     #[test]
     fn persisted_settings_reject_oversized() {

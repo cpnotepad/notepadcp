@@ -24,6 +24,130 @@ pub fn pretty(v: &Value) -> Result<String> {
     Ok(s)
 }
 
+/// Format by changing only whitespace outside strings: preserves object ordering,
+/// duplicate keys, exact number spellings, and string escape spellings.
+pub fn format_lexemes(s: &str, indent: Option<&str>, compact_spaces: bool) -> Result<String> {
+    parse(s)?;
+    if indent.is_some_and(|i| i.len() > 8 || !i.bytes().all(|b| matches!(b, b' ' | b'\t'))) {
+        return Err("Invalid indentation".into());
+    }
+    let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+    let mut tokens: Vec<&str> = vec![];
+    let mut at = 0;
+    let bytes = s.as_bytes();
+    while at < bytes.len() {
+        let start = at;
+        match bytes[at] {
+            b' ' | b'\n' | b'\r' | b'\t' => {
+                at += 1;
+                continue;
+            }
+            b'{' | b'}' | b'[' | b']' | b':' | b',' => at += 1,
+            b'"' => {
+                at += 1;
+                while at < bytes.len() {
+                    let b = bytes[at];
+                    at += 1;
+                    if b == b'\\' {
+                        at += 1;
+                    } else if b == b'"' {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                while at < bytes.len()
+                    && !matches!(
+                        bytes[at],
+                        b' ' | b'\n' | b'\r' | b'\t' | b'{' | b'}' | b'[' | b']' | b':' | b','
+                    )
+                {
+                    at += 1;
+                }
+            }
+        }
+        tokens.push(&s[start..at]);
+    }
+    let mut out = String::new();
+    let mut depth = 0usize;
+    fn line(out: &mut String, indent: &str, depth: usize) -> Result<()> {
+        out.push('\n');
+        for _ in 0..depth {
+            out.push_str(indent);
+            if out.len() > MAX_INPUT {
+                return Err("Output exceeds 1 MiB".into());
+            }
+        }
+        Ok(())
+    }
+    for (i, t) in tokens.iter().copied().enumerate() {
+        let prev = i.checked_sub(1).and_then(|p| tokens.get(p)).copied();
+        let next = tokens.get(i + 1).copied();
+        match t {
+            "{" | "[" => {
+                out.push_str(t);
+                depth += 1;
+                if let Some(indent) = indent {
+                    if !matches!(next, Some("}" | "]")) {
+                        line(&mut out, indent, depth)?
+                    }
+                }
+            }
+            "}" | "]" => {
+                depth = depth.checked_sub(1).ok_or("Invalid JSON depth")?;
+                if let Some(indent) = indent {
+                    if !matches!(prev, Some("{" | "[")) {
+                        line(&mut out, indent, depth)?
+                    }
+                }
+                out.push_str(t);
+            }
+            "," => {
+                out.push(',');
+                if let Some(indent) = indent {
+                    line(&mut out, indent, depth)?
+                } else if compact_spaces {
+                    out.push(' ')
+                }
+            }
+            ":" => {
+                out.push(':');
+                if indent.is_some() || compact_spaces {
+                    out.push(' ')
+                }
+            }
+            _ => out.push_str(t),
+        }
+        limit(&out)?;
+    }
+    Ok(out)
+}
+/// Return strict JSON parser error with a UTF-8 byte position relative to input.
+pub fn syntax_location(s: &str) -> Result<Option<(String, usize, usize, usize)>> {
+    limit(s)?;
+    let bom = if s.starts_with('\u{feff}') { 3 } else { 0 };
+    let body = &s[bom..];
+    match serde_json::from_str::<Value>(body) {
+        Ok(_) => Ok(None),
+        Err(e) => {
+            let line = e.line().max(1);
+            let column = e.column().max(1);
+            let mut start = 0usize;
+            for _ in 1..line {
+                if let Some(n) = body[start..].find('\n') {
+                    start += n + 1
+                } else {
+                    break;
+                }
+            }
+            let mut offset = (start + column.saturating_sub(1)).min(body.len());
+            while !body.is_char_boundary(offset) {
+                offset -= 1
+            }
+            Ok(Some((e.to_string(), line, column, bom + offset)))
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Node {
     pub path: String,
@@ -377,24 +501,83 @@ pub fn unquote(s: &str) -> Result<String> {
         .ok_or("Expected a JSON string".into())
 }
 pub fn ini(s: &str) -> Result<Value> {
+    parse_ini(s).map(|r| r.0)
+}
+pub fn ini_tree(s: &str) -> Result<Vec<Node>> {
+    parse_ini(s).map(|r| r.1)
+}
+/// Conventional sections, equals/colon delimiters, and more-indented multiline values.
+/// The tree uses source byte positions, not locations in synthetic JSON.
+fn parse_ini(s: &str) -> Result<(Value, Vec<Node>)> {
     limit(s)?;
     let mut root = serde_json::Map::new();
     let mut section = String::new();
-    for (i, l) in s.lines().enumerate() {
-        let l = l.trim();
-        if l.is_empty() || l.starts_with([';', '#']) {
+    let mut nodes = vec![Node {
+        path: String::new(),
+        label: "$".into(),
+        range: 0..s.len(),
+        depth: 0,
+        parent: None,
+        expandable: true,
+    }];
+    let mut section_node = None;
+    let mut previous: Option<(String, usize, usize)> = None;
+    let mut offset = 0;
+    for (i, raw) in s.split_inclusive('\n').enumerate() {
+        let start = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let text = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if text.is_empty() || text.starts_with([';', '#']) {
+            previous = None;
             continue;
         }
-        if l.starts_with('[') && l.ends_with(']') {
-            section = l[1..l.len() - 1].trim().to_string();
-            if section.is_empty() {
-                return Err(format!("Empty section at line {}", i + 1));
+        if let Some((key, pi, old_indent)) = &previous {
+            if indent > *old_indent {
+                let map = if section.is_empty() {
+                    &mut root
+                } else {
+                    root.get_mut(&section)
+                        .and_then(Value::as_object_mut)
+                        .ok_or("Section conflicts with key")?
+                };
+                if let Some(Value::String(v)) = map.get_mut(key) {
+                    v.push('\n');
+                    v.push_str(text);
+                    nodes[*pi].range.end = start + line.len();
+                    nodes[*pi].label =
+                        format!("{key}: {:?}", v.chars().take(120).collect::<String>());
+                    if let Some(si) = section_node {
+                        let n: &mut Node = &mut nodes[si];
+                        n.range.end = start + line.len();
+                    }
+                    continue;
+                }
             }
-            root.entry(section.clone()).or_insert_with(|| json!({}));
+        }
+        if text.starts_with('[') && text.ends_with(']') {
+            section = text[1..text.len() - 1].trim().to_owned();
+            if section.is_empty() || root.contains_key(&section) {
+                return Err(format!("Empty or duplicate section at line {}", i + 1));
+            }
+            root.insert(section.clone(), json!({}));
+            let path = format!("/{}", section.replace('~', "~0").replace('/', "~1"));
+            section_node = Some(nodes.len());
+            nodes.push(Node {
+                path,
+                label: section.clone(),
+                range: start + indent..start + line.len(),
+                depth: 1,
+                parent: Some(0),
+                expandable: true,
+            });
+            previous = None;
         } else {
-            let (k, v) = l
-                .split_once('=')
+            let (k, v) = text
+                .split_once(['=', ':'])
                 .ok_or_else(|| format!("Expected key=value at line {}", i + 1))?;
+            let key = k.trim().to_owned();
             let map = if section.is_empty() {
                 &mut root
             } else {
@@ -402,14 +585,37 @@ pub fn ini(s: &str) -> Result<Value> {
                     .and_then(Value::as_object_mut)
                     .ok_or("Section conflicts with key")?
             };
-            let k = k.trim().to_string();
-            if k.is_empty() || map.contains_key(&k) {
+            if key.is_empty() || map.contains_key(&key) {
                 return Err(format!("Empty or duplicate key at line {}", i + 1));
             }
-            map.insert(k, json!(v.trim()));
+            let value = v.trim().to_owned();
+            map.insert(key.clone(), json!(value));
+            let parent = section_node.unwrap_or(0);
+            let path = format!(
+                "{}/{}",
+                nodes[parent].path,
+                key.replace('~', "~0").replace('/', "~1")
+            );
+            let idx = nodes.len();
+            nodes.push(Node {
+                path,
+                label: format!("{key}: {:?}", value.chars().take(120).collect::<String>()),
+                range: start + indent..start + line.len(),
+                depth: if section_node.is_some() { 2 } else { 1 },
+                parent: Some(parent),
+                expandable: false,
+            });
+            if let Some(si) = section_node {
+                let n: &mut Node = &mut nodes[si];
+                n.range.end = start + line.len();
+            }
+            previous = Some((key, idx, indent));
+        }
+        if nodes.len() > MAX_NODES {
+            return Err("INI tree size limit exceeded".into());
         }
     }
-    Ok(Value::Object(root))
+    Ok((Value::Object(root), nodes))
 }
 pub fn regex_matches(s: &str, pattern: &str) -> Result<Value> {
     limit(s)?;
@@ -500,8 +706,28 @@ mod tests {
         assert!(yaml(&json!({"a":[1,true]})).unwrap().contains("  - true"));
     }
     #[test]
+    fn formatting_preserves_lexemes_and_duplicate_keys() {
+        let s = r#"{"z":1e+03, "a":"\u0061","z":-0,"empty":[]}"#;
+        let compact = format_lexemes(s, None, false).unwrap();
+        assert_eq!(compact, r#"{"z":1e+03,"a":"\u0061","z":-0,"empty":[]}"#);
+        let pretty = format_lexemes(s, Some("\t"), false).unwrap();
+        assert!(pretty.contains("\n\t\"z\": 1e+03,"));
+        assert_eq!(format_lexemes(&pretty, None, false).unwrap(), compact);
+        assert!(format_lexemes(s, None, true).unwrap().contains(": "));
+        assert!(format_lexemes("{", None, false).is_err());
+        let error = syntax_location("{\n  \"β\": ]}").unwrap().unwrap();
+        assert_eq!(error.1, 2);
+        assert_eq!(&"{\n  \"β\": ]}"[error.3..error.3 + 1], "]");
+    }
+    #[test]
     fn ini_and_regex() {
         assert_eq!(ini("[x]\na=1").unwrap()["x"]["a"], "1");
+        let ini_src = "[s]\nkey: one\n  two\n; comment\nkey2=three\n";
+        assert_eq!(ini(ini_src).unwrap()["s"]["key"], "one\ntwo");
+        let tree = ini_tree(ini_src).unwrap();
+        let n = tree.iter().find(|n| n.path == "/s/key").unwrap();
+        assert_eq!(&ini_src[n.range.clone()], "key: one\n  two");
+        assert!(ini("[s]\n[s]\n").is_err());
         assert!(ini("a=1\na=2").is_err());
         let v = regex_matches("hé 42", r"(\d+)").unwrap();
         assert_eq!(v[0]["start"], 4);

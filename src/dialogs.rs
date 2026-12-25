@@ -341,7 +341,7 @@ impl Editor {
                 }
                 Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
                 Modal::Settings => Action::Wait,
-                Modal::JsonTools => {self.render_json_tools(ui); dismiss_button(ui, done)},
+                Modal::JsonTools => {self.render_json_tools(ui); Action::Wait},
                 Modal::ConverterTools => {self.render_converter_tools(ui); dismiss_button(ui, done)},
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
