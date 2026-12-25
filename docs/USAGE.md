@@ -123,6 +123,8 @@ In **Settings → Preferences → Miscellaneous**, choose whether to check the a
 
 By default, quitting NotepadCP keeps unsaved changes locally and restores them on the next normal launch without writing to the original files. If the original file can be verified unchanged, the restored edits stay linked to it and **Save** works as usual. If the file has changed, gone missing, or cannot be verified, the edits reopen as a separate recovered draft.
 
+When a recovered draft cannot be reattached to its original, choose a new filename for **Save a Copy** or export. The editor cannot safely distinguish the original from another location with the same filename. This restriction does not apply to a document opened from disk whose file identity is known.
+
 Turn off **Settings → Preferences → Session & backup → Keep unsaved drafts on exit** to get the Save / Discard / Cancel prompt again. Closing a tab still asks, and the editor also falls back to asking if it cannot keep every draft. Periodic crash recovery is a separate setting. `--no-session` skips draft recovery and uses the usual prompts.
 
 ## User-defined syntax highlighting

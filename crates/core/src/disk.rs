@@ -320,6 +320,17 @@ impl ProtectedExportFile {
         if protected_names_match(&self.path, &target)? {
             return Ok(true);
         }
+        // A detached draft has no trustworthy parent path or source identity.
+        // The user-selected parent can resolve a junction or a short spelling;
+        // do not follow the archived parent merely to compare it. Require a new
+        // leaf for an export until the original is explicitly verified again.
+        if self.original.is_none() && self.observed.is_none() {
+            if let (Some(source), Some(chosen)) = (self.path.file_name(), target.file_name()) {
+                if protected_names_match(Path::new(source), Path::new(chosen))? {
+                    return Ok(true);
+                }
+            }
+        }
         let identity = match file_id(&target) {
             Ok(identity) => identity,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -909,6 +920,39 @@ mod export_guard_tests {
         // Matching bytes are not a matching filesystem identity.
         assert!(!guard.conflicts(&unrelated).unwrap());
         assert_eq!(fs::read_to_string(alias).unwrap(), "private");
+    }
+
+    #[test]
+    fn detached_recovery_requires_an_unambiguous_new_export_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let unverified = dir.path().join("unverified-parent");
+        let detached = Document::restore(
+            Some(unverified.join("draft.txt")),
+            "recovered text".into(),
+            Encoding::Utf8,
+            crate::Eol::Lf,
+        )
+        .unwrap();
+        let same_leaf = dir.path().join("draft.txt");
+        assert!(matches!(
+            detached.save_copy(&same_leaf, None),
+            Err(CoreError::FileConflict(_))
+        ));
+        assert!(!unverified.exists());
+        assert!(!same_leaf.exists());
+        let copy = dir.path().join("export.txt");
+        detached.save_copy(&copy, None).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "recovered text");
+        assert!(detached.is_dirty());
+
+        // A verified document can still create a same-named copy elsewhere.
+        let other_dir = dir.path().join("other");
+        fs::create_dir(&other_dir).unwrap();
+        fs::write(&same_leaf, "original").unwrap();
+        let attached = Document::open(&same_leaf).unwrap();
+        let other = other_dir.join("draft.txt");
+        attached.save_copy(&other, None).unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "original");
     }
 
     #[cfg(windows)]

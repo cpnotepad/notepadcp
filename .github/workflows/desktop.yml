@@ -48,6 +48,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends desktop-file-utils libfontconfig1-dev libssl-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Select OpenSSL 3 for Ed25519 update metadata tests
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          if ! prefix="$(brew --prefix openssl@3)" || [[ ! -x "$prefix/bin/openssl" ]]; then
+            brew install openssl@3
+            prefix="$(brew --prefix openssl@3)"
+          fi
+          "$prefix/bin/openssl" version | grep -E '^OpenSSL 3\.'
+          printf '%s\n' "$prefix/bin" >> "$GITHUB_PATH"
       - name: Rust toolchain
         env:
           RUST_TARGET: ${{ matrix.target }}
