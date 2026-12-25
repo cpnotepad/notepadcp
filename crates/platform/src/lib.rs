@@ -572,7 +572,51 @@ fn watch_mount_is_local(path: &Path) -> bool {
     found
 }
 
-fn safe_local_file(path: &Path, _fixed_only: bool) -> bool {
+fn safe_local_file(path: &Path, fixed_only: bool) -> bool {
+    safe_local_kind(path, fixed_only, false)
+}
+/// Strict data-import guards for user-selected local folders/files, including each parent.
+pub fn safe_import_directory(path: &Path) -> bool {
+    plugin_mount(path) && safe_local_kind(path, false, true)
+}
+pub fn safe_plugin_file(path: &Path) -> bool {
+    plugin_mount(path) && safe_local_kind(path, false, false)
+}
+fn plugin_mount(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return watch_mount_is_local(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+        let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut v = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: NUL-terminated path, struct initialized only on success.
+        return unsafe {
+            libc::statfs(c.as_ptr(), v.as_mut_ptr()) == 0
+                && (v.assume_init().f_flags & libc::MNT_LOCAL as u32) != 0
+        };
+    }
+    #[cfg(windows)]
+    {
+        true
+    } // drive type and every reparse attribute are checked below.
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+fn safe_local_kind(path: &Path, _fixed_only: bool, directory: bool) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return false;
@@ -621,7 +665,12 @@ fn safe_local_file(path: &Path, _fixed_only: bool) -> bool {
             return false;
         };
         if meta.file_type().is_symlink()
-            || (index == 0 && !meta.is_file())
+            || (index == 0
+                && if directory {
+                    !meta.is_dir()
+                } else {
+                    !meta.is_file()
+                })
             || (index != 0 && !meta.is_dir())
         {
             return false;

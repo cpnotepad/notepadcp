@@ -52,7 +52,7 @@ impl Resolver for PublicDns {
         Ok(answers)
     }
 }
-fn endpoint(url: &str) -> Result<Uri, String> {
+pub(crate) fn endpoint(url: &str) -> Result<Uri, String> {
     if url.len() > 2048
         || url.contains(['#', '\\'])
         || url.chars().any(|c| c.is_control() || c.is_whitespace())

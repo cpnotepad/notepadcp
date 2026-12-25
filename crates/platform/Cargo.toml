@@ -15,6 +15,7 @@ windows-sys = { version = "0.61", features = [
 unicode-segmentation = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]

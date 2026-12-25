@@ -34,6 +34,9 @@ pub enum Picker {
     SaveAs,
     SaveCopy,
     Export,
+    JsonFiles,
+    JsonFolder,
+    JsonSchema,
     Rename,
     Plugin,
     Program,
@@ -48,7 +51,13 @@ impl Editor {
         // A cancelled export must never consume an old native picker result
         // after a later invocation has prepared a different source snapshot.
         let export_key = format!("{DIALOG}-export-{}", self.export_tools.generation());
-        let dialog_key = if picker == Picker::Export {
+        let json_key = format!("{DIALOG}-json-{}", self.json_tools.picker_generation);
+        let dialog_key = if matches!(
+            picker,
+            Picker::JsonFolder | Picker::JsonFiles | Picker::JsonSchema
+        ) {
+            json_key.as_str()
+        } else if picker == Picker::Export {
             export_key.as_str()
         } else {
             DIALOG
@@ -63,6 +72,14 @@ impl Editor {
                 Picker::SearchRoot => FileDialog::open_folder()
                     .title(self.tr("选择查找目录", "Choose search directory")),
                 Picker::Export => self.export_dialog(),
+                Picker::JsonFiles => FileDialog::open_files()
+                    .title(self.tr("选择 JSON 文件", "Choose JSON files"))
+                    .filter("JSON", &["json"]),
+                Picker::JsonFolder => FileDialog::open_folder()
+                    .title(self.tr("选择本地 JSON 目录", "Choose local JSON folder")),
+                Picker::JsonSchema => FileDialog::open_file()
+                    .title(self.tr("选择 JSON Schema", "Choose JSON Schema"))
+                    .filter("JSON", &["json"]),
                 Picker::SaveAs => FileDialog::save_file()
                     .title(self.tr("另存为", "Save As"))
                     .file_name(self.tab().name.clone()),
@@ -123,6 +140,10 @@ impl Editor {
                             self.remember_picker_directory(&p);
                         }
                     }
+                } else if picker == Picker::JsonFiles {
+                    self.picker = None;
+                    self.pending_picker = false;
+                    self.finish_json_picker(picker, paths);
                 } else if let Some(path) = paths.into_iter().next() {
                     self.picked(ui, path);
                 } else {
@@ -530,6 +551,9 @@ impl Editor {
                     ),
                 }
                 self.prompt(Modal::Run);
+            }
+            Picker::JsonFiles | Picker::JsonFolder | Picker::JsonSchema => {
+                self.finish_json_picker(picker, vec![path])
             }
             Picker::Export => self.finish_export_save(path),
             Picker::SaveAs => self.save_destination(ui, path, false),
@@ -1042,6 +1066,7 @@ impl Editor {
         let reopen = match self.picker {
             Some(Picker::Program) => Modal::Run,
             Some(Picker::Plugin) => Modal::Plugins,
+            Some(Picker::JsonFiles | Picker::JsonFolder | Picker::JsonSchema) => Modal::JsonTools,
             _ => Modal::None,
         };
         self.picker = None;

@@ -2,6 +2,7 @@
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
 pub mod json_https;
+pub mod json_import;
 pub mod json_schema_tools;
 pub mod json_suite;
 mod markdown;

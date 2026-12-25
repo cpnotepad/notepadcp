@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Original bounded JSON editor tools; never resolve external schema references.
 use serde_json::{json, Value};
-use std::{io::Read, ops::Range, path::Path};
+use std::{ops::Range, path::Path};
 pub const MAX_INPUT: usize = 1024 * 1024;
 pub const MAX_NODES: usize = 20_000;
 pub const MAX_FRAGMENTS: usize = 2048;
@@ -649,22 +649,10 @@ pub fn regex_matches(s: &str, pattern: &str) -> Result<Value> {
     Ok(Value::Array(out))
 }
 pub fn read_json_file(p: &Path) -> Result<Value> {
-    if !p.is_absolute()
-        || (p.to_string_lossy().starts_with("\\\\") || p.to_string_lossy().starts_with("//"))
-    {
-        return Err("An absolute local path is required".into());
-    }
-    let metadata = std::fs::metadata(p).map_err(|e| e.to_string())?;
-    if !metadata.is_file() || metadata.len() > MAX_INPUT as u64 {
-        return Err("A regular JSON file of at most 1 MiB is required".into());
-    }
-    let mut s = String::new();
-    std::fs::File::open(p)
-        .map_err(|e| e.to_string())?
-        .take((MAX_INPUT + 1) as u64)
-        .read_to_string(&mut s)
-        .map_err(|e| e.to_string())?;
-    parse(&s)
+    crate::json_import::from_paths(&[p.to_path_buf()])?
+        .as_array_mut()
+        .and_then(|v| v.pop())
+        .ok_or_else(|| "No JSON file selected".into())
 }
 
 #[cfg(test)]

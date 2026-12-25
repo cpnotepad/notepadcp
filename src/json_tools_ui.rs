@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: MIT
-use crate::app::{Editor, Modal};
+use crate::{
+    app::{Editor, Modal},
+    files::Picker,
+};
 use cpui::Ui;
 use notepadcp_plugins::{json_schema_tools as schema, json_suite as j};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeSet, ops::Range, path::Path, sync::mpsc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
@@ -61,6 +71,12 @@ pub struct JsonToolsState {
     fetch_job: Option<mpsc::Receiver<Result<Value, String>>>,
     fetched: Option<String>,
     discard_fetch: bool,
+    fetch_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) picker_generation: u64,
+    picked_files: Vec<PathBuf>,
+    folder_input: String,
+    folder_recursive: bool,
+    import_folder: bool,
 }
 impl JsonToolsState {
     fn load(&mut self, dir: &Path) {
@@ -293,11 +309,67 @@ impl Editor {
             ),
         );
     }
+    fn pick_json_input(&mut self, kind: Picker) {
+        if self.picker.is_none() {
+            self.json_tools.picker_generation = self.json_tools.picker_generation.wrapping_add(1);
+            self.pick(kind);
+        }
+    }
+    pub fn finish_json_picker(&mut self, kind: Picker, paths: Vec<PathBuf>) {
+        let command = match kind {
+            Picker::JsonSchema => match self.json_tools.mode.as_str() {
+                "schema-validate" => "cpnotepad-json-tools.schema-validate",
+                "schema-associate" => "cpnotepad-json-tools.schema-associate",
+                _ => return,
+            },
+            Picker::JsonFolder | Picker::JsonFiles if self.json_tools.mode == "json-from-files" => {
+                "cpnotepad-json-tools.json-from-files"
+            }
+            _ => return,
+        };
+        if !self
+            .plugins
+            .commands()
+            .any(|c| c.host_tool && c.id == command)
+        {
+            return;
+        }
+        if paths.is_empty() || paths.len() > 32 {
+            self.json_tools.error("Choose 1–32 files".into());
+        } else {
+            match kind {
+                Picker::JsonFiles => {
+                    self.json_tools.import_folder = false;
+                    self.json_tools.picked_files = paths;
+                    self.json_tools.text.clear();
+                }
+                Picker::JsonFolder | Picker::JsonSchema => {
+                    if let Some(s) = paths[0].to_str() {
+                        if kind == Picker::JsonFolder {
+                            self.json_tools.folder_input = s.into();
+                            self.json_tools.import_folder = true;
+                            self.json_tools.pattern = "*.json".into();
+                        } else {
+                            self.json_tools.text = s.into();
+                        }
+                    } else {
+                        self.json_tools
+                            .error("The folder/schema path cannot be represented here".into());
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.prompt(Modal::JsonTools);
+    }
     pub fn cancel_json_tools_dialog(&mut self) {
         if self.json_tools.mode == "json-from-url" {
             // The bounded worker may still be running; keep its receiver to prevent
             // repeatedly dismissing/reopening from creating unlimited requests.
             self.json_tools.discard_fetch = true;
+            if let Some(flag) = self.json_tools.fetch_cancel.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
             self.json_tools.fetched = None;
             self.json_tools.text.clear();
         }
@@ -534,27 +606,28 @@ impl Editor {
                 self.json_output(j::pretty(&v)?, true)
             }
             "json-from-files" => {
-                let paths = self
-                    .json_tools
-                    .text
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>();
-                if paths.is_empty() || paths.len() > 32 {
-                    return Err("Enter 1–32 file paths separated by semicolons".into());
-                }
-                let mut values = Vec::new();
-                let mut size = 0usize;
-                for path in paths {
-                    let v = j::read_json_file(Path::new(path))?;
-                    size = size.saturating_add(v.to_string().len());
-                    if size > j::MAX_INPUT {
-                        return Err("Combined JSON exceeds 1 MiB".into());
-                    }
-                    values.push(v);
-                }
-                self.json_output(j::pretty(&Value::Array(values))?, true)
+                let data = if self.json_tools.import_folder {
+                    let glob = self.json_tools.pattern.trim();
+                    notepadcp_plugins::json_import::from_folder(
+                        Path::new(&self.json_tools.folder_input),
+                        if glob.is_empty() { "*.json" } else { glob },
+                        self.json_tools.folder_recursive,
+                    )?
+                } else {
+                    let files: Vec<PathBuf> = if self.json_tools.picked_files.is_empty() {
+                        self.json_tools
+                            .text
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    } else {
+                        self.json_tools.picked_files.clone()
+                    };
+                    notepadcp_plugins::json_import::from_paths(&files)?
+                };
+                self.json_output(j::pretty(&data)?, true)
             }
             "schema-validate" => {
                 let value = j::parse(&s)?;
@@ -658,6 +731,12 @@ impl Editor {
         self.cancel_json_tools_dialog();
         self.json_tools.load(&self.dir);
         self.json_tools.mode = mode.into();
+        if mode == "json-from-files" {
+            self.json_tools.picked_files.clear();
+            self.json_tools.folder_input.clear();
+            self.json_tools.folder_recursive = false;
+            self.json_tools.import_folder = false;
+        }
         self.json_tools.status.clear();
         if self.tab().multi.active(self.doc()) && mode != "select-fragments" {
             self.notify("Select a single JSON range first");
@@ -1033,7 +1112,14 @@ impl Editor {
                         .placeholder("*.json");
                 }
                 ui.text(tr("Schema JSON 文件完整路径", "Full path to schema JSON"));
-                ui.text_input(&mut self.json_tools.text).w_fill();
+                ui.row().w_fill().gap(6).children(|ui| {
+                    ui.text_input(&mut self.json_tools.text)
+                        .w_fill()
+                        .max_length(4096);
+                    if ui.button(tr("浏览…", "Browse…")).outline().clicked() {
+                        self.pick_json_input(Picker::JsonSchema);
+                    }
+                });
                 if mode == "schema-validate" {
                     ui.text(tr(
                         "留空使用已关联的文件名模式。",
@@ -1078,9 +1164,71 @@ impl Editor {
                     .clicked();
             }
             "json-from-files" => {
-                ui.text(tr("输入明确选择的 JSON 文件完整路径，以分号分隔。仅普通 UTF-8 文件，每个及合计最多 1 MiB。","Enter explicitly chosen JSON file paths separated by semicolons. Regular UTF-8 files only; 1 MiB each and combined."));
-                ui.text_input(&mut self.json_tools.text).w_fill();
-                run = ui.button(tr("读取文件", "Read files")).primary().clicked();
+                ui.row().w_fill().gap(6).children(|ui| {
+                    if ui
+                        .button(tr("选择文件…", "Choose files…"))
+                        .outline()
+                        .clicked()
+                    {
+                        self.pick_json_input(Picker::JsonFiles);
+                    }
+                    if ui
+                        .button(tr("选择文件夹…", "Choose folder…"))
+                        .outline()
+                        .clicked()
+                    {
+                        self.pick_json_input(Picker::JsonFolder);
+                    }
+                });
+                if self.json_tools.import_folder {
+                    ui.text(tr(
+                        "只读取所选目录内匹配的 JSON 文件。",
+                        "Only matching JSON files in the chosen folder will be read.",
+                    ))
+                    .muted();
+                    ui.text_input(&mut self.json_tools.folder_input)
+                        .w_fill()
+                        .max_length(4096);
+                    ui.text_input(&mut self.json_tools.pattern)
+                        .w_fill()
+                        .placeholder("*.json")
+                        .max_length(180);
+                    ui.checkbox(
+                        &mut self.json_tools.folder_recursive,
+                        tr("包括子目录", "Include subfolders"),
+                    );
+                } else if !self.json_tools.picked_files.is_empty() {
+                    ui.text(format!(
+                        "{}: {}",
+                        tr("已选文件", "Selected files"),
+                        self.json_tools.picked_files.len()
+                    ))
+                    .font_medium();
+                    for path in self.json_tools.picked_files.iter().take(4) {
+                        ui.text(path.file_name().unwrap_or_default().to_string_lossy())
+                            .truncate()
+                            .text_sm();
+                    }
+                    if ui
+                        .button(tr("清除选择", "Clear selection"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        self.json_tools.picked_files.clear();
+                    }
+                } else {
+                    ui.text(tr(
+                        "也可以手动输入完整文件路径，每行一个。",
+                        "Or enter one full file path per line.",
+                    ))
+                    .muted();
+                    ui.textarea(&mut self.json_tools.text)
+                        .w_fill()
+                        .multiline(3)
+                        .max_length(8192);
+                }
+                run = ui.button(tr("读取 JSON", "Read JSON")).primary().clicked();
             }
             "json-from-url" => {
                 ui.text(tr("仅 HTTPS 公共地址，明确点击后才发起请求。不发送编辑内容或凭据。", "Public HTTPS URL only. A request is sent only after clicking Fetch; no editor contents or credentials are sent.")).muted();
@@ -1121,8 +1269,15 @@ impl Editor {
                         }
                     }
                 }
-                ui.text_input(&mut self.json_tools.text)
+                ui.text(tr(
+                    "每行一个 URL，最多 8 个；多个结果按输入顺序放进数组。",
+                    "One URL per line, up to 8. Batch results retain input order.",
+                ))
+                .text_sm();
+                ui.textarea(&mut self.json_tools.text)
                     .w_fill()
+                    .multiline(3)
+                    .max_length(16384)
                     .placeholder("https://example.com/data.json");
                 if ui
                     .button(tr("获取 JSON", "Fetch JSON"))
@@ -1133,18 +1288,44 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    let url = std::mem::take(&mut self.json_tools.text);
+                    let urls: Vec<String> = std::mem::take(&mut self.json_tools.text)
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    let stop = Arc::new(AtomicBool::new(false));
+                    self.json_tools.fetch_cancel = Some(stop.clone());
                     self.json_tools.fetched = None;
                     self.json_tools.discard_fetch = false;
                     let (tx, rx) = mpsc::channel();
-                    if url.len() > 2048 || !url.starts_with("https://") {
+                    if urls.is_empty()
+                        || urls.len() > 8
+                        || urls
+                            .iter()
+                            .any(|url| url.len() > 2048 || !url.starts_with("https://"))
+                    {
                         self.json_tools.status =
                             tr("必须使用 HTTPS URL。", "An HTTPS URL is required.").into();
                     } else {
                         self.json_tools.status = tr("请求中…", "Fetching…").into();
                         match std::thread::Builder::new().name("json-fetch".into()).spawn(
                             move || {
-                                let _ = tx.send(notepadcp_plugins::json_https::fetch(&url));
+                                let result =
+                                    notepadcp_plugins::json_import::from_urls(&urls, &stop)
+                                        .and_then(|mut value| {
+                                            if urls.len() == 1 {
+                                                value
+                                                    .as_array_mut()
+                                                    .and_then(|a| a.pop())
+                                                    .ok_or_else(|| {
+                                                        "Missing JSON response".to_string()
+                                                    })
+                                            } else {
+                                                Ok(value)
+                                            }
+                                        });
+                                let _ = tx.send(result);
                             },
                         ) {
                             Ok(_) => {
@@ -1420,6 +1601,29 @@ mod tests {
         }
         assert_eq!(editor.doc().cursor(), source.find(']').unwrap());
         assert_eq!(editor.modal, Modal::None);
+    }
+    #[test]
+    fn reviewed_file_picker_retains_native_paths_and_requires_read_button() {
+        let root = tempfile::tempdir().unwrap();
+        let mut e = Editor::open(root.path().join("prefs"), true, vec![]);
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("official-plugins/packages/cpnotepad-json-tools.json");
+        e.plugins.install(&package, &e.dir.join("plugins")).unwrap();
+        let p = root.path().join("中文 ; a.json");
+        let q = root.path().join("b.json");
+        std::fs::write(&p, "[1,2]").unwrap();
+        std::fs::write(&q, "true").unwrap();
+        e.plugin_command("cpnotepad-json-tools.json-from-files");
+        assert_eq!(e.modal, Modal::JsonTools);
+        let before = e.tabs.len();
+        e.finish_json_picker(Picker::JsonFiles, vec![p.clone(), q.clone()]);
+        assert_eq!(before, e.tabs.len());
+        assert_eq!(e.json_tools.picked_files, vec![p, q]);
+        e.json_action("json-from-files").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(e.doc().text()).unwrap(),
+            serde_json::json!([[1, 2], true])
+        );
     }
     #[test]
     fn persisted_settings_reject_oversized() {
