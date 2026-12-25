@@ -29,7 +29,9 @@ and Incompatible packages, with search and a detail pane. Enable, disable or
 uninstall installed packages; marketplace updates require exact-byte review and
 atomically replace the checked older manifest. Local JSON install never
 overwrites existing files. The verified publisher symbol uses only the
-reviewed registry and exact artifact identity, not self-declared author text.
+exact bundled/reviewed artifact identity or the reviewed registry digest, not
+self-declared author text. A local copy of the exact JSON Tools package pinned
+in this build receives the same symbol offline, but remains removable.
 During pre-release development, earlier preview manifest formats are not
 supported. Rebuild using the [current template](https://github.com/cpnotepad/plugin-template).
 The editor leaves existing manifests and documents untouched.

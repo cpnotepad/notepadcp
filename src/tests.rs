@@ -5602,6 +5602,15 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
             .unwrap()
             .verified_publisher()
     );
+    let pinned = s.app.market.rows(&s.app.plugins)[1]
+        .iter()
+        .find(|r| r.id() == "cpnotepad-json-tools")
+        .unwrap()
+        .clone();
+    let mut offline = pinned;
+    offline.entry = None;
+    assert!(offline.verified_publisher());
+    assert!(!offline.installed.unwrap().builtin);
     // A built-in never has a trash button, even though it has the verified badge.
     let builtin_ids: Vec<_> = s
         .app

@@ -60,9 +60,14 @@ impl Row {
     }
     /// A bundled plugin is trusted by its embedded bytes. An installed local
     /// manifest may claim the same ID/name, but receives the badge only if
-    /// its exact bytes match the reviewed owner-controlled registry artifact.
+    /// its exact bytes match the reviewed first-party artifact pinned in this build
+    /// or the reviewed owner-controlled registry artifact.
     pub fn verified_publisher(&self) -> bool {
-        if self.installed.as_ref().is_some_and(|p| p.builtin) {
+        if self
+            .installed
+            .as_ref()
+            .is_some_and(|p| p.reviewed_first_party)
+        {
             return true;
         }
         self.entry.as_ref().is_some_and(|e| {

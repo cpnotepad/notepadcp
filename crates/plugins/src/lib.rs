@@ -30,6 +30,8 @@ const MAX_RANGES: usize = 100_000;
 const CORE: &str = include_str!("../../../plugins/notepadcp-core-themes.json");
 const THEMES: &str = include_str!("../../../plugins/notepadcp-themes.json");
 const SYNTAX: &str = include_str!("../../../plugins/notepadcp-syntax.json");
+const REVIEWED_JSON_TOOLS: &[u8] =
+    include_bytes!("../../../official-plugins/packages/cpnotepad-json-tools.json");
 const TEXT_TOOLS: &str = include_str!("../../../plugins/notepadcp-text-tools.json");
 // All targets, including portable/PE, carry these manifests inside the executable.
 const OFFICIAL: [&str; 7] = [
@@ -297,11 +299,8 @@ impl Manifest {
             if command.host_tool() || command.builtin_transform() {
                 // IDs/owner claims cannot grant filesystem, clipboard, picker or transport access.
                 // Recognize the exact bundled bytes or the reviewed, pinned first-party JSON package.
-                let official = OFFICIAL.iter().any(|s| s.as_bytes() == bytes)
-                    || bytes
-                        == include_bytes!(
-                            "../../../official-plugins/packages/cpnotepad-json-tools.json"
-                        );
+                let official =
+                    OFFICIAL.iter().any(|s| s.as_bytes() == bytes) || bytes == REVIEWED_JSON_TOOLS;
                 if !official || !command.id.starts_with(&format!("{}.", m.id)) {
                     return Err(error(
                         "native tool operations require the exact reviewed first-party package",
@@ -341,6 +340,7 @@ pub struct PluginInfo {
     pub permissions: BTreeSet<String>,
     pub enabled: bool,
     pub builtin: bool,
+    pub reviewed_first_party: bool,
     pub executes_wasm: bool,
     pub fingerprint: String,
     pub sha256: String,
@@ -379,6 +379,10 @@ impl PluginInfo {
             permissions: manifest.permissions.iter().cloned().collect(),
             enabled,
             builtin,
+            reviewed_first_party: builtin || {
+                static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                DIGEST.get_or_init(|| artifact_sha256(REVIEWED_JSON_TOOLS)) == &sha256
+            },
             executes_wasm: manifest.executes_wasm(),
             fingerprint,
             sha256,
