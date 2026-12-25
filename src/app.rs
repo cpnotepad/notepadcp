@@ -196,6 +196,7 @@ pub struct Editor {
     pub sync_horizontal_scroll: bool,
     pub icons: Icons,
     pub plugins: PluginManager,
+    pub market: crate::marketplace::Market,
     pub(crate) user_languages: crate::user_languages::UserLanguages,
     pub prefs: Preferences,
     pub updates: crate::updates::Updates,
@@ -324,6 +325,7 @@ impl Editor {
             sync_horizontal_scroll: false,
             icons: Icons::new(),
             plugins,
+            market: Default::default(),
             user_languages,
             prefs,
             updates: crate::updates::Updates::new(&dir),
@@ -728,6 +730,7 @@ impl App for Editor {
         self.update_appearance(ui);
         self.poll_files(ui);
         self.tick_updates(ui);
+        self.tick_market(ui);
         if self.close_request {
             self.close_request = false;
             if self.modal == Modal::Settings {

@@ -16,7 +16,7 @@ the HWND, Scintilla and Win32 glue.
 | setInfo, beNotified, messageProc, NPPN_READY | No callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
 | Docking windows, settings, COM / Win32, file and network APIs | No portable equivalent. Port the pure transformation first. |
 | Lexilla lexer provider | Use declarative lexical rules for supported keywords, comments and strings. Native lexers are not loaded. |
-| Plugins Admin | Install, enable, disable and uninstall a local JSON. No online marketplace, DLL installation or automatic updating. |
+| Plugins Admin | Reviewed JSON marketplace plus local install, enable, disable, explicit updates and uninstall. No DLL loading or automatic install/update. |
 
 Use data for themes, syntax rules and fixed text transformations. Wasm is
 optional for a custom transformation. All contributions can live in one
@@ -43,8 +43,7 @@ NotepadCP, open Plugins Admin, choose **Install JSON manifest**, and select that
 file. Select `hello 世界 🙂`, then invoke **Uppercase ASCII** from Plugins.
 Expected output: `HELLO 世界 🙂`. Undo restores the original text in a single
 step. Disable the plugin and check the command disappears. Restart, enable, and
-verify again. To update an installed plugin, uninstall it before installing a
-new revision with the same stable IDs.
+verify again. Local JSON installs cannot overwrite existing plugins. Marketplace updates can replace a reviewed, compatible newer manifest with stable IDs after explicit permission.
 
 ## ABI and manifest
 
@@ -65,7 +64,7 @@ Use `format: "notepadcp-plugin"` and include `"commands"` in `permissions`.
 The manifest may have up to 32 commands. At least one action must be
 `{"op":"wasm","export":"upper_ascii"}` to include a module. See the
 [plugin format](plugins.md) for allowable combinations, IDs and file limits.
-External files, archives and URLs are not resolved.
+No external file, archive or URL is resolved by a command. The market client separately downloads only approved single-file manifests.
 
 The host accepts only import-free modules without a start function. Limits:
 64 KiB binary, 256 KiB manifest, 2 MiB guest linear memory, 1,024 table entries,

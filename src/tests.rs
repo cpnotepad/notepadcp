@@ -5402,3 +5402,204 @@ fn markdown_presets_roundtrip_in_sessions_and_recovered_cleanly_without_changing
     assert_eq!(fs::read_to_string(&notes).unwrap(), "Original notes\n");
     assert_eq!(fs::read_to_string(&legacy).unwrap(), "# Older session\n");
 }
+
+#[test]
+fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
+    use crate::marketplace::Tab;
+    use notepadcp_plugins::market::Catalog;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    fn click_label(s: &mut Desktop, label: &str) {
+        s.settle();
+        let (id, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some(label) && n.role() == cpui::accesskit::Role::Button)
+            .unwrap_or_else(|| panic!("missing button {label}"));
+        assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+            action: cpui::accesskit::Action::Click,
+            target_tree: cpui::accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        }));
+        s.settle();
+    }
+    let mut s = Desktop::new(1100., 760.);
+    s.app.prefs.english = true;
+    s.app.select_family("modern", false);
+    s.app.apply_settings();
+    let packages =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("official-plugins/packages");
+    let mut entries = Vec::new();
+    for name in [
+        "cpnotepad-converter",
+        "cpnotepad-export-tools",
+        "cpnotepad-json-tools",
+        "cpnotepad-mime-tools",
+    ] {
+        let bytes = fs::read(packages.join(format!("{name}.json"))).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let version = manifest["version"].as_str().unwrap();
+        entries.push(json!({"id":name,"name":manifest["name"],"owner":"cpnotepad","official":true,"description":"Portable text transformation","license":"MIT","version":version,"sdk":1,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":format!("https://github.com/cpnotepad/{name}/releases/download/v{version}/{name}.json"),"size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"status":"active"}));
+        s.app.market.fixtures.insert(name.into(), bytes);
+    }
+    entries.push(json!({"id":"thirdparty-future","name":"Future plugin","owner":"thirdparty","official":false,"description":"Requires newer SDK","license":"MIT","version":"1.0.0","sdk":2,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":"https://github.com/thirdparty/plugin/releases/download/v1.0.0/thirdparty-future.json","size":1,"sha256":"0".repeat(64),"status":"active"}));
+    let catalog =
+        Catalog::parse(&serde_json::to_vec(&json!({"schema":1,"plugins":entries})).unwrap())
+            .unwrap();
+    s.app.market.catalog = Some(catalog.clone());
+    s.app.prompt(Modal::Plugins);
+    s.settle();
+    assert_eq!(
+        s.app.market.rows(&s.app.plugins).map(|v| v.len()),
+        [4, 4, 1]
+    );
+    assert!(
+        s.app.market.rows(&s.app.plugins)[0]
+            .iter()
+            .all(|r| r.verified_publisher())
+    );
+    s.snapshot("plugin-market-light");
+    let (submit, _) = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.label() == Some("Submit plugin"))
+        .expect("visible registry submission link");
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: submit,
+        data: None,
+    }));
+    s.settle();
+    crate::dialogs::TEST_PROJECT_LINK.with(|link| {
+        assert_eq!(
+            link.take(),
+            Some(notepadcp_platform::ProjectLink::SubmitPlugin)
+        )
+    });
+    assert_eq!(
+        notepadcp_platform::ProjectLink::SubmitPlugin.url(),
+        "https://github.com/cpnotepad/plugin-registry/issues/new/choose"
+    );
+    s.app.market.tab = Tab::Incompatible;
+    s.app.market.selected = None;
+    s.settle();
+    assert!(!s.app.market.rows(&s.app.plugins)[2][0].verified_publisher());
+    s.snapshot("plugin-market-incompatible");
+    s.app.market.tab = Tab::Available;
+    s.app.market.search = "MIME".into();
+    s.app.market.selected = None;
+    s.settle();
+    assert_eq!(
+        s.app.market.selected.as_deref(),
+        Some("cpnotepad-mime-tools")
+    );
+    click_label(&mut s, "Install…");
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    assert!(
+        !s.app
+            .plugins
+            .plugins()
+            .any(|p| p.id == "cpnotepad-mime-tools")
+    );
+    s.snapshot("plugin-market-review");
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::Plugins);
+    s.app.market.tab = Tab::Available;
+    s.app.market.search = "MIME".into();
+    s.settle();
+    click_label(&mut s, "Install…");
+    click_label(&mut s, "Approve and install");
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert_eq!(s.app.market.tab, Tab::Installed);
+    assert!(
+        s.app.market.rows(&s.app.plugins)[1]
+            .iter()
+            .find(|r| r.id() == "cpnotepad-mime-tools")
+            .unwrap()
+            .verified_publisher()
+    );
+    // A local lookalike cannot inherit the verified badge. Its known newer
+    // registry package can still be explicitly reviewed for replacement.
+    let json_path = packages.join("cpnotepad-json-tools.json");
+    let mut local: serde_json::Value =
+        serde_json::from_slice(&fs::read(json_path).unwrap()).unwrap();
+    local["version"] = json!("0.9.0");
+    let local_path = s.root.path().join("local.json");
+    fs::write(&local_path, serde_json::to_vec(&local).unwrap()).unwrap();
+    s.app
+        .plugins
+        .install(&local_path, &s.app.dir.join("plugins"))
+        .unwrap();
+    let installed = s.app.market.rows(&s.app.plugins);
+    let outdated = installed[1]
+        .iter()
+        .find(|r| r.id() == "cpnotepad-json-tools")
+        .unwrap();
+    assert!(outdated.update() && !outdated.verified_publisher());
+    s.app.market.select_installed("cpnotepad-json-tools".into());
+    s.settle();
+    s.app.select_family("modern", true);
+    s.app.apply_settings();
+    s.settle();
+    s.snapshot("plugin-market-dark-update");
+    click_label(&mut s, "Update…");
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    click_label(&mut s, "Approve and update");
+    assert_eq!(
+        s.app
+            .plugins
+            .plugins()
+            .find(|p| p.id == "cpnotepad-json-tools")
+            .unwrap()
+            .version,
+        "1.0.0"
+    );
+    assert!(
+        s.app.market.rows(&s.app.plugins)[1]
+            .iter()
+            .find(|r| r.id() == "cpnotepad-json-tools")
+            .unwrap()
+            .verified_publisher()
+    );
+    click_label(&mut s, "Uninstall");
+    click_label(&mut s, "Uninstall");
+    assert!(
+        !s.app
+            .plugins
+            .plugins()
+            .any(|p| p.id == "cpnotepad-json-tools")
+    );
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::None);
+    // Real host export path opens a new unsaved document.
+    s.app
+        .plugins
+        .install(
+            &packages.join("cpnotepad-export-tools.json"),
+            &s.app.dir.join("plugins"),
+        )
+        .unwrap();
+    s.open("original.txt", "<tag>中文");
+    let original = s.app.current;
+    s.app.plugin_command("cpnotepad-export-tools.html");
+    assert_ne!(s.app.current, original);
+    assert!(s.app.doc().text().contains("&lt;tag&gt;中文"));
+    assert_eq!(s.app.tabs[original].doc.text(), "<tag>中文");
+    let mut narrow = Desktop::new_at_scale(480., 650., 1.5);
+    narrow.app.market.catalog = Some(catalog);
+    narrow.app.prefs.english = false;
+    narrow.app.prompt(Modal::Plugins);
+    narrow.snapshot("plugin-market-narrow-cn");
+    narrow.key(Key::Tab);
+    narrow.key(Key::Escape);
+    narrow.settle();
+    assert_eq!(narrow.app.modal, Modal::None);
+}

@@ -26,6 +26,7 @@ pub fn document_switcher_control_is_down() -> bool {
 pub enum ProjectLink {
     Source,
     PluginTemplate,
+    SubmitPlugin,
     Releases,
 }
 
@@ -34,6 +35,7 @@ impl ProjectLink {
         match self {
             Self::Source => "https://github.com/cpnotepad/notepadcp",
             Self::PluginTemplate => "https://github.com/cpnotepad/plugin-template",
+            Self::SubmitPlugin => "https://github.com/cpnotepad/plugin-registry/issues/new/choose",
             Self::Releases => "https://github.com/cpnotepad/notepadcp/releases",
         }
     }

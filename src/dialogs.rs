@@ -165,7 +165,10 @@ impl Editor {
         } else {
             9
         };
-        let wide_udl = matches!(mode, Modal::UserLanguages | Modal::EditUserLanguage);
+        let wide_udl = matches!(
+            mode,
+            Modal::UserLanguages | Modal::EditUserLanguage | Modal::Plugins
+        );
         let dialog_width = (ui.window_size().0 - 48.).clamp(250., 660.);
         let dialog = if mode == Modal::About {
             ui.dialog(DIALOG).aria_label(modal_title(english, mode))
@@ -234,6 +237,13 @@ impl Editor {
                     ui.text(&info.name).font_semibold().truncate().w_fill();
                     stat(ui,tr("插件 ID","Plugin ID"),&info.id);
                     stat(ui,tr("插件版本","Plugin version"),&info.version);
+                    if let Some(entry)=review.market(){
+                        stat(ui,tr("发布者","Publisher"),&entry.owner);
+                        stat(ui,tr("许可证","License"),&entry.license);
+                        ui.text(tr("来源：NotepadCP 审核索引","Source: NotepadCP reviewed registry")).text_sm().muted();
+                        ui.text(format!("SHA-256 {}",entry.sha256)).mono().text_sm().truncate().w_fill();
+                        if review.updating(){ui.text(tr("更新将替换现有清单；失败保留原版本。","This replaces the current manifest; failure retains the existing version.")).text_sm().muted();}
+                    }
                     let roles=info.permissions.iter().map(|p|match p.as_str(){
                         "themes"=>tr("主题配色","Theme palettes"),
                         "syntax"=>tr("词法高亮","Syntax highlighting"),
@@ -242,13 +252,14 @@ impl Editor {
                     }).collect::<Vec<_>>().join(" · ");
                     stat(ui,tr("能力","Capabilities"),roles);
                     if info.command_count>0 {stat(ui,tr("命令","Commands"),info.command_count);}
+                    if info.exports_document {ui.text(tr("导出命令读取选区，未选中时读取当前文档；结果打开独立未保存标签，不修改原文档。","Export commands read the selection or current document when none is selected. Results open in a new unsaved tab; the original is unchanged.")).text_sm().muted();}
                     if info.executes_wasm {
                         ui.text(tr("选区内容仅在你主动调用该命令时交给隔离的 WebAssembly。无文件、网络、进程权限，不会自动执行。","Only explicit invocation sends selected text to isolated WebAssembly. No file, network, or process access; never runs automatically.")).muted().text_sm();
                         ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();
                     }else{
                         ui.text(tr("这是数据清单，不包含可执行插件代码。","This is a data manifest and includes no executable plugin code.")).muted().text_sm();
                     }
-                    footer(ui,cancel,if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")},true,false)
+                    footer(ui,cancel,if review.updating(){tr("允许并更新","Approve and update")}else if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")},true,false)
                 }
                 Modal::ConfirmPlugin => {
                     ui.text(&self.plugin_remove).mono().truncate().w_fill();
@@ -510,6 +521,9 @@ impl Editor {
     }
 
     fn dismiss_editor_dialog(&mut self, mode: Modal) {
+        if mode == Modal::Plugins {
+            self.market.cancel();
+        }
         if matches!(
             mode,
             Modal::ConfirmClose | Modal::ConfirmSaveAs | Modal::ConfirmRevert | Modal::Path
@@ -651,10 +665,12 @@ impl Editor {
                 close(self, ui);
             }
             Action::Review(info) => {
+                self.market.cancel();
                 ui.close_dialog(DIALOG);
                 self.request_plugin_enable(info);
             }
             Action::Uninstall(id) => {
+                self.market.cancel();
                 self.plugin_remove = id;
                 ui.close_dialog(DIALOG);
                 self.prompt(Modal::ConfirmPlugin);
@@ -893,76 +909,174 @@ impl Editor {
     }
 
     fn plugins_dialog(&mut self, ui: &mut Ui<'_>, done: &str) -> Action {
+        use crate::marketplace::Tab;
         let english = self.prefs.english;
         let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
-        let mut action = Action::Wait;
-        ui.text(tr(
-            "主题、高亮和文本命令。Wasm 命令需要审核，只在你主动调用时运行。",
-            "Themes, syntax and text commands. Wasm commands require review and explicit invocation.",
-        ))
-        .muted()
-        .text_sm();
-        let h = (ui.window_size().1 - 205.).clamp(156., 295.);
-        ui.scroll().h(h).w_fill().scrollbar_gutter().children(|ui| {
-            let plugins = self.plugins.plugins().collect::<Vec<_>>();
-            for info in plugins {
-                ui.key(&info.id, |ui| {
-                    ui.column().w_fill().gap(3).py(5).children(|ui| {
-                        ui.text(&info.name).font_semibold().w_fill().truncate();
-                        ui.text(format!(
-                            "{}  ·  {}  ·  {}",
-                            info.version,
-                            if info.executes_wasm {
-                                "Wasm"
-                            } else {
-                                tr("数据插件", "Data plugin")
-                            },
-                            if info.builtin {
-                                tr("内置", "Built-in")
-                            } else {
-                                tr("已安装", "Installed")
-                            }
-                        ))
-                        .muted()
-                        .text_sm();
-                        ui.row().gap(6).items_center().children(|ui| {
-                            let mut enabled = info.enabled;
-                            if info.needs_approval {
-                                if ui
-                                    .button(tr("审核并启用…", "Review to enable…"))
-                                    .outline()
-                                    .small()
-                                    .clicked()
-                                {
-                                    action = Action::Review(info.clone());
-                                }
-                            } else if ui
-                                .checkbox(&mut enabled, tr("启用", "Enabled"))
-                                .disabled(info.id == "notepadcp-core-themes")
-                                .changed()
-                            {
-                                self.plugins.set_enabled(&info.id, enabled);
-                                self.prefs.disabled.retain(|id| id != &info.id);
-                                if !enabled {
-                                    self.prefs.disabled.push(info.id.clone());
-                                }
-                                self.apply_settings();
-                            }
-                            if !info.builtin
-                                && ui
-                                    .button(tr("卸载", "Uninstall"))
-                                    .outline()
-                                    .small()
-                                    .clicked()
-                            {
-                                action = Action::Uninstall(info.id.clone());
-                            }
-                        });
-                    });
-                    ui.separator();
-                });
+        self.market.ensure();
+        let groups = self.market.rows(&self.plugins);
+        let titles = [
+            format!("{} ({})", tr("可安装", "Available"), groups[0].len()),
+            format!("{} ({})", tr("已安装", "Installed"), groups[1].len()),
+            format!("{} ({})", tr("不兼容", "Incompatible"), groups[2].len()),
+        ];
+        let tabs = [
+            (Tab::Available, titles[0].as_str()),
+            (Tab::Installed, titles[1].as_str()),
+            (Tab::Incompatible, titles[2].as_str()),
+        ];
+        ui.key("market-tabs", |ui| {
+            ui.tabs(&mut self.market.tab, &tabs)
+                .line()
+                .aria_label(tr("插件市场分类", "Plugin market categories"));
+        });
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.text_input(&mut self.market.search)
+                .w_fill()
+                .max_length(128)
+                .placeholder(tr("搜索插件…", "Search plugins…"))
+                .aria_label(tr("搜索插件", "Search plugins"));
+            if ui
+                .button(tr("刷新", "Refresh"))
+                .outline()
+                .small()
+                .disabled(self.market.busy())
+                .clicked()
+            {
+                self.market.refresh();
             }
         });
+        if self.market.busy() {
+            ui.text(tr(
+                "正在安全获取索引或插件…",
+                "Fetching the reviewed registry or plugin…",
+            ))
+            .text_sm()
+            .muted();
+        }
+        if let Some(error) = &self.market.error {
+            ui.text(format!(
+                "{}: {error}",
+                tr("请求失败，可重试", "Request failed; retry")
+            ))
+            .text_sm()
+            .muted()
+            .line_clamp(2);
+        }
+        let index = match self.market.tab {
+            Tab::Available => 0,
+            Tab::Installed => 1,
+            Tab::Incompatible => 2,
+        };
+        let needle = self.market.search.trim().to_lowercase();
+        let rows = groups[index]
+            .iter()
+            .filter(|r| r.matches(&needle))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !rows
+            .iter()
+            .any(|r| Some(r.id()) == self.market.selected.as_deref())
+        {
+            self.market.selected = rows.first().map(|r| r.id().to_owned());
+        }
+        let current = rows
+            .iter()
+            .find(|r| Some(r.id()) == self.market.selected.as_deref())
+            .cloned();
+        let height = (ui.window_size().1 - 287.).clamp(104., 380.);
+        let narrow = ui.window_size().0 < 620.;
+        let t = ui.theme();
+        let mut action = Action::Wait;
+        if rows.is_empty() {
+            ui.column()
+                .w_fill()
+                .bg(t.surface)
+                .bordered()
+                .rounded(8)
+                .p(15)
+                .gap(5)
+                .children(|ui| {
+                    ui.text(if self.market.busy() {
+                        tr("正在加载插件", "Loading plugins")
+                    } else if !needle.is_empty() {
+                        tr("未找到匹配插件", "No matching plugins")
+                    } else {
+                        match self.market.tab {
+                            Tab::Available => tr("暂无可安装插件", "No available plugins"),
+                            Tab::Installed => tr("尚未安装插件", "No installed plugins"),
+                            Tab::Incompatible => tr("没有不兼容插件", "No incompatible plugins"),
+                        }
+                    })
+                    .font_semibold();
+                    ui.text(tr(
+                        "可安装本地 JSON 清单，或刷新查看已审核的目录。",
+                        "Install a local JSON manifest or refresh the reviewed registry.",
+                    ))
+                    .text_sm()
+                    .muted();
+                });
+        } else if narrow {
+            ui.scroll()
+                .h(height)
+                .w_fill()
+                .scrollbar_gutter()
+                .children(|ui| {
+                    self.market_list(ui, &rows);
+                    if let Some(row) = &current {
+                        action = self.market_details(ui, row);
+                    }
+                });
+        } else {
+            ui.row().w_fill().gap(10).children(|ui| {
+                ui.column()
+                    .w(236)
+                    .bg(t.surface)
+                    .bordered()
+                    .rounded(8)
+                    .p(5)
+                    .children(|ui| {
+                        ui.scroll()
+                            .w_fill()
+                            .h(height)
+                            .scrollbar_gutter()
+                            .children(|ui| self.market_list(ui, &rows));
+                    });
+                ui.column()
+                    .w_fill()
+                    .bg(t.surface)
+                    .bordered()
+                    .rounded(8)
+                    .p(10)
+                    .children(|ui| {
+                        ui.scroll()
+                            .h(height - 10.)
+                            .w_fill()
+                            .scrollbar_gutter()
+                            .children(|ui| {
+                                if let Some(row) = &current {
+                                    action = self.market_details(ui, row);
+                                }
+                            });
+                    });
+            });
+        }
+        ui.text(tr(
+            "仅安装已审核目录或你选择的本地清单。插件只在主动调用时运行。",
+            "Install reviewed or local manifests only. Plugins run solely on explicit invocation.",
+        ))
+        .text_sm()
+        .muted()
+        .line_clamp(2);
+        if ui
+            .button(tr("提交插件", "Submit plugin"))
+            .link()
+            .small()
+            .icon_end(IconName::ExternalLink)
+            .clicked()
+        {
+            action = Action::ProjectLink(ProjectLink::SubmitPlugin);
+        }
+        ui.separator();
         ui.row().w_fill().justify_between().gap(8).children(|ui| {
             if ui
                 .button(tr("安装 JSON 清单…", "Install JSON manifest…"))
@@ -970,10 +1084,198 @@ impl Editor {
                 .small()
                 .clicked()
             {
+                self.market.cancel();
                 action = Action::Install;
             }
-            if ui.button(done).small().primary().clicked() {
-                action = Action::Cancel;
+            ui.row().items_center().gap(6).children(|ui| {
+                if let Some(row) = &current {
+                    if (row.installed.is_none() || row.update()) && row.compatibility().is_ok() {
+                        if let Some(entry) = &row.entry {
+                            if ui
+                                .button(if row.update() {
+                                    tr("更新…", "Update…")
+                                } else {
+                                    tr("安装…", "Install…")
+                                })
+                                .primary()
+                                .small()
+                                .disabled(!self.market.ready())
+                                .clicked()
+                            {
+                                self.market.download(entry.clone());
+                            }
+                        }
+                    }
+                }
+                if ui.button(done).small().outline().clicked() {
+                    self.market.cancel();
+                    action = Action::Cancel;
+                }
+            });
+        });
+        action
+    }
+
+    fn market_list(&mut self, ui: &mut Ui<'_>, rows: &[crate::marketplace::Row]) {
+        for row in rows {
+            let label = if row.update() {
+                format!("{}  ↑", row.name())
+            } else {
+                row.name().to_owned()
+            };
+            let active = Some(row.id()) == self.market.selected.as_deref();
+            ui.key(row.id(), |ui| {
+                let b = ui.button(label).w_fill().small();
+                let b = if row.verified_publisher() {
+                    b.icon_end(IconName::ShieldCheck)
+                        .tooltip(self.tr("已认证发布者", "Verified publisher"))
+                } else {
+                    b
+                };
+                if (if active { b.primary() } else { b.ghost() }).clicked() {
+                    self.market.selected = Some(row.id().into());
+                }
+                ui.text(format!(
+                    "{} · {}",
+                    row.version(),
+                    if row.update() {
+                        self.tr("可更新", "Update available")
+                    } else if row.installed.as_ref().is_some_and(|p| p.builtin) {
+                        self.tr("内置", "Built-in")
+                    } else if row.compatibility().is_err() {
+                        self.tr("不兼容", "Incompatible")
+                    } else if row.installed.is_some() {
+                        self.tr("已安装", "Installed")
+                    } else {
+                        self.tr("可安装", "Available")
+                    }
+                ))
+                .text_sm()
+                .muted()
+                .truncate()
+                .w_fill();
+                ui.separator();
+            });
+        }
+    }
+
+    fn market_details(&mut self, ui: &mut Ui<'_>, row: &crate::marketplace::Row) -> Action {
+        use notepadcp_plugins::market::Incompatibility;
+        let english = self.prefs.english;
+        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        let mut action = Action::Wait;
+        ui.column().w_fill().gap(7).children(|ui| {
+            ui.row().items_center().gap(5).children(|ui| {
+                ui.heading(row.name());
+                if row.verified_publisher() {
+                    let accent = ui.theme().accent;
+                    ui.icon(IconName::ShieldCheck)
+                        .size(18)
+                        .text_color(accent)
+                        .aria_label(tr("已认证发布者", "Verified publisher"))
+                        .tooltip(tr("已认证发布者", "Verified publisher"));
+                }
+            });
+            ui.text(format!("{} · {}", row.version(), row.id()))
+                .text_sm()
+                .muted()
+                .line_clamp(2);
+            if let Some(entry) = &row.entry {
+                ui.text(&entry.description).text_sm();
+                stat(ui, tr("发布者", "Publisher"), &entry.owner);
+                stat(ui, tr("许可证", "License"), &entry.license);
+                stat(ui, "SDK", entry.sdk);
+                if row.update() {
+                    ui.text(format!(
+                        "{} {}",
+                        tr("可更新至", "Update available:"),
+                        entry.version
+                    ))
+                    .font_semibold();
+                }
+                if let Err(reason) = row.compatibility() {
+                    ui.text(match reason {
+                        Incompatibility::Revoked => tr(
+                            "此版本已撤销，无法安装或更新。",
+                            "This version is revoked and cannot be installed or updated.",
+                        ),
+                        Incompatibility::Sdk => {
+                            tr("插件 SDK 版本不受支持。", "Unsupported plugin SDK version.")
+                        }
+                        Incompatibility::Platform => tr(
+                            "插件不支持当前平台。",
+                            "The plugin does not support this platform.",
+                        ),
+                        Incompatibility::AppVersion => tr(
+                            "当前编辑器版本不满足插件要求。",
+                            "The editor version is outside the plugin's supported range.",
+                        ),
+                    })
+                    .font_semibold();
+                }
+                ui.text(tr(
+                    "目录来源：已审核，下载时核验 SHA-256。",
+                    "Catalog offer: reviewed registry; SHA-256 verified on download.",
+                ))
+                .text_sm()
+                .muted();
+                ui.text(&entry.source)
+                    .mono()
+                    .text_sm()
+                    .muted()
+                    .line_clamp(2);
+            }
+            if let Some(info) = &row.installed {
+                ui.separator();
+                ui.text(format!(
+                    "{} · {}",
+                    if info.executes_wasm {
+                        "Wasm"
+                    } else {
+                        tr("数据插件", "Data plugin")
+                    },
+                    info.permissions
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ))
+                .text_sm()
+                .muted();
+                if info.needs_approval {
+                    if ui
+                        .button(tr("审核并启用…", "Review to enable…"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        action = Action::Review(info.clone());
+                    }
+                } else {
+                    let mut enabled = info.enabled;
+                    if ui
+                        .checkbox(&mut enabled, tr("启用", "Enabled"))
+                        .disabled(info.id == "notepadcp-core-themes")
+                        .changed()
+                    {
+                        if self.plugins.set_enabled(&info.id, enabled) {
+                            self.prefs.disabled.retain(|id| id != &info.id);
+                            if !enabled {
+                                self.prefs.disabled.push(info.id.clone());
+                            }
+                            self.apply_settings();
+                        }
+                    }
+                }
+                if !info.builtin
+                    && ui
+                        .button(tr("卸载", "Uninstall"))
+                        .outline()
+                        .small()
+                        .clicked()
+                {
+                    action = Action::Uninstall(info.id.clone());
+                }
             }
         });
         action

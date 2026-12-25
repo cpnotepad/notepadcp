@@ -338,8 +338,30 @@ impl Editor {
             return;
         }
         let range = self.doc().selection();
-        match self.plugins.run_command(id, self.doc().selected_text()) {
+        let export = self
+            .plugins
+            .commands()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.output == notepadcp_plugins::CommandOutput::NewDocument);
+        // Export commands read an explicit selection (or the current whole
+        // document when none is selected). They create a new unsaved tab,
+        // never overwrite the original, and cannot access files or clipboard.
+        let input = if export && range.is_empty() {
+            self.doc().text()
+        } else {
+            self.doc().selected_text()
+        };
+        match self.plugins.run_command(id, input) {
             Err(e) => self.notify(e.to_string()),
+            Ok(text) if export => {
+                self.new_tab();
+                if let Err(e) = self.doc_mut().replace_range(0..0, &text) {
+                    self.notify(e.to_string());
+                    return;
+                }
+                let _ = self.doc_mut().set_selection(0, text.len());
+                self.tab_mut().reveal();
+            }
             Ok(text) => {
                 let end = range.start + text.len();
                 if let Err(e) = self.doc_mut().replace_range(range.clone(), &text) {

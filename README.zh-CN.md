@@ -14,7 +14,7 @@
 
 一款沿用 Notepad++ 操作习惯的原生文本和代码编辑器。使用 Rust 与 [CPUI](https://github.com/DEEIX-AI/cpui) 开发，不内嵌浏览器。
 
-[使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/cpnotepad/plugin-template)
+[使用指南](docs/USAGE.zh-CN.md) · [平台与功能对照](docs/compatibility.md) · [插件模板](https://github.com/cpnotepad/plugin-template) · [插件索引](https://github.com/cpnotepad/plugin-registry)
 
 ![NotepadCP 经典浅色主题（中文界面），显示文件树、标签和 Rust 语法高亮](docs/screenshots/editor-classic-light-zh-cn.png)
 

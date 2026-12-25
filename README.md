@@ -14,7 +14,7 @@
 
 A native text and code editor with familiar Notepad++ workflows. Built with Rust and [CPUI](https://github.com/DEEIX-AI/cpui), without a browser engine.
 
-[User guide](docs/USAGE.md) · [Platform support](docs/compatibility.md) · [Plugin template](https://github.com/cpnotepad/plugin-template)
+[User guide](docs/USAGE.md) · [Platform support](docs/compatibility.md) · [Plugin template](https://github.com/cpnotepad/plugin-template) · [Plugin registry](https://github.com/cpnotepad/plugin-registry)
 
 ![Classic light theme in NotepadCP (English UI), showing the folder tree, tabs, and highlighted Rust](docs/screenshots/editor-classic-light-en.png)
 

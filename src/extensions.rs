@@ -6,17 +6,28 @@ use std::{collections::BTreeMap, path::Path};
 
 pub enum Review {
     Install(Box<PluginInstall>),
+    Market(Box<PluginInstall>, Box<notepadcp_plugins::market::Entry>),
     Enable(PluginInfo),
 }
 impl Review {
     pub fn info(&self) -> &PluginInfo {
         match self {
-            Self::Install(p) => p.info(),
+            Self::Install(p) | Self::Market(p, _) => p.info(),
             Self::Enable(p) => p,
         }
     }
     pub fn installing(&self) -> bool {
-        matches!(self, Self::Install(_))
+        matches!(self, Self::Install(_) | Self::Market(_, _))
+    }
+    pub fn updating(&self) -> bool {
+        matches!(self,Self::Market(p,_) if p.updating())
+    }
+    pub fn market(&self) -> Option<&notepadcp_plugins::market::Entry> {
+        if let Self::Market(_, entry) = self {
+            Some(entry)
+        } else {
+            None
+        }
     }
 }
 
@@ -46,8 +57,14 @@ impl Editor {
         let review = self.plugin_review.take().ok_or("No manifest to approve")?;
         let info = review.info().clone();
         let installed = review.installing();
+        let updating = review.updating();
+        let previous_commands = if updating {
+            self.plugins.command_ids_for(&info.id)
+        } else {
+            vec![]
+        };
         match review {
-            Review::Install(reviewed) => {
+            Review::Install(reviewed) | Review::Market(reviewed, _) => {
                 self.plugins
                     .install_prepared(*reviewed, &self.dir.join("plugins"))
                     .map_err(|e| e.to_string())?;
@@ -65,15 +82,32 @@ impl Editor {
                 }
             }
         }
-        self.prefs.disabled.retain(|id| id != &info.id);
+        if !updating {
+            self.prefs.disabled.retain(|id| id != &info.id);
+        }
         if info.executes_wasm {
             self.prefs
                 .plugin_approvals
-                .insert(info.id, info.fingerprint);
+                .insert(info.id.clone(), info.fingerprint);
+        } else {
+            self.prefs.plugin_approvals.remove(&info.id);
+        }
+        if updating {
+            let remaining = self.plugins.command_ids_for(&info.id);
+            for id in previous_commands {
+                if !remaining.contains(&id) {
+                    self.prefs.plugin_shortcuts.remove(&id);
+                }
+            }
+        }
+        if installed {
+            self.market.select_installed(info.id);
         }
         self.apply_settings();
         self.save_settings();
-        self.notify(if installed {
+        self.notify(if updating {
+            self.tr("插件已更新", "Plugin updated")
+        } else if installed {
             self.tr("插件已安装", "Plugin installed")
         } else {
             self.tr("插件已启用", "Plugin enabled")

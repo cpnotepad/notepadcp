@@ -19,6 +19,7 @@ mod file_watch;
 mod files;
 mod keymap;
 mod markdown;
+mod marketplace;
 mod menu;
 mod multi;
 mod open_documents;

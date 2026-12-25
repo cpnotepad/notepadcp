@@ -4,7 +4,7 @@ This project is Rust and CPUI, not Scintilla or a WebView. The current build and
 
 ## Workspace
 
-Use current stable Rust and the native desktop linker. CPUI is pinned; keep the lockfile in sync.
+Use current stable Rust and the native desktop linker. CPUI is pinned; keep the lockfile in sync. On Linux, install OpenSSL development headers (e.g. `libssl-dev` on Debian/Ubuntu), which the marketplace uses through native TLS. The runtime needs the compatible system TLS library and trusted CA certificates.
 
 ```sh
 cargo fmt --all -- --check

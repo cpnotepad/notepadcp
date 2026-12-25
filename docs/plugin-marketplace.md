@@ -1,0 +1,68 @@
+# Plugin marketplace architecture
+
+## Registry and review boundary
+
+The independent [plugin-registry](https://github.com/cpnotepad/plugin-registry)
+owns the reviewed index and immutable artifact versions. Its native Issue Form
+accepts bounded typed fields, parsed into strict canonical metadata; normal
+blank issues are unrelated. A repository-owner-only approval
+comment binds issue, contributor and canonical metadata with SHA-256. The
+approval job re-reads the live issue/comment, validates owner namespace,
+version, SPDX identifier, exact public GitHub Release asset URL, size/hash, JSON
+identity and declared capabilities, mirrors the reviewed bytes without
+executing them, and makes a normal fast-forward commit. The index's
+`official` boolean is derived by the registry, never accepted from an Issue
+or plugin manifest. Third parties can't claim a verified-publisher badge.
+The registry supports revocation without reusing versions. No DLL ABI, native
+binary extraction, untrusted shell commands or third-party workflow execution.
+
+## Editor
+
+The only runtime market origin is the fixed GitHub raw HTTPS endpoint for this
+registry. The client checks schema, IDs, ownership, exact version/platform/SDK
+bounds, size, status and SHA-256. Artifacts are single JSON files, not archives,
+so there are no extraction paths. TLS uses the platform's normal certificate
+trust and configured HTTPS proxy; redirects are disallowed. A refresh occurs
+on opening the market / when its in-memory catalog is stale (five minutes),
+or user Refresh, never as a background installer. No credentials or document
+contents go to the registry. Downloads run on a bounded worker; dismissal
+discards results before any review or installation.
+
+Available, Installed, and Incompatible are disjoint tabs; installed items
+always remain manageable even if not in the latest registry. Search covers
+name, id, publisher, version and description. The detail pane shows source,
+license, compatibility, permissions and update version. A small theme-native
+shield-check icon marks embedded built-ins or the registry's owner-verified
+packages; installed local lookalikes must also match the current approved
+SHA-256 exactly. The icon is not a guarantee of safety or notarization.
+
+The existing manifest validator (including import-free Wasm, no start
+function, memory/fuel limits) runs before presenting review. Only explicit
+confirmation installs the exact reviewed bytes. For a requested update,
+the existing file's BLAKE3 identity is checked again under the per-profile
+write lock, the new manifest is staged and synced beside it, and an atomic
+replacement occurs only after validation. No automatic updates/downgrades,
+and a failed replacement leaves the prior bytes and live registry intact.
+Existing enabled state and surviving shortcut IDs are retained. The local
+JSON install, enable/review, disable and uninstall flows remain supported.
+Revoked/latest-incompatible offers block new install/update, while installed
+copies remain visible with a warning and manual disable/uninstall. The current
+index does not certify older installed byte versions; an unmatched local copy
+does not show the verified badge.
+
+A new optional command output `new_document` reads the explicitly selected
+text (or current document if nothing is selected) and opens results in a new
+unsaved tab. It grants no host file/clipboard access. Other commands still
+replace only the selection in a single undoable edit. See the original
+portable candidate packages in `official-plugins/`.
+
+## Reproduction and boundaries
+
+`cargo test --locked --workspace` covers the existing workspace, registry
+parsing/download pin, safe update, actual sandboxed candidate command behavior,
+and software-rendered CPUI interaction, including the light/dark UI and small
+window. The explicit ignored `live_registry_https` test contacts the public
+reviewed index when permitted. The production catalog starts empty until the
+owner approves and publishes separately reviewed candidate artifacts. Native
+Windows/macOS display, real third-party approval publication and actual
+platform-specific certificate/proxy behavior require later end-to-end testing.

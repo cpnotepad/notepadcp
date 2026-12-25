@@ -1,10 +1,10 @@
-# Local plugins
+# Plugin marketplace and local plugins
 
 [简体中文](#中文)
 
 A plugin is one local UTF-8 JSON manifest. It may combine light/dark palettes,
 lexical definitions, fixed text actions and import-free WebAssembly commands.
-There is no Notepad++ DLL ABI, remote loading or automatic plugin update.
+There is no Notepad++ DLL ABI or automatic plugin installation/update. The reviewed [marketplace](plugin-marketplace.md) downloads versioned JSON for explicit review.
 
 - **Core Themes:** protected Classic and Modern families, each with light and dark variants.
 - **NotepadCP Themes:** Solarized in both appearances.
@@ -24,8 +24,12 @@ Only explicit command invocation passes the current UTF-8 selection to Wasm.
 It has no access to other documents, system APIs, files, network, processes or
 background callbacks.
 
-Enable, disable or uninstall the package in Plugins Admin. To replace it,
-uninstall the previous version first; installation never overwrites a file.
+The Plugins Admin tabs list Available, Installed (with compatible update hints),
+and Incompatible packages, with search and a detail pane. Enable, disable or
+uninstall installed packages; marketplace updates require exact-byte review and
+atomically replace the checked older manifest. Local JSON install never
+overwrites existing files. The verified publisher symbol uses only the
+reviewed registry and exact artifact identity, not self-declared author text.
 During pre-release development, earlier preview manifest formats are not
 supported. Rebuild using the [current template](https://github.com/cpnotepad/plugin-template).
 The editor leaves existing manifests and documents untouched.
@@ -74,8 +78,9 @@ Ranges are sorted, nonoverlapping UTF-8 byte ranges.
 - `number_lines`: optional `start` (0–999999, default 1).
 - `sort_lines`: lexical sorting with optional `descending` (default false).
 - `dedupe_lines`: retain the first occurrence of each identical line.
-- `json_pretty`, `json_compact`: preserve keys, string escapes and number spellings.
+- `json_pretty`, `json_compact`, `json_sort_keys`: preserve duplicates, string escapes and number spellings; sort stably by decoded object keys when requested.
 
+Optional command `output: "new_document"` opens a new unsaved document from the selected text (or current document when no selection); the default replaces the selection.
 For an action `{"op":"wasm","export":"my_command"}`, provide a single `wasm_hex`
 field containing the binary module encoded as hex. Include the module only
 when there is a Wasm command. A plugin may contain both fixed and Wasm actions.
@@ -111,7 +116,8 @@ text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
 [当前模板](https://github.com/cpnotepad/plugin-template) 创建独立插件仓库。
 正式发布前不维护旧预览插件清单兼容；遇到旧格式请用模板重建，程序不删不改原文件。
 
-从「插件 → 插件管理 → 安装 JSON 清单」安装，可禁用、启用或卸载。包含 Wasm 的
+插件管理提供「可安装」「已安装」「不兼容」三个市场标签、搜索和详情。已安装插件可显示
+兼容版本更新，必须主动审核后安全替换；仍可从「安装 JSON 清单」安装本地文件或禁用、启用、卸载。包含 Wasm 的
 整份清单按原始字节计算 BLAKE3 并审核；未审核或字节改变时不会生效。只有用户
 主动执行命令才把选区传给新建的 Wasm 实例。没有其他文档、文件、网络、进程或
 系统权限。成功编辑可一次撤销，失败不改文档。不加载 Notepad++ DLL，不执行
