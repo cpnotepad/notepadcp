@@ -9,7 +9,7 @@ use std::{
 };
 
 const MAX_GROUP_KEYS: usize = 4;
-const MAX_WORK: usize = 32 * 1024 * 1024;
+pub(super) const MAX_WORK: usize = 32 * 1024 * 1024;
 
 pub(super) fn supports(op: &str) -> bool {
     matches!(op, "group_by" | "sort_by" | "min_by" | "max_by" | "sorted")
@@ -389,7 +389,13 @@ fn group_level(
     append(out, "}")
 }
 
-pub(super) fn run(source: &str, nodes: &[Node], op: &str, arg: &str) -> Result<String> {
+pub(super) fn run(
+    source: &str,
+    nodes: &[Node],
+    op: &str,
+    arg: &str,
+    remaining: &mut usize,
+) -> Result<String> {
     let args = arguments(arg)?;
     let (keys, desc) = match op {
         "sorted" if (1..=2).contains(&args.len()) => (vec![], descending(args.get(1))?),
@@ -418,7 +424,7 @@ pub(super) fn run(source: &str, nodes: &[Node], op: &str, arg: &str) -> Result<S
             children[p].push(i);
         }
     }
-    let mut budget = Work(MAX_WORK);
+    let mut budget = Work(*remaining);
     // A duplicate ancestor key is still ambiguous if one branch alone happened
     // to contain the requested final array. Reject the entire path.
     let mut at = *index;
@@ -509,6 +515,7 @@ pub(super) fn run(source: &str, nodes: &[Node], op: &str, arg: &str) -> Result<S
         });
         emit_rows(&mut out, order, &rows)?;
     }
+    *remaining = budget.0;
     Ok(out)
 }
 

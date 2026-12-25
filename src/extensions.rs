@@ -1,26 +1,47 @@
 //! Local review, stable command registration and user-controlled plugin bindings.
 use crate::app::{Editor, Modal};
 use cpui::{Shortcut, Ui};
-use notepadcp_plugins::{PluginInfo, PluginInstall};
-use std::{collections::BTreeMap, path::Path};
+use notepadcp_plugins::{PluginInfo, PluginInstall, ReplacementKind};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub enum Review {
-    Install(Box<PluginInstall>),
+    Install(Box<PluginInstall>, PathBuf),
     Market(Box<PluginInstall>, Box<notepadcp_plugins::market::Entry>),
     Enable(PluginInfo),
 }
 impl Review {
     pub fn info(&self) -> &PluginInfo {
         match self {
-            Self::Install(p) | Self::Market(p, _) => p.info(),
+            Self::Install(p, _) | Self::Market(p, _) => p.info(),
             Self::Enable(p) => p,
         }
     }
     pub fn installing(&self) -> bool {
-        matches!(self, Self::Install(_) | Self::Market(_, _))
+        matches!(self, Self::Install(_, _) | Self::Market(_, _))
     }
     pub fn updating(&self) -> bool {
-        matches!(self,Self::Market(p,_) if p.updating())
+        matches!(self,Self::Install(p,_) | Self::Market(p,_) if p.updating())
+    }
+    pub fn previous_info(&self) -> Option<&PluginInfo> {
+        match self {
+            Self::Install(p, _) | Self::Market(p, _) => p.previous_info(),
+            _ => None,
+        }
+    }
+    pub fn replacement_kind(&self) -> Option<ReplacementKind> {
+        match self {
+            Self::Install(p, _) | Self::Market(p, _) => p.replacement_kind(),
+            _ => None,
+        }
+    }
+    pub fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::Install(_, path) => Some(path),
+            _ => None,
+        }
     }
     pub fn market(&self) -> Option<&notepadcp_plugins::market::Entry> {
         if let Self::Market(_, entry) = self {
@@ -33,6 +54,8 @@ impl Review {
 
 impl Editor {
     pub fn inspect_plugin(&mut self, path: &Path) -> Result<(), String> {
+        self.market.operation_notice = None;
+        self.plugin_review = None;
         if !self.dir.is_absolute() {
             return Err(self
                 .tr(
@@ -43,20 +66,9 @@ impl Editor {
         }
         let ready = self
             .plugins
-            .prepare_install(path)
-            .map_err(|e| {
-                let message=e.to_string();
-                if let Some(id)=message.strip_prefix("duplicate plugin id: ") {
-                    if let Some(installed)=self.plugins.plugins().find(|p|p.id==id) {
-                        if installed.builtin {
-                            return self.tr("内置插件不能被本地文件替换。","A local file cannot replace a built-in plugin.").to_owned();
-                        }
-                        return format!("{}: {} ({})",self.tr("本地安装不会覆盖已有插件。请从市场更新，或在「已安装」中只卸载该插件，再安装新清单。无需删除文档或配置目录","Local install will not overwrite an installed plugin. Use a marketplace update, or remove just this plugin under Installed and install the new manifest. Do not delete your documents or profile"), installed.name,installed.version);
-                    }
-                }
-                message
-            })?;
-        self.plugin_review = Some(Review::Install(Box::new(ready)));
+            .prepare_local_install_or_replace(path)
+            .map_err(|e| e.to_string())?;
+        self.plugin_review = Some(Review::Install(Box::new(ready), path.to_owned()));
         self.prompt(Modal::ReviewPlugin);
         Ok(())
     }
@@ -75,7 +87,7 @@ impl Editor {
             vec![]
         };
         match review {
-            Review::Install(reviewed) | Review::Market(reviewed, _) => {
+            Review::Install(reviewed, _) | Review::Market(reviewed, _) => {
                 self.plugins
                     .install_prepared(*reviewed, &self.dir.join("plugins"))
                     .map_err(|e| e.to_string())?;
@@ -118,13 +130,16 @@ impl Editor {
             .prune_plugin_settings(&mut self.prefs.plugin_settings);
         self.apply_settings();
         self.save_settings();
-        self.notify(if updating {
-            self.tr("插件已更新", "Plugin updated")
+        let message = if updating {
+            self.tr("插件已替换", "Plugin replaced")
         } else if installed {
             self.tr("插件已安装", "Plugin installed")
         } else {
             self.tr("插件已启用", "Plugin enabled")
-        });
+        };
+        self.market.operation_notice =
+            Some((true, format!("{message}: {} ({})", info.name, info.version)));
+        self.notify(message);
         Ok(())
     }
     pub fn revoke_plugin_approval(&mut self, id: &str, fingerprint: &str) {
@@ -166,15 +181,17 @@ impl Editor {
         self.plugin_event_permissions_menu(ui);
         let mut groups: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
         for command in self.plugins.commands() {
-            groups
+            let group = groups
                 .entry((command.plugin_id.into(), command.plugin_name.into()))
-                .or_default()
-                .push((
+                .or_default();
+            if command.input != notepadcp_plugins::CommandInput::PanelState {
+                group.push((
                     command.id.to_owned(),
                     command.name.to_owned(),
                     self.plugin_binding(command.id),
                     command.host_tool || command.output.nonmutating(),
                 ));
+            }
         }
         let panels: Vec<_> = self.plugins.panels().collect();
         for ((id, name), commands) in groups {
@@ -285,7 +302,13 @@ impl Editor {
     }
     pub fn plugin_binding(&self, id: &str) -> Option<Shortcut> {
         let command = self.plugins.commands().find(|c| c.id == id)?;
+        if command.input == notepadcp_plugins::CommandInput::PanelState {
+            return None;
+        }
         let candidate = |c: notepadcp_plugins::CommandInfo<'_>| {
+            if c.input == notepadcp_plugins::CommandInput::PanelState {
+                return None;
+            }
             let user = self.prefs.plugin_shortcuts.get(c.id);
             let raw = user.map(String::as_str).or(c.default_shortcut)?;
             crate::keymap::safe_shortcut(raw).map(|key| (key, user.is_some()))
@@ -318,7 +341,11 @@ impl Editor {
             .any(|&c| self.binding(c) == Some(chord))
     }
     pub fn set_plugin_binding(&mut self, id: &str, value: &str) -> Result<(), String> {
-        if !self.plugins.commands().any(|c| c.id == id) {
+        if !self
+            .plugins
+            .commands()
+            .any(|c| c.id == id && c.input != notepadcp_plugins::CommandInput::PanelState)
+        {
             return Err(self
                 .tr("插件命令不可用", "Plugin command is unavailable")
                 .into());

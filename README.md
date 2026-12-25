@@ -27,6 +27,8 @@ A native text and code editor with familiar Notepad++ workflows. Built with Rust
 - **Keep your drafts.** Unsaved changes are restored on the next launch by default, without changing the original files.
 - **Make it yours.** Choose Classic or Modern in light or dark, follow the system, customize shortcuts and syntax rules in the tabbed rules editor. Markdown uses a built-in light or dark preset based on the system appearance by default; override it for a single document.
 
+- **Extend safely.** Browse the reviewed plugin marketplace; use bundled MIME, Converter and Text Export Tools offline. Install the separate JSON Tools package for the structured-data workbench. The SDK supports reviewed command shortcuts, toolbar/context contributions, typed panels, explicit text I/O, previewed range edits and opt-in session metadata. See [plugin capabilities](docs/plugin-capability-matrix.md) and [tool coverage](official-plugins/README.md).
+
 ## Modern theme
 
 ![Modern dark theme in NotepadCP (English UI) with the same sample workspace and Rust file](docs/screenshots/editor-modern-dark-en.png)

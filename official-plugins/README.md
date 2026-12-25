@@ -6,7 +6,7 @@ See the [per-command upstream and acceptance matrix](upstream-command-matrix.md)
 
 | Tool | Offline/installation | Implemented commands and surfaces | Boundaries |
 |---|---|---|---|
-| [JSON Tools](https://github.com/molsonkiko/JsonToolsNppPlugin) | Removable market package (local candidate 1.1.0; published 1.0.0 remains unchanged) | Selection or document pretty/compact/key sort; syntax, opt-in 800 ms idle validation for active JSON documents up to 128 KiB, nonmodal docked tree, cursor path, explicit snapshot-bound single-node value editing, read-only path/filter queries and selected subtree CSV (comma/tab/semicolon); JSON fragment selection, array sorts, JSONL, JSON→YAML, quoting, INI tree, regex result extraction, schema validation/association/inference/sampling, local file and explicit public HTTPS imports, error history/settings/self-tests | Strict by default; JSONC and bounded JSON5 read modes support nonstandard inputs without changing source bytes; see the parser details below. Formatting and tree-node replacement stay strict so comments are not erased; comment-bearing subtrees must be edited in the text editor. Tree edits validate the replacement, affect only the chosen original byte range, and are one undo step. Bounded resources. Not a drop-in RemesPath/JSON5 plugin; schema retrieval is local, sampling only returns validated results. Historical 1.0.0 does not gain the new host commands until the matching candidate is chosen. |
+| [JSON Tools](https://github.com/molsonkiko/JsonToolsNppPlugin) | Removable JSON package, version 1.1.0 for compatible NotepadCP 0.3.6; registry publication is separate from the editor release | Selection or document pretty/compact/key sort; syntax, opt-in 800 ms idle validation for active JSON documents up to 128 KiB, nonmodal docked tree, cursor path, explicit snapshot-bound single-node value editing, read-only path/filter queries and selected subtree CSV (comma/tab/semicolon); JSON fragment selection, array sorts, JSONL, JSON→YAML, quoting, INI tree, regex result extraction, schema validation/association/inference/sampling, local file and explicit public HTTPS imports, error history/settings/self-tests | Strict by default; JSONC and bounded JSON5 read modes support nonstandard inputs without changing source bytes; see the parser details below. Formatting and tree-node replacement stay strict so comments are not erased; comment-bearing subtrees must be edited in the text editor. Tree edits validate the replacement, affect only the chosen original byte range, and are one undo step. Bounded resources. Not a drop-in RemesPath/JSON5 plugin; schema retrieval is local, sampling only returns validated results. Historical 1.0.0 does not gain these commands until the reviewed 1.1.0 package is chosen. |
 | [MIME Tools](https://github.com/npp-plugins/mimetools) | Built-in | Base64 including padded, LF, per-line and strict variants; quoted-printable; RFC1738/extended/full URL transforms with per-line variants; bounded SAML decode; About | Results must be UTF-8 editor text. Never runs or interprets decoded XML. |
 | [Converter](https://github.com/npp-plugins/converter) | Built-in | Text/hex round trip, integer base conversions, nonmodal docked conversion panel, edit/store local config, About | A live, resizable sidebar remains open as you edit or switch documents. Importing the selection is explicit; changing a field never changes the source. Preserves source on error; not a binary-document editor. |
 | [Text Export Tools](https://github.com/chcg/NPP_ExportPlugin) | Built-in | Highlighted HTML/RTF file export plus HTML, RTF, or all clipboard formats alongside plain text; original new-document exports remain | Selection or whole document. Existing targets need explicit overwrite confirmation; stale targets and source aliases are refused. Platform clipboard support depends on the desktop's advertised capability; unsupported formats fail visibly rather than claiming successful rich copy. |
@@ -33,13 +33,34 @@ returns existing source nodes (including duplicate JSON keys). A separate bounde
   node index while retaining distinct duplicate-key occurrences. The viewer
   displays source-order tree locations, not a synthesized query result.
 
-A single-argument aggregate accepts one original container addressed by `@` or a direct key/index path: `len`, `keys`, `items`, `enumerate`, one-level `flatten`, `min`, `max`, or `sum`. Try `sum(@.prices)` and **Open result in new tab**. Computed values cannot be located or edited as source nodes. Duplicate written pairs count individually. Item values preserve source token spellings. Min/max compare exact decimal magnitudes; sum supports up to 1024 significant digits per term and scales −1024 through 1024. No function nesting or implicit data source. Five more read-only operations handle bounded sorting and grouping: `sorted(@.scores,true)`, `sort_by(@.rows,name)`, `min_by(@.rows,price)`, `max_by(@.rows,price)` and `group_by(@.rows,category)`. Literal fields or integer indexes are supported, and grouping accepts at most four keys. Sorting is stable; duplicate selector names, ambiguous records, mixed incomparable types and excessive work are rejected. No user-supplied callback runs.
+A single-argument aggregate accepts one original container addressed by `@` or a direct key/index path: `len`, `keys`, `items`, `enumerate`, one-level `flatten`, `min`, `max`, or `sum`. Try `sum(@.prices)` and **Open result in new tab**. Computed values cannot be located or edited as source nodes. Duplicate written pairs count individually. Item values preserve source token spellings. Min/max compare exact decimal magnitudes; sum supports up to 1024 significant digits per term and scales −1024 through 1024. No implicit data source. Five more read-only operations handle bounded sorting and grouping: `sorted(@.scores,true)`, `sort_by(@.rows,name)`, `min_by(@.rows,price)`, `max_by(@.rows,price)` and `group_by(@.rows,category)`. Literal fields or integer indexes are supported, and grouping accepts at most four keys. Sorting is stable; duplicate selector names, ambiguous records, mixed incomparable types and excessive work are rejected. No user-supplied callback runs.
+
+A separate read-only expression subset composes these functions, exact scalar
+arithmetic/comparison, boolean or signed-64-bit bitwise operators, grouping
+parentheses, quoted/backtick strings, JSON literals (the upstream j-backtick
+notation), and nested bracket arrays / brace objects. For example:
+`sum(@.prices) / 2`, `@.price * (1 + 0.2)`,
+`{"count":len(@.rows),"values":[1,2]}` and `len(flatten([[1,2],3]))`.
+An expression path must resolve to exactly one existing node; missing and
+duplicate paths fail explicitly. Direct source selectors still locate
+original nodes instead of creating expression results. Computed values never
+inherit source locations. Nested grouping functions take literal quoted field names or indexes, not callbacks.
+Arithmetic is exact within 256 significant digits and decimal scales ±256;
+division requires an exactly representable decimal, powers have nonnegative
+integer exponents up to 64, and unsupported types, excessive work and
+non-finite results fail explicitly. This subset does not implement automatic
+vectorization, string multiplication, regex-valued expressions, arbitrary
+projection expressions, variable declarations, or the full upstream function
+catalog. It accepts bounded JSON-style array/object construction as a local
+extension. Nested aggregates share a 32 MiB accounted work budget; direct legacy call failures are terminal and duplicate ancestors are rejected.
+Expressions permit at most 4 KiB, 256 expression parse calls, depth 48,
+1 MiB output and 4 MiB cumulative output/lookup work.
 
 Queries are limited to 4 KiB, 16 steps, 32 combined selectors, eight filter
 clauses and 2,048 result nodes, with up to 250,000 accounted traversal steps,
 8 MiB source/path comparison bytes, and 8 MiB combined regex-pattern/input
 work units (1 KiB maximum pattern). Zero-step slices, arbitrary functions, computed/renamed
-projections, arithmetic, assignment and generic script execution are not
+projections, assignment and generic script execution are not
 supported. JSONC source byte positions stay mapped to the original text;
 node editing separately requires a strict replacement and refuses a
 comment-bearing subtree.

@@ -6316,11 +6316,11 @@ fn revoke_external_plugin_in_actual_manager_requires_review_again_without_deleti
 }
 
 #[test]
-fn real_picker_installs_exact_json_preview_and_preserves_published_version_until_removal() {
+fn real_picker_reviews_local_plugin_replacement_and_preserves_old_until_confirmation() {
     use sha2::{Digest, Sha256};
     use std::path::Path;
     const ID: &str = "cpnotepad-json-tools";
-    fn choose(s: &mut Desktop, path: &Path) {
+    fn request(s: &mut Desktop) -> cpui::Id {
         s.app.prompt(Modal::Plugins);
         s.settle();
         let (node, _) = s
@@ -6343,6 +6343,10 @@ fn real_picker_installs_exact_json_preview_and_preserves_published_version_until
             .find_map(|_| s.frame().file_dialog)
             .expect("native local-manifest picker");
         assert_eq!(dialog.kind, FileDialogKind::OpenFile);
+        request
+    }
+    fn choose(s: &mut Desktop, path: &Path) {
+        let request = request(s);
         s.ctx.input.file_dialog = Some((request, vec![path.to_owned()]));
         s.settle();
     }
@@ -6376,19 +6380,64 @@ fn real_picker_installs_exact_json_preview_and_preserves_published_version_until
     click_accessible_button(&mut s, "Approve and install");
     let installed = s.app.dir.join("plugins/plugin-cpnotepad-json-tools.json");
     assert_eq!(fs::read(&installed).unwrap(), original);
-    choose(&mut s, &preview);
+    choose(&mut s, &published);
     assert_eq!(s.app.modal, Modal::Plugins);
-    assert!(s.app.message.contains("will not overwrite") && s.app.message.contains("1.0.0"));
-    assert_eq!(fs::read(&installed).unwrap(), original);
-    s.app.market.select_installed(ID.to_owned());
-    s.settle();
-    click_accessible_button(&mut s, "Uninstall");
-    assert_eq!(s.app.modal, Modal::ConfirmPlugin);
-    click_accessible_button(&mut s, "Uninstall");
-    assert!(!installed.exists());
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, msg)| !ok && msg.contains("Already installed"))
+    );
+    assert!(
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.value().is_some_and(|v| v.contains("Already installed")))
+    );
     choose(&mut s, &preview);
     assert_eq!(s.app.modal, Modal::ReviewPlugin);
-    click_accessible_button(&mut s, "Approve and install");
+    assert!(s.app.plugin_review.as_ref().unwrap().updating());
+    assert_eq!(
+        s.app
+            .plugin_review
+            .as_ref()
+            .unwrap()
+            .previous_info()
+            .unwrap()
+            .version,
+        "1.0.0"
+    );
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    click_accessible_button(&mut s, "Cancel");
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(s.app.market.operation_notice.is_none());
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    // Changing the old package's authority invalidates the exact review.
+    choose(&mut s, &preview);
+    assert!(s.app.plugins.set_enabled(ID, false));
+    click_accessible_button(&mut s, "Upgrade & replace");
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, _)| !ok)
+    );
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    assert!(s.app.plugins.set_enabled(ID, true));
+    choose(&mut s, &preview);
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    click_accessible_button(&mut s, "Upgrade & replace");
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, msg)| *ok && msg.contains("1.1.0"))
+    );
     assert_eq!(fs::read(&installed).unwrap(), fs::read(&preview).unwrap());
     assert!(
         s.app
@@ -6396,11 +6445,100 @@ fn real_picker_installs_exact_json_preview_and_preserves_published_version_until
             .plugins()
             .any(|p| p.id == ID && p.version == "1.1.0" && p.reviewed_first_party && !p.builtin)
     );
+    choose(&mut s, &published);
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    click_accessible_button(&mut s, "Cancel");
+    assert_eq!(fs::read(&installed).unwrap(), fs::read(&preview).unwrap());
+    let modified = s.root.path().join("nonexact.json");
+    let mut bytes = fs::read(&preview).unwrap();
+    bytes.push(b' ');
+    fs::write(&modified, bytes).unwrap();
+    choose(&mut s, &modified);
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, _)| !ok)
+    );
+    let builtin = root.join("official-plugins/packages/cpnotepad-mime-tools.json");
+    choose(&mut s, &builtin);
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, _)| !ok)
+    );
+    assert_eq!(fs::read(&installed).unwrap(), fs::read(&preview).unwrap());
     assert_eq!(s.app.doc().text(), source);
     assert_eq!(
         fs::read_to_string(s.root.path().join("manual-test.json")).unwrap(),
         source
     );
+    // Native failure or cancellation returns to manager, never a raw path prompt.
+    let req = request(&mut s);
+    s.ctx.input.file_dialog_unavailable = Some(req);
+    s.settle();
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, msg)| !ok && msg.contains("unavailable"))
+    );
+    assert!(s.app.market.ready());
+    let req = request(&mut s);
+    s.ctx.input.file_dialog = Some((req, vec![]));
+    s.settle();
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(s.app.market.operation_notice.is_none());
+    // An ordinary plugin may be replaced at identical or lower versions only
+    // after the corresponding explicit action, and without inherited badges.
+    let ordinary = s.root.path().join("ordinary.json");
+    let manifest = |version: &str, name: &str| {
+        serde_json::json!({
+            "format":"notepadcp-plugin","id":"ordinary-local","name":name,
+            "version":version,"permissions":["commands"],"commands":[
+            {"id":"ordinary-local.upper","name":"Upper","action":{"op":"uppercase"}}]
+        })
+        .to_string()
+    };
+    fs::write(&ordinary, manifest("1.0.0", "Ordinary")).unwrap();
+    choose(&mut s, &ordinary);
+    click_accessible_button(&mut s, "Approve and install");
+    fs::write(&ordinary, manifest("1.0.0", "Ordinary changed")).unwrap();
+    choose(&mut s, &ordinary);
+    assert_eq!(
+        s.app.plugin_review.as_ref().unwrap().replacement_kind(),
+        Some(notepadcp_plugins::ReplacementKind::SameVersion)
+    );
+    click_accessible_button(&mut s, "Replace same version");
+    assert!(s.app.plugins.plugins().any(|p| p.id == "ordinary-local"
+        && p.name == "Ordinary changed"
+        && !p.reviewed_first_party));
+    fs::write(&ordinary, manifest("0.9.0", "Ordinary downgraded")).unwrap();
+    choose(&mut s, &ordinary);
+    click_accessible_button(&mut s, "Confirm downgrade");
+    assert!(
+        s.app
+            .plugins
+            .plugins()
+            .any(|p| p.id == "ordinary-local" && p.version == "0.9.0" && !p.reviewed_first_party)
+    );
+    fs::write(&ordinary, "{bad").unwrap();
+    choose(&mut s, &ordinary);
+    assert!(
+        s.app
+            .market
+            .operation_notice
+            .as_ref()
+            .is_some_and(|(ok, _)| !ok)
+    );
+    assert!(s.app.market.ready());
     let reopened = Editor::open(s.app.dir.clone(), true, vec![]);
     assert!(
         reopened

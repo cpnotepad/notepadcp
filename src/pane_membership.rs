@@ -108,6 +108,7 @@ impl Editor {
         }
         if self.current != index || usize::from(self.right) != focused_side {
             self.clear_plugin_clipboard_preview();
+            self.plugin_edit = None;
             self.completion = None;
         }
         self.current = index;

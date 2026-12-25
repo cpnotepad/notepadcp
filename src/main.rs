@@ -31,6 +31,7 @@ mod persistence;
 mod pin_and_close;
 mod plugin_clipboard;
 mod plugin_context_input;
+mod plugin_document_edit;
 mod plugin_document_replace;
 mod plugin_document_search;
 mod plugin_events;

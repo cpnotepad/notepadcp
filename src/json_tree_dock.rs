@@ -5,6 +5,9 @@ use super::{JsonToolsState, TreeEdit, j};
 use crate::app::{Editor, Modal, Side};
 use cpui::Ui;
 use std::{collections::BTreeSet, ops::Range};
+#[path = "json_tree_dock/batch_edit.rs"]
+mod batch_edit;
+use batch_edit::BatchEditor;
 
 #[derive(Default)]
 struct TreeSession {
@@ -54,6 +57,7 @@ pub(crate) struct JsonTreeDock {
     computed: Option<(String, String)>,
     input_focused: bool,
     stale: bool,
+    batch: BatchEditor,
 }
 #[derive(Clone, Copy)]
 enum Interaction {
@@ -69,6 +73,10 @@ enum Interaction {
     BeginEdit,
     ApplyEdit,
     CancelEdit,
+    BeginBatch,
+    PreviewBatch,
+    ApplyBatch,
+    CancelBatch,
 }
 
 impl Editor {
@@ -104,6 +112,7 @@ impl Editor {
         self.json_tree_dock.computed = None;
         self.json_tree_dock.input_focused = false;
         self.json_tree_dock.stale = true;
+        self.json_tree_dock.batch = BatchEditor::default();
     }
     pub(crate) fn sync_json_tree_dock(&mut self) {
         if self.side != Side::JsonTree {
@@ -115,6 +124,15 @@ impl Editor {
             self.side = Side::None;
             self.editor_focus();
             return;
+        }
+        if self
+            .json_tree_dock
+            .batch
+            .preview
+            .as_ref()
+            .is_some_and(|p| !p.metadata_current(self))
+        {
+            self.json_tree_dock.batch = BatchEditor::default();
         }
         if self.json_tree_dock.session.source.is_some() && !self.dock_current() {
             self.dock_invalidate();
@@ -212,6 +230,10 @@ impl Editor {
                 }
                 if !s.status.is_empty() { ui.text(&s.status).text_sm().muted().w_fill(); }
                 if !current { return; }
+                if d.batch.open {
+                    action = d.batch.render(ui, english, can_edit, &mut d.input_focused);
+                    return;
+                }
                 if let Some(edit) = &mut s.tree_edit {
                     ui.text(format!("{} {}", tr("编辑节点", "Edit node"), edit.path)).font_semibold().truncate().w_fill();
                     ui.text(tr("仅替换此值；严格 JSON，明确应用后才修改文档。", "Replace only this value; strict JSON. Nothing changes until Apply.")).muted().text_sm().w_fill();
@@ -247,6 +269,9 @@ impl Editor {
                     }
                     // A computed result must never expose source-node edit/copy controls.
                     return;
+                }
+                if ui.button(tr("按路径批量替换", "Batch replace by path")).small().outline().w_fill().disabled(!can_edit).clicked() {
+                    action = Some(Interaction::BeginBatch);
                 }
                 ui.row().w_fill().gap(3).children(|ui| {
                     if ui.button(tr("折叠", "Collapse")).small().outline().w_fill().clicked() {
@@ -336,6 +361,25 @@ impl Editor {
         if !self.dock_current() {
             self.dock_invalidate();
             return Err("Source changed; refresh the tree".into());
+        }
+        match action {
+            Interaction::BeginBatch => {
+                if self.tab().read_only {
+                    return Err("Document is read-only".into());
+                }
+                let query = self.json_tree_dock.session.tree_query.clone();
+                self.json_tree_dock.batch.begin(&query);
+                self.json_tree_dock.session.status.clear();
+                return Ok(());
+            }
+            Interaction::PreviewBatch => return self.prepare_json_batch(),
+            Interaction::ApplyBatch => return self.apply_json_batch(),
+            Interaction::CancelBatch => {
+                self.json_tree_dock.batch = BatchEditor::default();
+                self.json_tree_dock.session.status.clear();
+                return Ok(());
+            }
+            _ => {}
         }
         let result = self.dock_session(|e| -> Result<(), String> {
             let (_, _, base) = e.json_tools.source.ok_or("Tree is empty")?;
@@ -463,22 +507,6 @@ impl Editor {
             .range
             .end;
         self.json_tree_dock.computed = None;
-        if !self.json_tools.tree_query.trim_start().starts_with('@') {
-            self.json_tools.tree_matches = Some(BTreeSet::new());
-            self.json_tools.tree_edit = None;
-            self.json_tools.tree_selected = 0;
-            self.json_tools.page = 0;
-            let source = self
-                .doc()
-                .text()
-                .get(base..base + end)
-                .ok_or("Invalid tree source range")?;
-            if let Some(result) = self.dock_computed_result(source)? {
-                self.json_tree_dock.computed = Some((self.json_tools.tree_query.clone(), result));
-                self.json_tools.status.clear();
-                return Ok(());
-            }
-        }
         let result = self
             .doc()
             .text()
@@ -515,11 +543,28 @@ impl Editor {
                 self.json_tools.status = format!("{} matching source node(s)", indices.len());
                 Ok(())
             }
-            Err(e) => {
+            Err(source_error) => {
                 self.json_tools.tree_matches = Some(BTreeSet::new());
+                self.json_tools.tree_edit = None;
                 self.json_tools.tree_selected = 0;
                 self.json_tools.page = 0;
-                Err(e)
+                // Source-node resolution takes priority, including valid @ paths.
+                // A failed source query may be a read-only expression, never an
+                // implicit mutation or permission to use previous source nodes.
+                let source = self
+                    .doc()
+                    .text()
+                    .get(base..base + end)
+                    .ok_or("Invalid tree source range")?;
+                match self.dock_computed_result(source)? {
+                    Some(result) => {
+                        self.json_tree_dock.computed =
+                            Some((self.json_tools.tree_query.clone(), result));
+                        self.json_tools.status.clear();
+                        Ok(())
+                    }
+                    None => Err(source_error),
+                }
             }
         }
     }
@@ -656,6 +701,238 @@ mod tests {
             };
             self.click(label, Role::Button);
         }
+    }
+    fn batch_preview(d: &mut Desktop, path: &str, replacement: &str) {
+        d.click("Batch replace by path", Role::Button);
+        d.set("Source node path", Role::TextInput, path);
+        d.set(
+            "Batch replacement JSON",
+            Role::MultilineTextInput,
+            replacement,
+        );
+        d.click("Preview batch replacement", Role::Button);
+    }
+    #[test]
+    fn batch_edit_cpui_preview_cancel_apply_one_undo_redo() {
+        let mut d = Desktop::new(1050., 785., true);
+        let source = "prefix\r\n/*keep*/ [{\"金额\":1e999},{\"金额\":2},{\"金额\":0},]\r\nsuffix";
+        let start = source.find("/*keep*/").unwrap();
+        let end = source.find("\r\nsuffix").unwrap();
+        d.app.json_tools.load(&d.app.dir);
+        d.app.json_tools.jsonc_read = true;
+        d.app.doc_mut().replace_range(0..0, source).unwrap();
+        d.app.doc_mut().set_selection(start, end).unwrap();
+        d.settle();
+        d.open_tree();
+        let rev = d.app.doc().revision();
+        batch_preview(&mut d, "@[@.`金额` > 0].`金额`", r#""甲\r\n😀""#);
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        assert_eq!(d.app.doc().text(), source);
+        assert_eq!(d.app.doc().revision(), rev);
+        d.click("Cancel batch replacement", Role::Button);
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        assert_eq!(d.app.doc().selection(), start..end);
+        batch_preview(&mut d, "@[@.`金额` > 0].`金额`", r#""甲\r\n😀""#);
+        d.click("Apply batch replacement", Role::Button);
+        let expected = source
+            .replace("1e999", r#""甲\r\n😀""#)
+            .replace(":2}", r#":"甲\r\n😀"}"#);
+        assert_eq!(d.app.doc().text(), expected);
+        assert!(d.app.json_tree_dock.stale);
+        d.app.editor_focus();
+        d.settle();
+        d.shortcut("mod-z");
+        assert_eq!(d.app.doc().text(), source);
+        d.shortcut("mod-y");
+        assert_eq!(d.app.doc().text(), expected);
+    }
+    #[test]
+    fn batch_edit_cpui_rejects_bad_and_stale_previews() {
+        let mut d = Desktop::new(1050., 785., true);
+        let source = "[{\"x\":1,},{\"x\":2}]";
+        d.app.json_tools.load(&d.app.dir);
+        d.app.json_tools.jsonc_read = true;
+        d.app.doc_mut().replace_range(0..0, source).unwrap();
+        d.app.doc_mut().set_selection(0, 0).unwrap();
+        d.settle();
+        d.open_tree();
+        let rev = d.app.doc().revision();
+        for (path, replacement) in [
+            ("@[:]", "0"),
+            ("@[:].x", "01"),
+            ("@[:].missing", "0"),
+            ("@[:].x = 0", "0"),
+        ] {
+            batch_preview(&mut d, path, replacement);
+            assert!(d.app.json_tree_dock.batch.preview.is_none(), "{path}");
+            d.click("Cancel batch replacement", Role::Button);
+            assert_eq!(d.app.doc().revision(), rev);
+        }
+        batch_preview(&mut d, "@[:].x", "3");
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        d.app.doc_mut().set_selection(1, 1).unwrap();
+        d.settle();
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        assert_eq!(d.app.doc().text(), source);
+        batch_preview(&mut d, "@[:].x", "3");
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        d.app.tab_mut().read_only = true;
+        d.settle();
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        d.app.tab_mut().read_only = false;
+        d.settle();
+        batch_preview(&mut d, "@[:].x", "3");
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        assert!(d.app.plugins.set_enabled("cpnotepad-json-tools", false));
+        assert!(d.app.plugins.set_enabled("cpnotepad-json-tools", true));
+        d.settle();
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        assert!(d.app.json_tree_dock.stale);
+        assert_eq!(d.app.doc().revision(), rev);
+        assert_eq!(d.app.doc().text(), source);
+    }
+    #[test]
+    fn batch_edit_cpui_expression_and_source_first_route() {
+        let mut d = Desktop::new(1050., 785., true);
+        let source = r#"[{"x":1},{"x":2},{"x":3}]"#;
+        d.app.doc_mut().replace_range(0..0, source).unwrap();
+        d.app.doc_mut().set_selection(0, 0).unwrap();
+        d.settle();
+        d.open_tree();
+        d.query("@[0].x");
+        assert!(d.app.json_tree_dock.computed.is_none());
+        d.query("@[0].x + 1");
+        assert_eq!(d.app.json_tree_dock.computed.as_ref().unwrap().1, "2");
+        assert_eq!(d.app.doc().text(), source);
+        assert!(
+            d.ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .all(|(_, n)| n.label() != Some("Edit node"))
+        );
+        d.click("Reset", Role::Button);
+        d.click("Batch replace by path", Role::Button);
+        d.set("Source node path", Role::TextInput, "@[:].x");
+        d.click("Per-node expression", Role::Button);
+        d.set(
+            "Per-node replacement expression",
+            Role::MultilineTextInput,
+            "@ + 10",
+        );
+        d.click("Preview batch replacement", Role::Button);
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        assert_eq!(d.app.doc().text(), source);
+        d.click("Apply batch replacement", Role::Button);
+        assert_eq!(d.app.doc().text(), r#"[{"x":11},{"x":12},{"x":13}]"#);
+        d.app.editor_focus();
+        d.settle();
+        d.shortcut("mod-z");
+        assert_eq!(d.app.doc().text(), source);
+        d.refresh();
+        d.click("Batch replace by path", Role::Button);
+        d.set("Source node path", Role::TextInput, "@[:].x");
+        d.click("Per-node expression", Role::Button);
+        d.set(
+            "Per-node replacement expression",
+            Role::MultilineTextInput,
+            "@ = 10",
+        );
+        d.click("Preview batch replacement", Role::Button);
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        assert_eq!(d.app.doc().text(), source);
+    }
+    #[test]
+    fn batch_edit_cpui_overlap_and_match_budget() {
+        let mut d = Desktop::new(1050., 785., true);
+        let source = format!(
+            "{{\"x\":{{\"x\":1}},\"list\":[{}]}}",
+            vec!["0"; 257].join(",")
+        );
+        d.app.doc_mut().replace_range(0..0, &source).unwrap();
+        d.app.doc_mut().set_selection(0, 0).unwrap();
+        d.settle();
+        d.open_tree();
+        for path in ["@..x", "@.list[:]"] {
+            batch_preview(&mut d, path, "1");
+            assert!(d.app.json_tree_dock.batch.preview.is_none(), "{path}");
+            d.click("Cancel batch replacement", Role::Button);
+            assert_eq!(d.app.doc().text(), source);
+        }
+        d.click("Batch replace by path", Role::Button);
+        d.set("Source node path", Role::TextInput, "@.list[:17]");
+        d.click("Per-node expression", Role::Button);
+        d.set(
+            "Per-node replacement expression",
+            Role::MultilineTextInput,
+            "@ + 1",
+        );
+        d.click("Preview batch replacement", Role::Button);
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
+        assert_eq!(d.app.doc().text(), source);
+    }
+    #[test]
+    fn batch_edit_cpui_rejects_undo_epoch_and_switched_tab_before_next_frame() {
+        let mut d = Desktop::new(1050., 785., true);
+        let source = "[1,2]";
+        d.app.doc_mut().replace_range(0..0, source).unwrap();
+        d.app.doc_mut().set_selection(0, 0).unwrap();
+        d.settle();
+        d.open_tree();
+        batch_preview(&mut d, "@[:]", "3");
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        d.app.doc_mut().replace_range(1..2, "9").unwrap();
+        assert!(d.app.doc_mut().undo());
+        assert_eq!(d.app.doc().text(), source);
+        assert!(d.app.apply_json_batch().is_err());
+        assert_eq!(d.app.doc().text(), source);
+        d.settle();
+        d.refresh();
+        batch_preview(&mut d, "@[:]", "3");
+        assert!(d.app.json_tree_dock.batch.preview.is_some());
+        d.app.new_tab();
+        assert!(d.app.apply_json_batch().is_err());
+        assert_eq!(d.app.doc().text(), "");
+        d.app.activate(0);
+        assert_eq!(d.app.doc().text(), source);
+    }
+    #[test]
+    fn batch_edit_cpui_preview_pages_include_final_change_before_apply() {
+        let mut d = Desktop::new(880., 710., true);
+        let source = "[0,1,2,3,4,5,6,7,8,9,10]";
+        d.app.doc_mut().replace_range(0..0, source).unwrap();
+        d.app.doc_mut().set_selection(0, 0).unwrap();
+        d.settle();
+        d.open_tree();
+        let rev = d.app.doc().revision();
+        batch_preview(&mut d, "@[:]", "99");
+        let has_label = |d: &Desktop, label: &str| {
+            d.ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .any(|(_, n)| n.label() == Some(label) || n.value() == Some(label))
+        };
+        assert!(has_label(&d, "1/3"));
+        assert!(has_label(&d, "1. /0 @ 1..2"));
+        assert!(!has_label(&d, "11. /10 @ 21..23"));
+        d.click("Next replacement preview page", Role::Button);
+        assert!(has_label(&d, "2/3"));
+        assert!(has_label(&d, "6. /5 @ 11..12"));
+        d.click("Next replacement preview page", Role::Button);
+        assert!(has_label(&d, "3/3"));
+        assert!(has_label(&d, "11. /10 @ 21..23"));
+        assert!(has_label(&d, "- 10"));
+        assert!(has_label(&d, "+ 99"));
+        assert!(has_label(&d, "Apply batch replacement"));
+        assert_eq!(d.app.doc().text(), source);
+        assert_eq!(d.app.doc().revision(), rev);
+        d.click("Previous replacement preview page", Role::Button);
+        assert!(has_label(&d, "2/3"));
+        d.click("Cancel batch replacement", Role::Button);
+        assert_eq!(d.app.doc().text(), source);
+        assert_eq!(d.app.doc().revision(), rev);
+        assert!(d.app.json_tree_dock.batch.preview.is_none());
     }
     #[test]
     fn real_dock_layout_snapshot_in_both_appearances() {

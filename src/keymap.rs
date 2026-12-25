@@ -302,6 +302,7 @@ impl Editor {
                 let entries = self
                     .plugins
                     .commands()
+                    .filter(|p| p.input != notepadcp_plugins::CommandInput::PanelState)
                     .map(|p| (p.id.to_owned(), p.name.to_owned(), p.plugin_name.to_owned()))
                     .collect::<Vec<_>>();
                 for (id, name, plugin) in entries {

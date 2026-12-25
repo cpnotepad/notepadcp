@@ -40,6 +40,7 @@ pub enum Modal {
     UntitledName,
     ConfirmReplaceOpen,
     PluginReplacePreview,
+    PluginEditPreview,
     PluginClipboardPreview,
     ConfirmSaveAs,
     ConfirmRevert,
@@ -190,6 +191,7 @@ impl Tab {
 
 pub struct Editor {
     pub(crate) plugin_text_import: crate::plugin_text_import::TextImportState,
+    pub(crate) plugin_edit: Option<crate::plugin_document_edit::PendingEdit>,
     pub(crate) plugin_replace: Option<crate::plugin_document_replace::PendingReplace>,
     pub(crate) plugin_clipboard: Option<crate::plugin_clipboard::PendingClipboard>,
     pub plugin_events: crate::plugin_events::PluginEvents,
@@ -410,6 +412,7 @@ impl Editor {
             plugin_events: Default::default(),
             plugin_text_import: Default::default(),
             plugin_replace: None,
+            plugin_edit: None,
             plugin_clipboard: None,
             converter_tools: Default::default(),
             export_tools: Default::default(),
@@ -498,6 +501,7 @@ impl Editor {
         }
         if index != self.current {
             self.clear_plugin_clipboard_preview();
+            self.plugin_edit = None;
         }
         if let Some(groups) = &self.pane_groups {
             let id = self.tabs[index].id;
@@ -558,6 +562,7 @@ impl Editor {
     }
     pub fn add_tab(&mut self, doc: Document, name: String) {
         self.clear_plugin_clipboard_preview();
+        self.plugin_edit = None;
         self.next_id += 1;
         if self.pane_groups.is_none() && self.clone_visible() {
             self.secondary = None;

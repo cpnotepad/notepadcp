@@ -76,3 +76,7 @@ window. The explicit ignored `live_registry_https` test contacts the public
 reviewed index when permitted. The public catalog contains separately approved artifacts only. A locally tested candidate is not a marketplace update. Native
 Windows/macOS display, real third-party approval publication and actual
 platform-specific certificate/proxy behavior require later end-to-end testing.
+
+## Manual local replacements
+
+Importing a local JSON manifest with an existing non-built-in ID opens a review of both versions, SHA-256 digests, permission changes and the local source. A labeled upgrade, downgrade or same-version replacement requires another explicit click; identical installed bytes need no reinstall. Cancel, stale approval, identity conflict and write failure preserve the old managed file. An arbitrary local package cannot claim a registry verified badge or privileged first-party commands. Installation and retrieval feedback stays inside Plugins Admin.

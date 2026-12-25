@@ -1,6 +1,6 @@
 [package]
 name = "notepadcp"
-version = "0.3.5"
+version = "0.3.6"
 description = "A native cross-platform editor built with Rust and CPUI"
 edition = "2024"
 rust-version = "1.89"

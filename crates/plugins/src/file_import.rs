@@ -7,13 +7,15 @@ use std::{
     path::{Component, Path},
 };
 
-pub(super) const INCOMPATIBLE_IMPORT_PERMISSIONS: [&str; 6] = [
+pub(super) const INCOMPATIBLE_IMPORT_PERMISSIONS: [&str; 8] = [
     "file_export",
     "clipboard_write",
     "document_context",
     "plugin_settings",
     "document_search",
     "document_replace",
+    "document_edit",
+    "panel_state",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

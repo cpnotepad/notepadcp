@@ -95,6 +95,23 @@ fn sum(raw: impl Iterator<Item = Result<String>>) -> Result<String> {
 /// Returns None for a source-node query. A computed query returns a separate
 /// JSON string; it never returns offsets, authorizes editing, or executes code.
 pub fn query_result_json(source: &str, nodes: &[Node], input: &str) -> Result<Option<String>> {
+    let input = input.trim();
+    if input.is_empty() || (input.starts_with('@') && query_nodes(source, nodes, input).is_ok()) {
+        return Ok(None);
+    }
+    // A successful existing aggregate retains exact lexical output and all
+    // prior semantics. Composed calls and literals use the bounded AST.
+    super::expr::expression_result_json(source, nodes, input).map(Some)
+}
+
+pub(super) const AGGREGATE_WORK: usize = groups::MAX_WORK;
+
+pub(super) fn legacy_result(
+    source: &str,
+    nodes: &[Node],
+    input: &str,
+    remaining: &mut usize,
+) -> Result<Option<String>> {
     let expr = input.trim();
     if expr.starts_with('@') || expr.is_empty() {
         return Ok(None);
@@ -111,7 +128,7 @@ pub fn query_result_json(source: &str, nodes: &[Node], input: &str) -> Result<Op
             .strip_suffix(')')
             .ok_or("Missing closing parenthesis")?
             .trim();
-        return groups::run(source, nodes, op, args).map(Some);
+        return groups::run(source, nodes, op, args, remaining).map(Some);
     }
     if !matches!(
         op,
@@ -151,7 +168,41 @@ pub fn query_result_json(source: &str, nodes: &[Node], input: &str) -> Result<Op
             children[parent].push(i);
         }
     }
+    // Reject duplicate ancestor keys even when only one branch contains
+    // the final value. A direct legacy call cannot bypass AST ambiguity checks.
+    let mut at = *index;
+    while let Some(parent) = nodes[at].parent {
+        if literal(source, &nodes[parent])?.starts_with('{') {
+            let candidate = &nodes[at].path;
+            let mut count = 0;
+            for &sibling in &children[parent] {
+                let cost = candidate
+                    .len()
+                    .saturating_add(nodes[sibling].path.len())
+                    .saturating_add(1);
+                *remaining = remaining
+                    .checked_sub(cost)
+                    .ok_or("Computed aggregate work limit exceeded")?;
+                if nodes[sibling].path == *candidate {
+                    count += 1;
+                }
+            }
+            if count != 1 {
+                return Err("Ambiguous duplicate ancestor key".into());
+            }
+        }
+        at = parent;
+    }
     let kids = &children[*index];
+    // Charge conservative input work for exact arithmetic, raw traversal and
+    // materializing output in addition to the expression's shared tree budget.
+    let cost = literal(source, &nodes[*index])?
+        .len()
+        .saturating_mul(if op == "sum" { 16 } else { 2 })
+        .saturating_add(kids.len());
+    *remaining = remaining
+        .checked_sub(cost)
+        .ok_or("Computed aggregate work limit exceeded")?;
     let mut result = String::from("[");
     let mut first = true;
     let mut emit = |s: &str| -> Result<()> {
@@ -253,13 +304,7 @@ mod tests {
         assert_eq!(run("[true,1e2,false,-2.0]", "sum(@)").unwrap(), "99");
         assert!(run(doc, "len(@.obj.dup)").is_err());
         assert!(run(doc, "len(@.obj.unknown)").is_err());
-        for q in [
-            "sum(@[:])",
-            "sum(@.obj)",
-            "len(sum(@))",
-            "exec(@)",
-            "sum(@) = 0",
-        ] {
+        for q in ["sum(@[:])", "sum(@.obj)", "exec(@)", "sum(@) = 0"] {
             assert!(run(doc, q).is_err(), "{q}");
         }
         assert!(run("[]", "max(@)").is_err());

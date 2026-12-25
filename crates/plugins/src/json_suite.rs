@@ -879,9 +879,11 @@ pub fn self_test_report() -> Result<Vec<String>> {
 // Read-only source-selector implementation lives separately from formatting and
 // document mutation logic. It never executes a script or constructs values.
 mod computed;
+mod expr;
 mod json5;
 mod query;
 pub use computed::query_result_json;
+pub use expr::expression_result_json;
 pub use json5::{
     json5_query_nodes, json5_query_view, json5_syntax_location, json5_tree, parse_json5,
 };

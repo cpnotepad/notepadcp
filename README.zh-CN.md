@@ -27,6 +27,8 @@
 - **接着上次继续。** 默认下次启动时恢复未保存的修改，不写入原文件。
 - **按习惯定制。** 经典和现代主题都可选浅色、深色或跟随系统，支持自定义快捷键，在规则编辑器的四个页签中定制语法。Markdown 默认按系统浅深色使用内置预设，也可单独为当前文档覆盖。
 
+- **安全扩展。** 在插件市场浏览经审核的清单；MIME Tools、Converter 和 Text Export Tools 随程序离线提供，JSON Tools 独立安装。SDK 支持审核式快捷键、工具栏/右键贡献、类型化面板、显式文本输入输出、确认式范围编辑和会话元数据授权。详见 [插件能力对照](docs/plugin-capability-matrix.md) 与 [工具覆盖范围](official-plugins/README.md)。
+
 ## 现代主题
 
 ![NotepadCP 现代深色主题（中文界面），显示同一个示例工作区和 Rust 文件](docs/screenshots/editor-modern-dark-zh-cn.png)

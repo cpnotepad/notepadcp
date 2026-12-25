@@ -3,6 +3,8 @@
 mod clipboard_write;
 mod commands;
 pub use clipboard_write::ClipboardAuthorization;
+mod document_edit;
+pub use document_edit::{EditAuthorization, EditPlan, MAX_DOCUMENT_EDITS};
 mod document_replace;
 mod document_search;
 pub use document_replace::{ReplaceAuthorization, ReplacePlan};
@@ -28,7 +30,10 @@ pub use commands::{
     CommandInfo, CommandInput, CommandOutput, ContextMenu, PluginToolbarButton, MAX_COMMAND_INPUT,
     MAX_COMMAND_OUTPUT,
 };
-pub use panels::{PanelSpec, PluginPanel};
+pub use panels::{
+    PanelControlOption, PanelControlSpec, PanelControlValue, PanelSession, PanelSpec, PluginPanel,
+    MAX_PANEL_CONTROLS,
+};
 use serde::{Deserialize, Serialize};
 pub use settings::{
     PluginSettingOption, PluginSettingSpec, PluginSettingValue, PluginSettingsStore,
@@ -310,7 +315,12 @@ impl Manifest {
                 .then_some("document_context"),
             (m.commands.iter().any(|c| c.search_spec().is_some())).then_some("document_search"),
             (m.commands.iter().any(|c| c.replace_spec().is_some())).then_some("document_replace"),
+            (m.commands.iter().any(|c| c.edit_spec().is_some())).then_some("document_edit"),
             (!m.panels.is_empty()).then_some("panels"),
+            m.commands
+                .iter()
+                .any(|c| c.input == CommandInput::PanelState)
+                .then_some("panel_state"),
             (!m.settings.is_empty()).then_some("plugin_settings"),
             m.commands
                 .iter()
@@ -332,7 +342,19 @@ impl Manifest {
         let declared: BTreeSet<_> = m.permissions.iter().cloned().collect();
         if required.is_empty() || required != declared || declared.len() != m.permissions.len() {
             return Err(error(
-                "permissions must exactly match contributions, without duplicates: themes, syntax, commands, events, panels, document_context, file_export, document_search, document_replace, plugin_settings, file_import, clipboard_write",
+                "permissions must exactly match contributions, without duplicates: themes, syntax, commands, events, panels, panel_state, document_context, file_export, document_search, document_replace, plugin_settings, file_import, clipboard_write, document_edit",
+            ));
+        }
+        if required.contains("panel_state")
+            && required.iter().any(|p| {
+                matches!(
+                    p.as_str(),
+                    "file_import" | "file_export" | "clipboard_write" | "document_edit"
+                )
+            })
+        {
+            return Err(error(
+                "panel_state cannot be combined with file or clipboard I/O or document_edit",
             ));
         }
         if required.contains("file_export") && required.contains("document_context") {
@@ -349,7 +371,7 @@ impl Manifest {
                 .iter()
                 .any(|p| required.contains(*p))
         {
-            return Err(error("file_import cannot be combined with file_export, clipboard_write, document context, settings, search or replacement"));
+            return Err(error("file_import cannot be combined with file_export, clipboard_write, panel_state, document context, settings, search, replacement or batch edit"));
         }
         // Clipboard output must never be combined with an input or capability
         // able to obtain other documents, files, settings or background events.
@@ -372,6 +394,23 @@ impl Manifest {
             return Err(error(
                 "clipboard_write packages require selection-only copy_text commands",
             ));
+        }
+        if required.contains("document_edit")
+            && (required.iter().any(|p| {
+                !matches!(
+                    p.as_str(),
+                    "document_edit" | "commands" | "themes" | "syntax"
+                )
+            }) || m.commands.iter().any(|c| {
+                c.output != CommandOutput::PreviewEdit
+                    || c.input != CommandInput::Selection
+                    || !c.id.starts_with(&format!("{}.", m.id))
+                    || c.id.len() == m.id.len() + 1
+                    || !commands::toolbar_label_valid(&c.name)
+                    || !commands::toolbar_label_valid(&m.name)
+            }))
+        {
+            return Err(error("document_edit packages require reviewed, namespaced preview-only commands and no other active capabilities"));
         }
         settings::validate(&m.settings)?;
         if m.settings.is_empty()
@@ -487,6 +526,7 @@ impl Manifest {
                         | "file_export"
                         | "document_search"
                         | "document_replace"
+                        | "document_edit"
                         | "file_import"
                         | "clipboard_write"
                 )
@@ -526,15 +566,58 @@ pub struct PluginInstall {
     manifest: Manifest,
     bytes: Vec<u8>,
     info: PluginInfo,
-    replace_fingerprint: Option<String>,
+    replacement: Option<ReplacementSnapshot>,
 }
 impl PluginInstall {
     pub fn info(&self) -> &PluginInfo {
         &self.info
     }
     pub fn updating(&self) -> bool {
-        self.replace_fingerprint.is_some()
+        self.replacement.is_some()
     }
+    pub fn previous_info(&self) -> Option<&PluginInfo> {
+        self.replacement.as_ref().map(|r| &r.info)
+    }
+    pub fn replacement_kind(&self) -> Option<ReplacementKind> {
+        self.replacement.as_ref().map(|r| r.kind)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplacementKind {
+    Upgrade,
+    Downgrade,
+    SameVersion,
+    Unknown,
+}
+#[derive(Debug, Eq, PartialEq)]
+struct ManagedStamp {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+fn managed_stamp(path: &Path) -> Result<ManagedStamp, PluginError> {
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_file() {
+        return Err(error("not a regular managed plugin file"));
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(ManagedStamp {
+        length: m.len(),
+        modified: m.modified().ok(),
+        created: m.created().ok(),
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino()),
+    })
+}
+struct ReplacementSnapshot {
+    info: PluginInfo,
+    kind: ReplacementKind,
+    path: PathBuf,
+    stamp: ManagedStamp,
+    epoch: u64,
 }
 impl PluginInfo {
     pub fn requires_approval(&self) -> bool {
@@ -547,6 +630,7 @@ impl PluginInfo {
             || self.permissions.contains("plugin_settings")
             || self.permissions.contains("document_search")
             || self.permissions.contains("document_replace")
+            || self.permissions.contains("document_edit")
     }
     fn from_manifest(
         manifest: &Manifest,
@@ -766,6 +850,11 @@ impl PluginManager {
         if command.input != CommandInput::Selection {
             return Err(error(
                 "command requires explicitly declared document context",
+            ));
+        }
+        if command.output == CommandOutput::PreviewEdit {
+            return Err(error(
+                "document edit requires reviewed host preview and explicit apply",
             ));
         }
         if command.output == CommandOutput::CopyText {
@@ -1087,7 +1176,91 @@ impl PluginManager {
             manifest,
             bytes,
             info,
-            replace_fingerprint: None,
+            replacement: None,
+        })
+    }
+
+    fn replacement_snapshot(
+        &self,
+        old: &Entry,
+        manifest: &Manifest,
+    ) -> Result<ReplacementSnapshot, PluginError> {
+        let path = old
+            .file
+            .as_ref()
+            .ok_or_else(|| error("built-in plugin cannot be replaced"))?;
+        let stamp = managed_stamp(path)?;
+        let bytes = read_manifest(path)?;
+        if managed_stamp(path)? != stamp
+            || fingerprint(&bytes) != old.fingerprint
+            || artifact_sha256(&bytes) != old.sha256
+        {
+            return Err(error(
+                "installed plugin changed; refresh and review it again",
+            ));
+        }
+        let kind = match (
+            semver::Version::parse(&manifest.version),
+            semver::Version::parse(&old.manifest.version),
+        ) {
+            (Ok(new), Ok(old)) => match new.cmp_precedence(&old) {
+                std::cmp::Ordering::Greater => ReplacementKind::Upgrade,
+                std::cmp::Ordering::Less => ReplacementKind::Downgrade,
+                std::cmp::Ordering::Equal => ReplacementKind::SameVersion,
+            },
+            _ if manifest.version == old.manifest.version => ReplacementKind::SameVersion,
+            _ => ReplacementKind::Unknown,
+        };
+        Ok(ReplacementSnapshot {
+            info: PluginInfo::from_manifest(
+                &old.manifest,
+                old.fingerprint.clone(),
+                old.sha256.clone(),
+                old.enabled,
+                false,
+                old.approved,
+            ),
+            kind,
+            path: path.clone(),
+            stamp,
+            epoch: self.approval_epoch,
+        })
+    }
+
+    /// UI-only local file review. Unlike prepare_install, this explicitly
+    /// supports replacement of a managed non-built-in plugin; never writes.
+    pub fn prepare_local_install_or_replace(
+        &self,
+        source: &Path,
+    ) -> Result<PluginInstall, PluginError> {
+        let bytes = read_manifest(source)?;
+        let manifest = Manifest::parse(&bytes)?;
+        let fp = fingerprint(&bytes);
+        let sha = artifact_sha256(&bytes);
+        let replacement = if let Some(old) = self.plugins.get(&manifest.id) {
+            let snapshot = self.replacement_snapshot(old, &manifest)?;
+            if fp == old.fingerprint && sha == old.sha256 && bytes == read_manifest(&snapshot.path)?
+            {
+                return Err(error(format!("Already installed: {}", manifest.name)));
+            }
+            Some(snapshot)
+        } else {
+            None
+        };
+        self.check_add_except(&manifest, replacement.is_some())?;
+        let info = PluginInfo::from_manifest(
+            &manifest,
+            fp,
+            sha,
+            false,
+            false,
+            !manifest.requires_approval(),
+        );
+        Ok(PluginInstall {
+            manifest,
+            bytes,
+            info,
+            replacement,
         })
     }
 
@@ -1115,9 +1288,9 @@ impl PluginManager {
             ));
         }
         let previous = self.plugins.get(&manifest.id);
-        let replace_fingerprint = match previous {
+        let replacement = match previous {
             Some(old) if old.file.is_some() && entry.newer_than(&old.manifest.version) => {
-                Some(old.fingerprint.clone())
+                Some(self.replacement_snapshot(old, &manifest)?)
             }
             Some(_) => {
                 return Err(error(
@@ -1126,7 +1299,7 @@ impl PluginManager {
             }
             None => None,
         };
-        self.check_add_except(&manifest, replace_fingerprint.is_some())?;
+        self.check_add_except(&manifest, replacement.is_some())?;
         let fp = fingerprint(&bytes);
         let info = PluginInfo::from_manifest(
             &manifest,
@@ -1140,13 +1313,13 @@ impl PluginManager {
             manifest,
             bytes,
             info,
-            replace_fingerprint,
+            replacement,
         })
     }
 
     /// Commit exactly the previously reviewed bytes. Call only after the user's
-    /// explicit approval for this review. Only an approved registry update
-    /// may atomically replace the exact previously installed manifest.
+    /// explicit approval for this review. A reviewed registry update or local
+    /// replacement atomically replaces only the exact previous managed file.
     pub fn install_prepared(
         &mut self,
         reviewed: PluginInstall,
@@ -1156,12 +1329,12 @@ impl PluginManager {
             manifest,
             bytes,
             info,
-            replace_fingerprint,
+            replacement,
         } = reviewed;
         fs::create_dir_all(dir)?;
         let _lock = profile_lock(dir)?;
         let name = manifest.id.clone();
-        if let Some(old_fingerprint) = replace_fingerprint {
+        if let Some(previous) = replacement {
             let old = self
                 .plugins
                 .get(&name)
@@ -1172,8 +1345,19 @@ impl PluginManager {
                 .filter(|p| p.parent() == Some(dir))
                 .ok_or_else(|| error("not a managed plugin file"))?
                 .clone();
-            if old.fingerprint != old_fingerprint
-                || fingerprint(&read_manifest(&path)?) != old_fingerprint
+            let current_stamp = managed_stamp(&path)?;
+            let current = read_manifest(&path)?;
+            if self.approval_epoch != previous.epoch
+                || path != previous.path
+                || current_stamp != previous.stamp
+                || managed_stamp(&path)? != current_stamp
+                || old.enabled != previous.info.enabled
+                || (old.manifest.requires_approval() && !old.approved)
+                    != previous.info.needs_approval
+                || old.fingerprint != previous.info.fingerprint
+                || old.sha256 != previous.info.sha256
+                || fingerprint(&current) != previous.info.fingerprint
+                || artifact_sha256(&current) != previous.info.sha256
             {
                 return Err(error("installed plugin changed; review it again"));
             }
@@ -1182,6 +1366,9 @@ impl PluginManager {
             let mut staged = tempfile::NamedTempFile::new_in(dir)?;
             staged.write_all(&bytes)?;
             staged.as_file().sync_all()?;
+            if managed_stamp(&path)? != previous.stamp || read_manifest(&path)? != current {
+                return Err(error("installed plugin changed; review it again"));
+            }
             // Atomic replacement, same directory and checked old content. A
             // failed write or persist leaves the installed manifest unchanged.
             staged

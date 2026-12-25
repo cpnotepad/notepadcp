@@ -105,6 +105,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::OpenDocuments => ("已打开的文档", "Open Documents"),
         Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
         Modal::PluginReplacePreview => ("预览插件替换", "Preview plugin replacement"),
+        Modal::PluginEditPreview => ("预览插件范围编辑", "Preview plugin range edits"),
         Modal::PluginClipboardPreview => ("预览插件剪贴板内容", "Preview plugin clipboard text"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
@@ -143,6 +144,9 @@ impl Editor {
         if mode != Modal::PluginClipboardPreview || !self.plugin_clipboard_valid() {
             self.clear_plugin_clipboard_preview();
         }
+        if mode != Modal::PluginEditPreview || !self.plugin_edit_valid() {
+            self.plugin_edit = None;
+        }
         if mode != Modal::PluginReplacePreview {
             self.plugin_replace = None;
         }
@@ -180,8 +184,10 @@ impl Editor {
             Modal::UserLanguages
                 | Modal::EditUserLanguage
                 | Modal::Plugins
+                | Modal::ReviewPlugin
                 | Modal::JsonTools
                 | Modal::ConverterTools
+                | Modal::PluginEditPreview
                 | Modal::PluginReplacePreview
                 | Modal::PluginClipboardPreview
         );
@@ -206,6 +212,14 @@ impl Editor {
                     }
                     self.plugin_clipboard_preview(ui);
                     footer(ui,cancel,tr("复制到系统剪贴板","Copy to system clipboard"),self.plugin_clipboard_valid(),false)
+                }
+                Modal::PluginEditPreview => {
+                    if self.plugin_edit.is_none(){
+                        ui.text(tr("文档或授权已变化，未修改。","Document or approval changed. Nothing modified."));
+                        return dismiss_button(ui,cancel);
+                    }
+                    self.plugin_edit_preview(ui);
+                    footer(ui,cancel,tr("应用", "Apply"),self.plugin_edit_valid(),true)
                 }
                 Modal::PluginReplacePreview => {
                     if self.plugin_replace.is_none(){return Action::Cancel;}
@@ -263,14 +277,40 @@ impl Editor {
                 Modal::ReviewPlugin => {
                     let Some(review)=&self.plugin_review else{return Action::Cancel;};
                     let info=review.info();
+                    let height=(ui.window_size().1-160.).clamp(125.,510.);
+                    ui.scroll().w_fill().h(height).scrollbar_gutter().children(|ui| {
                     ui.text(&info.name).font_semibold().truncate().w_fill();
                     stat(ui,tr("插件 ID","Plugin ID"),&info.id);
                     stat(ui,tr("插件版本","Plugin version"),&info.version);
+                    if let Some(old)=review.previous_info(){
+                        ui.text(format!("{}: {} → {}",tr("替换版本","Replace version"),old.version,info.version)).font_semibold().w_fill();
+                        let verified=|p:&notepadcp_plugins::PluginInfo| crate::marketplace::Row{
+                            installed:Some(p.clone()),entry:self.market.catalog.as_ref().and_then(|c|c.plugins.iter().find(|e|e.id==p.id)).cloned()
+                        }.verified_publisher();
+                        for (label,p) in [(tr("原版本","Previous manifest"),old),(tr("新版本","New manifest"),info)]{
+                            ui.row().w_fill().gap(5).children(|ui|{
+                                if verified(p){ui.icon(IconName::ShieldCheck).size(15.);}
+                                ui.text(format!("{label}: {}",if verified(p){tr("已核验的确切字节","Exact verified bytes")}else{tr("未核验发布者","Publisher not verified")})).font_medium().w_fill();
+                            });
+                            ui.text(format!("SHA-256: {}",p.sha256)).mono().text_sm().w_fill().tooltip(&p.sha256);
+                        }
+                        let added=info.permissions.difference(&old.permissions).cloned().collect::<Vec<_>>().join(", ");
+                        let removed=old.permissions.difference(&info.permissions).cloned().collect::<Vec<_>>().join(", ");
+                        ui.text(format!("{}: {}",tr("新增权限","Added permissions"),if added.is_empty(){tr("无","None")}else{&added})).text_sm().w_fill();
+                        ui.text(format!("{}: {}",tr("移除权限","Removed permissions"),if removed.is_empty(){tr("无","None")}else{&removed})).text_sm().w_fill();
+                        ui.text(tr("确认后才替换现有清单。取消或失败保留原版本。新清单按确切字节重新审核。","Only confirmation replaces the installed manifest. Cancellation or failure keeps the old version. The new exact bytes are reviewed independently.")).font_semibold().w_fill();
+                    }else if review.installing(){
+                        ui.text(format!("SHA-256: {}",info.sha256)).mono().text_sm().w_fill().tooltip(&info.sha256);
+                    }
+                    if let Some(path)=review.local_path(){
+                        ui.text(tr("来源：你选择的本地 JSON 清单","Source: locally selected JSON manifest")).text_sm().font_medium().w_fill();
+                        ui.text(path.display().to_string()).text_sm().w_fill().tooltip(path.display().to_string());
+                    }
                     if let Some(entry)=review.market(){
                         stat(ui,tr("发布者","Publisher"),&entry.owner);
                         stat(ui,tr("许可证","License"),&entry.license);
                         ui.text(tr("来源：NotepadCP 审核索引","Source: NotepadCP reviewed registry")).text_sm().muted();
-                        ui.text(format!("SHA-256 {}",entry.sha256)).mono().text_sm().truncate().w_fill();
+
                         if review.updating(){ui.text(tr("更新将替换现有清单；失败保留原版本。","This replaces the current manifest; failure retains the existing version.")).text_sm().muted();}
                     }
                     let roles=info.permissions.iter().map(|p|match p.as_str(){
@@ -282,6 +322,7 @@ impl Editor {
                         "document_search"=>tr("当前文档有界查找与选区","Bounded active document search and selection"),
                         "document_context"=>tr("当前文档只读上下文","Read-only active document context"),
                         "panels"=>tr("宿主渲染的停靠面板","Host-rendered docked panels"),
+                        "panel_state"=>tr("当前面板字段只读快照","Read-only current panel fields"),
                         "file_import"=>tr("主动选择 UTF-8 文本","Explicit native-picked UTF-8 text"),
                         "file_export"=>tr("主动另存 UTF-8 文本","Explicit UTF-8 text export"),
                         "clipboard_write"=>tr("预览确认后写入系统剪贴板","Preview-confirmed system clipboard write"),
@@ -290,7 +331,7 @@ impl Editor {
                     }).collect::<Vec<_>>().join(" · ");
                     stat(ui,tr("能力","Capabilities"),roles);
                     if info.command_count>0 {stat(ui,tr("命令","Commands"),info.command_count);}
-                    if info.exports_document {ui.text(tr("导出命令读取选区，未选中时读取当前文档；结果打开独立未保存标签，不修改原文档。","Export commands read the selection or current document when none is selected. Results open in a new unsaved tab; the original is unchanged.")).text_sm().muted();}
+                    if info.exports_document {ui.text(tr("新文档命令按清单声明的输入范围读取；结果打开独立未保存标签，不修改原文档。","New-document commands use their declared input scope. Results open in a new unsaved tab; the original is unchanged.")).text_sm().muted();}
                     if info.permissions.contains("document_replace") {
                         ui.text(tr("仅主动调用时预览当前文档固定文字替换；必须另行点击应用，最多 256 KiB 范围、2048 处匹配、1 MiB 输出；不会保存文件。","Explicit invocation previews fixed literal replacement in the current document. Apply must be clicked separately; max 256 KiB scope, 2048 matches and 1 MiB output. Never saves files.")).text_sm().muted();
                     }
@@ -301,7 +342,10 @@ impl Editor {
                         ui.text(tr("仅主动调用时提供清单声明的当前行、选区或全文（最多 256 KiB），或不含文件名/路径/正文的文档元数据。结果只显示状态或新标签。","Explicit invocation alone supplies the declared current line, selection or document (up to 256 KiB), or metadata without filename, path or contents. Results appear only in status or a new tab.")).text_sm().muted();
                     }
                     if info.permissions.contains("panels") {
-                        ui.text(tr("面板仅显示静态内容和显式命令按钮，不会自动执行、读取文档或打开网页。","Panels show static content and explicit command buttons; they do not execute, read documents or open web pages automatically.")).text_sm().muted();
+                        ui.text(tr("面板显示宿主控件、静态内容及显式命令按钮，不会自动执行、读取文档或打开网页。","Panels show host-owned controls, static content and explicit command buttons; they do not execute, read documents or open web pages automatically.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("panel_state") {
+                        ui.text(tr("面板字段仅保存在当前会话；只有点击所属面板的命令按钮才提供该字段的 JSON 快照。结果只显示状态或新标签，不提供文档内容、文件或剪贴板访问。","Panel fields exist only in the active panel session. Clicking its command button supplies a JSON snapshot of its fields only. Output is status or a new tab; no document contents, file or clipboard access.")).text_sm().muted();
                     }
                     if info.permissions.contains("file_import") {
                         ui.text(tr("仅主动执行并通过系统打开对话框选择单个本地 UTF-8 .txt（最多 256 KiB）时，内容才交给此本地插件转换。不会提供路径，不保存、不上传、不修改原文档。","Only after explicit invocation and selecting one local UTF-8 .txt in the native open dialog (up to 256 KiB) are its contents supplied to this local plugin. No path disclosure, save, upload, or source modification.")).text_sm().muted();
@@ -321,7 +365,17 @@ impl Editor {
                         ui.text(tr("这是数据清单，不包含可执行插件代码。","This is a data manifest and includes no executable plugin code.")).muted().text_sm();
                     }
                     if info.requires_approval() {ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();}
-                    footer(ui,cancel,if review.updating(){tr("允许并更新","Approve and update")}else if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")},true,false)
+                    });
+                    let accept=if review.local_path().is_some() && review.updating(){
+                        use notepadcp_plugins::ReplacementKind::*;
+                        match review.replacement_kind(){
+                            Some(Upgrade)=>tr("升级并替换","Upgrade & replace"),
+                            Some(Downgrade)=>tr("确认降级","Confirm downgrade"),
+                            Some(SameVersion)=>tr("替换相同版本","Replace same version"),
+                            _=>tr("审核并替换","Replace (review)"),
+                        }
+                    }else if review.updating(){tr("允许并更新","Approve and update")}else if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")};
+                    footer(ui,cancel,accept,true,matches!(review.replacement_kind(),Some(notepadcp_plugins::ReplacementKind::Downgrade)))
                 }
                 Modal::ConfirmPlugin => {
                     ui.text(&self.plugin_remove).mono().truncate().w_fill();
@@ -590,6 +644,8 @@ impl Editor {
         }
         if mode == Modal::Plugins {
             self.market.cancel();
+            self.market.operation_notice = None;
+            self.plugin_review = None;
         }
         if matches!(
             mode,
@@ -601,6 +657,9 @@ impl Editor {
         if mode == Modal::UntitledName {
             self.untitled_name_target = None;
             self.untitled_name_input.clear();
+        }
+        if mode == Modal::PluginEditPreview {
+            self.plugin_edit = None;
         }
         if mode == Modal::PluginReplacePreview {
             self.plugin_replace = None;
@@ -624,6 +683,7 @@ impl Editor {
         }
         if matches!(mode, Modal::ConfirmPlugin | Modal::ReviewPlugin) {
             self.plugin_review = None;
+            self.market.operation_notice = None;
             self.prompt(Modal::Plugins);
             return;
         }
@@ -801,6 +861,10 @@ impl Editor {
                     self.confirm_plugin_clipboard(ui);
                     close(self, ui);
                 }
+                Modal::PluginEditPreview => {
+                    self.apply_plugin_edit();
+                    close(self, ui);
+                }
                 Modal::PluginReplacePreview => {
                     self.apply_plugin_replace();
                     close(self, ui);
@@ -828,7 +892,7 @@ impl Editor {
                 }
                 Modal::ReviewPlugin => {
                     if let Err(e) = self.finish_plugin_review() {
-                        self.notify(e);
+                        self.market.operation_notice = Some((false, e));
                     }
                     ui.close_dialog(DIALOG);
                     self.prompt(Modal::Plugins);
@@ -1034,14 +1098,45 @@ impl Editor {
             .text_sm()
             .muted();
         }
-        if let Some(error) = &self.market.error {
-            ui.text(format!(
-                "{}: {error}",
-                tr("请求失败，可重试", "Request failed; retry")
-            ))
-            .text_sm()
-            .muted()
-            .line_clamp(2);
+        let t = ui.theme();
+        for (ok, title, text) in self
+            .market
+            .error
+            .as_ref()
+            .map(|e| {
+                (
+                    false,
+                    tr("市场请求失败，可重试", "Registry request failed; retry"),
+                    e,
+                )
+            })
+            .into_iter()
+            .chain(self.market.operation_notice.as_ref().map(|(ok, text)| {
+                (
+                    *ok,
+                    if *ok {
+                        tr("操作成功", "Operation completed")
+                    } else {
+                        tr("操作失败", "Operation failed")
+                    },
+                    text,
+                )
+            }))
+        {
+            ui.column()
+                .w_fill()
+                .bg(t.surface)
+                .bordered()
+                .rounded(6)
+                .p(8)
+                .gap(3)
+                .children(|ui| {
+                    ui.text(title)
+                        .font_semibold()
+                        .text_color(if ok { t.success } else { t.danger })
+                        .w_fill();
+                    ui.text(text).text_sm().w_fill().tooltip(text);
+                });
         }
         let index = match self.market.tab {
             Tab::Available => 0,
@@ -1064,7 +1159,13 @@ impl Editor {
             .iter()
             .find(|r| Some(r.id()) == self.market.selected.as_deref())
             .cloned();
-        let height = (ui.window_size().1 - 287.).clamp(104., 380.);
+        let notice_height = if self.market.error.is_some() { 78. } else { 0. }
+            + if self.market.operation_notice.is_some() {
+                78.
+            } else {
+                0.
+            };
+        let height = (ui.window_size().1 - 287. - notice_height).clamp(80., 380.);
         let narrow = ui.window_size().0 < 620.;
         let t = ui.theme();
         let mut action = Action::Wait;

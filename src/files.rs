@@ -149,7 +149,17 @@ impl Editor {
         match ui.file_dialog_outcome(dialog_key) {
             Some(FileDialogOutcome::Chosen(paths)) => {
                 let paths = paths.to_vec();
-                if picker == Picker::PluginTextImport {
+                if picker == Picker::Plugin && paths.len() != 1 {
+                    self.cancel_flow();
+                    self.market.operation_notice = Some((
+                        false,
+                        self.tr(
+                            "请选择一个 JSON 清单，未读取文件",
+                            "Choose exactly one JSON manifest; no file read",
+                        )
+                        .into(),
+                    ));
+                } else if picker == Picker::PluginTextImport {
                     self.finish_plugin_text_import(paths);
                 } else if picker == Picker::Open {
                     self.picker = None;
@@ -176,6 +186,18 @@ impl Editor {
             }
             Some(FileDialogOutcome::Cancelled) => self.cancel_flow(),
             Some(FileDialogOutcome::Unavailable) => {
+                if picker == Picker::Plugin {
+                    self.cancel_flow();
+                    self.market.operation_notice = Some((
+                        false,
+                        self.tr(
+                            "系统打开对话框不可用，未读取插件清单",
+                            "Native open dialog unavailable; no plugin manifest read",
+                        )
+                        .into(),
+                    ));
+                    return;
+                }
                 if picker == Picker::PluginTextImport {
                     self.cancel_flow();
                     self.notify(self.tr(
@@ -521,6 +543,10 @@ impl Editor {
         if self.picker.is_some() || (picker == Picker::Rename && self.doc().path().is_none()) {
             return;
         }
+        if picker == Picker::Plugin {
+            self.market.operation_notice = None;
+            self.plugin_review = None;
+        }
         self.modal = Modal::None;
         self.show_modal = false;
         self.picker = Some(picker);
@@ -571,7 +597,7 @@ impl Editor {
             },
             Picker::Plugin => {
                 if let Err(e) = self.inspect_plugin(&path) {
-                    self.notify(e);
+                    self.market.operation_notice = Some((false, e));
                     self.prompt(Modal::Plugins);
                 }
             }

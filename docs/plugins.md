@@ -30,8 +30,7 @@ background callbacks.
 The Plugins Admin tabs list Available, Installed (with compatible update hints),
 and Incompatible packages, with search and a detail pane. Enable, disable or
 uninstall installed packages; marketplace updates require exact-byte review and
-atomically replace the checked older manifest. Local JSON install never
-overwrites existing files. The verified publisher symbol uses only the
+atomically replace the checked older manifest. A local manifest with the same installed non-built-in ID opens a new review showing previous/new version, source, digest and permission changes. Identical bytes are reported as already installed. Downgrade or a same-version replacement is separately labeled and requires explicit confirmation. The existing file remains intact on cancel, failed or stale review. The manager displays installation results inline. The verified publisher symbol uses only the
 exact bundled/reviewed artifact identity or the reviewed registry digest, not
 self-declared author text. A local copy of the exact JSON Tools package pinned
 in this build receives the same symbol offline, but remains removable.
@@ -65,6 +64,8 @@ UTF-8 bytes and have no control characters. IDs follow
 | [Docked panels](plugin-panels.md) | `panels` | 2 panels, 6 own command buttons each |
 | [Pick one text input](plugin-file-import.md) | `file_import` | User-selected local UTF-8 TXT (≤256 KiB), no path for the plugin and no save/write; status/new tab |
 | [Typed settings](plugin-settings.md) | `plugin_settings` | Eight booleans/enums/bounded integers; native per-plugin configuration |
+| [Panel field snapshots](plugin-panels.md) | `panel_state` | Host-owned typed controls, explicit same-panel buttons, status/new unsaved tab only |
+| [Reviewed range edits](plugin-document-edit.md) | `document_edit` | Literal or Wasm-produced UTF-8 byte-range plan; explicit foreground preview and one Undo after Apply |
 | [Preview replacements](plugin-document-replace.md) | `document_replace` | Explicit before/after preview, then Apply; fresh source and approval required, one undo operation |
 | [Find or select matches](plugin-document-search.md) | `document_search` | One foreground bounded scan, up to 2,048 matches; no file access or document edits |
 | [Write clipboard text](plugin-clipboard-write.md) | `clipboard_write` | A selection-only transform previews the output. Only a separate confirmation submits text to the system clipboard; never reads clipboard contents. |

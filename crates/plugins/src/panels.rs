@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Bounded, host-rendered panels. These declarations are inert.
-use super::{commands::TextCommand, error, id, PluginError};
+use super::{commands::TextCommand, error, id, CommandInput, PluginError};
+#[path = "panel_controls.rs"]
+mod controls;
+pub use controls::{
+    PanelControlOption, PanelControlSpec, PanelControlValue, PanelSession, MAX_PANEL_CONTROLS,
+};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -15,6 +20,8 @@ pub struct PanelSpec {
     #[serde(default)]
     pub description: String,
     pub buttons: Vec<String>,
+    #[serde(default)]
+    pub controls: Vec<PanelControlSpec>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -46,6 +53,9 @@ pub(super) fn validate(
     panels: &[PanelSpec],
     commands: &[TextCommand],
 ) -> Result<(), PluginError> {
+    if panels.is_empty() && commands.iter().any(|c| c.input == CommandInput::PanelState) {
+        return Err(error("Panel state commands require a declared panel"));
+    }
     if panels.is_empty() {
         return Ok(());
     }
@@ -56,6 +66,7 @@ pub(super) fn validate(
     }
     let prefix = format!("{plugin_id}.");
     let mut ids = BTreeSet::new();
+    let mut panel_commands = BTreeSet::new();
     for panel in panels {
         if !id(&panel.id)
             || !ids.insert(&panel.id)
@@ -66,7 +77,9 @@ pub(super) fn validate(
         {
             return Err(error("invalid panel definition or panel limits exceeded"));
         }
+        controls::validate_controls(&panel.controls)?;
         let mut buttons = BTreeSet::new();
+        let mut uses_controls = false;
         for button in &panel.buttons {
             if !button.starts_with(&prefix)
                 || !buttons.insert(button)
@@ -78,7 +91,29 @@ pub(super) fn validate(
                     "panel buttons require distinct commands from the plugin's own namespace",
                 ));
             }
+            if commands
+                .iter()
+                .any(|cmd| cmd.id == *button && cmd.input == CommandInput::PanelState)
+            {
+                uses_controls = true;
+                if panel.controls.is_empty() || !panel_commands.insert(button) {
+                    return Err(error(
+                        "Panel state commands must belong to exactly one panel with controls",
+                    ));
+                }
+            }
         }
+        if !panel.controls.is_empty() && !uses_controls {
+            return Err(error("A panel with controls needs a panel_state button"));
+        }
+    }
+    if commands
+        .iter()
+        .any(|c| c.input == CommandInput::PanelState && !panel_commands.contains(&c.id))
+    {
+        return Err(error(
+            "Every panel state command must be referenced by its panel",
+        ));
     }
     Ok(())
 }

@@ -106,6 +106,8 @@ pub struct Market {
     pub search: String,
     pub selected: Option<String>,
     pub error: Option<String>,
+    pub operation_notice: Option<(bool, String)>,
+    download_job: bool,
     job: Option<Receiver<Result<Work, String>>>,
     attempted: bool,
     #[cfg(not(test))]
@@ -121,6 +123,8 @@ impl Default for Market {
             search: String::new(),
             selected: None,
             error: None,
+            operation_notice: None,
+            download_job: false,
             job: None,
             attempted: false,
             #[cfg(not(test))]
@@ -158,6 +162,7 @@ impl Market {
             return;
         }
         self.attempted = true;
+        self.download_job = false;
         self.error = None;
         // Headless UI tests inject a catalogue; they never use the Internet.
         #[cfg(test)]
@@ -177,6 +182,8 @@ impl Market {
         if !self.ready() {
             return;
         }
+        self.operation_notice = None;
+        self.download_job = true;
         #[cfg(test)]
         {
             let (tx, rx) = mpsc::channel();
@@ -215,6 +222,9 @@ impl Market {
                 let _ = tx.send(work());
             }) {
             Ok(_) => self.job = Some(rx),
+            Err(_) if self.download_job => {
+                self.operation_notice = Some((false, "Could not start the plugin download".into()))
+            }
             Err(_) => self.error = Some("Could not start the plugin request".into()),
         }
     }
@@ -287,13 +297,14 @@ impl Editor {
             }
             Ok(Work::Download(entry, bytes)) => {
                 if !self.dir.is_absolute() {
-                    self.market.error = Some(
+                    self.market.operation_notice = Some((
+                        false,
                         self.tr(
                             "配置目录不可用",
                             "No absolute configuration directory is available",
                         )
                         .into(),
-                    );
+                    ));
                     return;
                 }
                 match self.plugins.prepare_market(
@@ -310,9 +321,10 @@ impl Editor {
                         ui.close_dialog("notepadcp.active-dialog");
                         self.prompt(Modal::ReviewPlugin);
                     }
-                    Err(e) => self.market.error = Some(e.to_string()),
+                    Err(e) => self.market.operation_notice = Some((false, e.to_string())),
                 }
             }
+            Err(e) if self.market.download_job => self.market.operation_notice = Some((false, e)),
             Err(e) => self.market.error = Some(e),
         }
         ui.request_repaint();

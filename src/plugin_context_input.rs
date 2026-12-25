@@ -10,7 +10,7 @@ impl Editor {
         let cursor = doc.cursor();
         let input = match kind {
             CommandInput::Selection => doc.selected_text(),
-            CommandInput::PluginSettings | CommandInput::PickedText => {
+            CommandInput::PluginSettings | CommandInput::PickedText | CommandInput::PanelState => {
                 return Err("This input requires its dedicated foreground dispatcher".into());
             }
             CommandInput::CurrentLine => doc.line(doc.line_index(cursor)),
@@ -50,7 +50,7 @@ impl Editor {
         };
         if matches!(
             kind,
-            CommandInput::PluginSettings | CommandInput::PickedText
+            CommandInput::PluginSettings | CommandInput::PickedText | CommandInput::PanelState
         ) || kind == CommandInput::Selection && output != CommandOutput::Status
         {
             return false;

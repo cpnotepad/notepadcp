@@ -14,18 +14,17 @@ the HWND, Scintilla and Win32 glue.
 | GetCurrentScintilla / SCI_GETSELTEXT | The current selection is passed as UTF-8 on explicit invocation. Request [document_context](plugin-document-context.md) for a bounded current line or path-free caret metadata; no window handle is granted. |
 | SCI_REPLACESEL | Return UTF-8 replacement bytes. Application applies them as one undoable edit. |
 | ShortcutKey | Declare default suggestions and keep command IDs stable; the host lets users override, clear and restore them. A guest cannot claim or intercept system hotkeys. |
-| setInfo, beNotified, messageProc, NPPN_READY | Explicit session grants allow on-demand [metadata-only counts](plugin-events.md), not callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
+| setInfo, beNotified, messageProc, NPPN_READY | Explicit session grants allow on-demand [metadata-only counts and bounded category history](plugin-events.md), not callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
 | Docking windows and general native APIs | Use [bounded declarative sidebars](plugin-panels.md). Arbitrary child windows, COM / Win32, global preferences, background file/network access are not portable SDK APIs. |
 | Plugin configuration | [plugin_settings](plugin-settings.md) is reviewed, bounded and package-specific; settings are not shared arbitrary files. |
-| SCI replacement tasks | [document_replace](plugin-document-replace.md) previews reviewed literal replacements against bounded source matches and requires a separate confirmation. No guest-defined editing offsets or implicit file writes. |
+| SCI replacement tasks | [document_replace](plugin-document-replace.md) previews reviewed literal replacements against bounded source matches and requires a separate confirmation. [document_edit](plugin-document-edit.md) separately accepts reviewed literal or import-free Wasm JSON byte-range plans within one source scope; host previews, rechecks and applies one undo transaction. No direct guest mutation or implicit file writes. |
 | SCI search/selection tasks | [document_search](plugin-document-search.md) lets a host-executed, explicitly requested literal or regex scan set safe next/all selections. It does not return editor buffers or selection offsets to guests. |
 | Explicit export of selected text | Request [file_export](plugin-file-export.md). Only a user-chosen new local TXT file is allowed; the plugin cannot choose the path or replace a file. |
 | Lexilla lexer provider | Use declarative lexical rules for supported keywords, comments and strings. Native lexers are not loaded. |
 | Plugins Admin | Reviewed JSON marketplace plus local install, enable, disable, explicit updates and uninstall. No DLL loading or automatic install/update. |
 
 Use data for themes, syntax rules and fixed text transformations. Wasm is
-optional for a custom transformation. All contributions can live in one
-manifest with the exact corresponding permissions. If a popular theme or
+optional for a custom transformation. Compatible contributions can live in one manifest with exact corresponding permissions; sensitive capabilities have explicit exclusions. If a popular theme or
 highlighter should also work without Wasm review, publish it as a separate
 data-only plugin from the [template](https://github.com/cpnotepad/plugin-template).
 
@@ -48,7 +47,7 @@ NotepadCP, open Plugins Admin, choose **Install JSON manifest**, and select that
 file. Select `hello 世界 🙂`, then invoke **Uppercase ASCII** from Plugins.
 Expected output: `HELLO 世界 🙂`. Undo restores the original text in a single
 step. Disable the plugin and check the command disappears. Restart, enable, and
-verify again. Local JSON installs cannot overwrite existing plugins. Marketplace updates can replace a reviewed, compatible newer manifest with stable IDs after explicit permission.
+verify again. Local JSON replacements of installed non-built-in plugins and marketplace updates require an explicit review of the exact bytes and old version. Local downgrade and same-version differences require separately labeled confirmation. Identical bytes are not reinstalled; stale or failed review keeps the previous manifest and compatible settings.
 
 ## Submit to the plugin marketplace
 
@@ -80,10 +79,9 @@ the native Windows headers; implement the same memory and typed exports. No
 additional ABI or runtime is granted to another source language.
 
 Use `format: "notepadcp-plugin"` and include `"commands"` in `permissions`.
-The manifest may have up to 32 commands. At least one action must be
-`{"op":"wasm","export":"upper_ascii"}` to include a module. See the
+The manifest may have up to 32 commands. At least one declared Wasm action must name a valid export to include a module; use `{"op":"wasm","export":"upper_ascii"}` for ordinary text transforms or the separate reviewed `wasm_edit_ranges` action for edit plans. See the
 [plugin format](plugins.md) for allowable combinations, IDs and file limits.
-No external file, archive or URL is resolved by a command. The market client separately downloads only approved single-file manifests.
+No guest resolves external files, archives or URLs itself. Explicit host-owned I/O is available only through its reviewed capability. The market client separately downloads only approved single-file manifests.
 
 The host accepts only import-free modules without a start function. Limits:
 64 KiB binary, 256 KiB manifest, 2 MiB guest linear memory, 1,024 table entries,

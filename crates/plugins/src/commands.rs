@@ -36,11 +36,15 @@ pub enum CommandOutput {
     CopyText,
     SelectMatches,
     PreviewReplace,
+    PreviewEdit,
 }
 
 impl CommandOutput {
     pub fn nonmutating(self) -> bool {
-        !matches!(self, Self::ReplaceSelection | Self::PreviewReplace)
+        !matches!(
+            self,
+            Self::ReplaceSelection | Self::PreviewReplace | Self::PreviewEdit
+        )
     }
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
@@ -53,6 +57,7 @@ pub enum CommandInput {
     DocumentMetadata,
     PluginSettings,
     PickedText,
+    PanelState,
 }
 impl CommandInput {
     pub fn is_document_context(self) -> bool {
@@ -190,6 +195,15 @@ enum Action {
         #[serde(default = "true_value")]
         case_sensitive: bool,
     },
+    EditRanges {
+        scope: super::document_search::SearchScope,
+        #[serde(deserialize_with = "super::document_edit::bounded_edits")]
+        edits: Vec<super::document_edit::LiteralEdit>,
+    },
+    WasmEditRanges {
+        scope: super::document_search::SearchScope,
+        export: String,
+    },
     ReplaceMatches {
         pattern: String,
         replacement: String,
@@ -214,6 +228,19 @@ const fn one() -> u32 {
 }
 
 impl TextCommand {
+    pub(super) fn edit_spec(&self) -> Option<super::document_edit::EditSpec<'_>> {
+        match &self.action {
+            Action::EditRanges { scope, edits } => Some(super::document_edit::EditSpec {
+                scope: *scope,
+                source: super::document_edit::EditSource::Fixed(edits),
+            }),
+            Action::WasmEditRanges { scope, export } => Some(super::document_edit::EditSpec {
+                scope: *scope,
+                source: super::document_edit::EditSource::Wasm(export),
+            }),
+            _ => None,
+        }
+    }
     pub(super) fn replace_spec(&self) -> Option<super::document_replace::ReplaceSpec<'_>> {
         match &self.action {
             Action::ReplaceMatches {
@@ -290,11 +317,21 @@ impl TextCommand {
     }
     pub(super) fn wasm_export(&self) -> Option<&str> {
         match &self.action {
-            Action::Wasm { export } => Some(export),
+            Action::Wasm { export } | Action::WasmEditRanges { export, .. } => Some(export),
             _ => None,
         }
     }
     pub(super) fn validate(&self) -> Result<(), PluginError> {
+        if let Some(edit) = self.edit_spec() {
+            if self.output != CommandOutput::PreviewEdit || self.input != CommandInput::Selection {
+                return Err(error("edit_ranges and wasm_edit_ranges require preview_edit output and default selection input"));
+            }
+            edit.validate()?;
+        } else if self.output == CommandOutput::PreviewEdit {
+            return Err(error(
+                "preview_edit is reserved for edit_ranges or wasm_edit_ranges",
+            ));
+        }
         if let Some(replace) = self.replace_spec() {
             if self.output != CommandOutput::PreviewReplace || self.input != CommandInput::Selection
             {
@@ -319,6 +356,15 @@ impl TextCommand {
         } else if self.output == CommandOutput::SelectMatches {
             return Err(error("select_matches output is reserved for find_matches"));
         }
+        if self.input == CommandInput::PanelState
+            && (self.has_toolbar()
+                || self.default_shortcut.is_some()
+                || self.context_menu != ContextMenu::None)
+        {
+            return Err(error(
+                "panel_state commands are invoked only by their own panel button",
+            ));
+        }
         if self.input != CommandInput::Selection
             && !matches!(
                 self.output,
@@ -326,7 +372,7 @@ impl TextCommand {
             )
         {
             return Err(error(
-                "document context, picked text and plugin settings require status or new_document output",
+                "document context, picked text, plugin settings and panel state require status or new_document output",
             ));
         }
         if (self.input != CommandInput::Selection
@@ -388,6 +434,11 @@ impl TextCommand {
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
             Action::JsonSortKeys => sort_json(input)?,
+            Action::EditRanges { .. } | Action::WasmEditRanges { .. } => {
+                return Err(error(
+                    "document edit requires reviewed host preview and explicit apply",
+                ))
+            }
             Action::ReplaceMatches { .. } => {
                 return Err(error(
                     "replacement requires host preview and explicit apply",

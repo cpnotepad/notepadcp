@@ -1,0 +1,110 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "sample-panel-controls",
+  "name": "Sample Panel Controls",
+  "version": "1.0.0",
+  "permissions": [
+    "commands",
+    "panels",
+    "panel_state"
+  ],
+  "commands": [
+    {
+      "id": "sample-panel-controls.report",
+      "name": "Open field snapshot",
+      "input": "panel_state",
+      "output": "new_document",
+      "action": {
+        "op": "json_pretty"
+      }
+    },
+    {
+      "id": "sample-panel-controls.status",
+      "name": "Show field status",
+      "input": "panel_state",
+      "output": "status",
+      "action": {
+        "op": "wrap",
+        "before": "",
+        "after": ""
+      }
+    },
+    {
+      "id": "sample-panel-controls.other",
+      "name": "Inspect other panel",
+      "input": "panel_state",
+      "output": "status",
+      "action": {
+        "op": "wrap",
+        "before": "",
+        "after": ""
+      }
+    }
+  ],
+  "panels": [
+    {
+      "id": "form",
+      "label": "Test fields",
+      "description": "Edit the fields and explicitly click a command to inspect their JSON snapshot.",
+      "controls": [
+        {
+          "type": "text",
+          "id": "message",
+          "label": "Message",
+          "max_length": 32,
+          "default": "hello"
+        },
+        {
+          "type": "boolean",
+          "id": "enabled",
+          "label": "Enabled option",
+          "default": false
+        },
+        {
+          "type": "enum",
+          "id": "mode",
+          "label": "Mode",
+          "options": [
+            {
+              "id": "compact",
+              "label": "Compact"
+            },
+            {
+              "id": "pretty",
+              "label": "Pretty"
+            }
+          ],
+          "default": "compact"
+        },
+        {
+          "type": "integer",
+          "id": "count",
+          "label": "Count",
+          "min": 0,
+          "max": 10,
+          "default": 2
+        }
+      ],
+      "buttons": [
+        "sample-panel-controls.report",
+        "sample-panel-controls.status"
+      ]
+    },
+    {
+      "id": "other",
+      "label": "Other fields",
+      "controls": [
+        {
+          "type": "text",
+          "id": "other",
+          "label": "Other message",
+          "max_length": 16,
+          "default": "other"
+        }
+      ],
+      "buttons": [
+        "sample-panel-controls.other"
+      ]
+    }
+  ]
+}

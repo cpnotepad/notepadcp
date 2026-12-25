@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "notepadcp"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "cpui",
  "cpui-render",

@@ -1,0 +1,22 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "document-edit-demo",
+  "name": "Document range edit demo",
+  "version": "1.0.0",
+  "permissions": ["commands", "document_edit"],
+  "commands": [
+    {
+      "id": "document-edit-demo.fixed",
+      "name": "Preview sample range edits",
+      "output": "preview_edit",
+      "action": {
+        "op": "edit_ranges",
+        "scope": "selection",
+        "edits": [
+          {"start": 0, "end": 3, "replacement": "好"},
+          {"start": 6, "end": 6, "replacement": "!"}
+        ]
+      }
+    }
+  ]
+}

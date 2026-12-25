@@ -334,6 +334,17 @@ impl Editor {
         self.changed_settings = true;
     }
     pub fn plugin_command(&mut self, id: &str) {
+        if self
+            .plugins
+            .commands()
+            .any(|c| c.id == id && c.input == notepadcp_plugins::CommandInput::PanelState)
+        {
+            self.notify(self.tr(
+                "请从已审核面板的按钮执行此命令。",
+                "Use this command's reviewed panel button.",
+            ));
+            return;
+        }
         if self.try_plugin_text_import(id) {
             return;
         }
@@ -341,6 +352,9 @@ impl Editor {
             return;
         }
         if self.try_plugin_settings_command(id) {
+            return;
+        }
+        if self.try_document_edit(id) {
             return;
         }
         if self.try_document_replace(id) {
