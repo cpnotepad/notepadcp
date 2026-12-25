@@ -1,0 +1,161 @@
+name: Isolated native preflight (no release)
+on:
+  push:
+    branches: ['qa/native-v0.3.6-25c6ea4f']
+permissions:
+  contents: read
+concurrency:
+  group: notepadcp-native-preflight-25c6ea4f
+  cancel-in-progress: false
+env:
+  CANDIDATE: '25c6ea4fb0557782ae3962f3444527f617d4d796'
+jobs:
+  macos:
+    name: Native preflight / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - arch: arm64
+            runner: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: '25c6ea4fb0557782ae3962f3444527f617d4d796'
+          persist-credentials: false
+      - name: Verify immutable source and native architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^{tree})" = 2581584e8d6c404721a27da3a8331ef132b129e3
+          test "$(uname -m)" = "$ARCH"
+          git show --no-patch --format='%H %T %s' HEAD
+          uname -sm
+          sw_vers
+          os="$(sw_vers -productVersion)"
+          if [[ "$ARCH" == arm64 ]]; then test "${os%%.*}" = 26; else test "${os%%.*}" = 15; fi
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Select OpenSSL 3
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          if ! prefix="$(brew --prefix openssl@3)" || [[ ! -x "$prefix/bin/openssl" ]]; then
+            brew install openssl@3
+            prefix="$(brew --prefix openssl@3)"
+          fi
+          "$prefix/bin/openssl" version | grep -E '^OpenSSL 3\.'
+          printf '%s\n' "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Check release inputs and Ed25519 metadata
+        run: |
+          set -euo pipefail
+          python3 scripts/check_project_licensing.py --self-test
+          python3 scripts/verify_release_assets.py --self-test
+          python3 -m unittest scripts/test_update_metadata.py
+          python3 packaging/test_stage_desktop.py
+          python3 packaging/test_installer_shortcut.py
+      - name: Install native Rust toolchain
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+          rustup target add "$TARGET"
+          rustc -vV | grep -Fx "host: $TARGET"
+          cargo fmt --all -- --check
+      - name: Run native workspace tests, including real FIFO rejection
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo test --locked --workspace --no-fail-fast --target "$TARGET"
+      - name: Build and verify native binary and app ZIP
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [[ "$ARCH" == arm64 ]]; then export MACOSX_DEPLOYMENT_TARGET=11.0; fi
+          cargo build --locked --release --target "$TARGET" --bin NotepadCP
+          test "$(target/$TARGET/release/NotepadCP --version)" = 'NotepadCP 0.3.6'
+          bash packaging/macos.sh "target/$TARGET/release/NotepadCP" "$ARCH" dist/native-qa
+          (cd dist/native-qa && shasum -a 256 -c SHA256SUMS)
+          # Established from both checksum-pinned, published 0.3.5 ZIPs.
+          python3 - "$ARCH" <<'PY'
+          import struct, sys, zipfile
+          arch=sys.argv[1]
+          with zipfile.ZipFile("dist/native-qa/NotepadCP-0.3.6-macos-"+arch+".zip") as z:
+              binary=z.read("NotepadCP.app/Contents/MacOS/NotepadCP")
+          assert binary[:4]==b"\xcf\xfa\xed\xfe"
+          count=struct.unpack_from("<I",binary,16)[0]; off=32; seen=[]
+          for _ in range(count):
+              cmd,size=struct.unpack_from("<II",binary,off); assert 8<=size<=len(binary)-off
+              if cmd==0x32:
+                  platform,minimum=struct.unpack_from("<II",binary,off+8); assert platform==1; seen.append(minimum)
+              elif cmd==0x24: seen.append(struct.unpack_from("<I",binary,off+8)[0])
+              off+=size
+          assert len(seen)==1 and 0<seen[0]<=({"arm64":11<<16,"x86_64":(10<<16)|(12<<8)}[arch]), ("minimum OS regressed",arch,seen)
+          v=seen[0];print("Verified packaged Mach-O minimum macOS",arch, f"{v>>16}.{(v>>8)&255}.{v&255}")
+          PY
+      - name: Keep diagnostic package for verification only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-macos-${{ matrix.arch }}-25c6ea4f
+          path: dist/native-qa/
+          if-no-files-found: error
+          retention-days: 2
+  windows:
+    name: Native preflight / Windows installer UI
+    runs-on: windows-2025
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: '25c6ea4fb0557782ae3962f3444527f617d4d796'
+          persist-credentials: false
+      - name: Verify immutable source and native host
+        run: |
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git rev-parse 'HEAD^{tree}') -ne '2581584e8d6c404721a27da3a8331ef132b129e3') { throw 'Incorrect candidate' }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected native Windows x64' }
+          git show --no-patch --format='%H %T %s' HEAD
+      - name: Native Rust and NSIS
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --no-progress --yes; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+      - name: Real MSVC tests, visible editor, directory picker and install controls
+        env:
+          NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+          NOTEPADCP_UPDATE_FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+          NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+        run: |
+          $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
+          ./packaging/windows.ps1 -SmokeInstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $portable = @(Get-ChildItem dist/*-windows-x64.zip -File)
+          if ($portable.Count -ne 1 -or -not (Get-ChildItem dist/*-setup.exe -File)) { throw 'Expected both Windows packages.' }
+          python scripts/check_project_licensing.py --portable "$($portable[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep diagnostic Windows packages only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-windows-x64-25c6ea4f
+          path: dist/
+          if-no-files-found: error
+          retention-days: 2
