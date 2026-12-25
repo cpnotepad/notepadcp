@@ -272,14 +272,19 @@ Function SetupComplete
   Abort
   StrCpy $SetupMode "done"
   StrCpy $SetupCompleteClosed 0
+  StrCpy $SetupCompleteApplied 0
   ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
-  ; Independent native checkbox on the completion surface, initially checked.
-  ${NSD_CreateCheckbox} 25% 65% 70% 9% "$(ShortcutName)"
+  ; Independent native checkboxes, scaled with the measured dialog canvas.
+  ${NSD_CreateCheckbox} 25% 59% 70% 8% "$(ShortcutName)"
   Pop $SetupShortcut
   SetCtlColors $SetupShortcut 33445B FFFFFF
   ${NSD_SetState} $SetupShortcut ${BST_CHECKED}
+  ${NSD_CreateCheckbox} 25% 68% 70% 8% "$(RunName)"
+  Pop $SetupRun
+  SetCtlColors $SetupRun 33445B FFFFFF
+  ${NSD_SetState} $SetupRun ${BST_CHECKED}
   nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04008080" 0 30% 78% 40% 14% "$(SetupDoneLabel)"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
@@ -289,7 +294,7 @@ Function SetupComplete
   ${NSD_SetFocus} $SetupInstall
   Call SetupRepaint
   ; Reveal the completion status only after its button surfaces are ready.
-  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 52% 92% 12% "$(SetupSuccessTitle)"
+  nsDialogs::CreateControl STATIC "${WS_CHILD}|${WS_VISIBLE}|${SS_CENTER}" 0 4% 50% 92% 8% "$(SetupSuccessTitle)"
   Pop $SetupSubtitle
   SetCtlColors $SetupSubtitle 52647B FFFFFF
   ; Invalidate once more after the new dialog is visible; activation is
@@ -305,9 +310,16 @@ Function SetupCompleteLeave
   ; advances the finished page, but explicitly suppresses this side effect.
   StrCmp $SetupSucceeded 1 0 setup_complete_leave_done
   StrCmp $SetupCompleteClosed 1 setup_complete_leave_done
+  IfSilent setup_complete_leave_done
+  StrCmp $SetupCompleteApplied 1 setup_complete_leave_done
+  StrCpy $SetupCompleteApplied 1
   ${NSD_GetState} $SetupShortcut $0
-  StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_done
+  StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_run
   Call CreateDesktopShortcut
+  setup_complete_leave_run:
+  ${NSD_GetState} $SetupRun $0
+  StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_done
+  Call LaunchInstalledEditor
   setup_complete_leave_done:
   Call SetupStopButtons
 FunctionEnd

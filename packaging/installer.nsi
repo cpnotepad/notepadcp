@@ -55,6 +55,8 @@ LangString CoreName ${LANG_ENGLISH} "NotepadCP (required)"
 LangString CoreName ${LANG_SIMPCHINESE} "NotepadCP（必选）"
 LangString ShortcutName ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString ShortcutName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString RunName ${LANG_ENGLISH} "Run NotepadCP now"
+LangString RunName ${LANG_SIMPCHINESE} "立即运行 NotepadCP"
 
 LangString EditorBusyPrompt ${LANG_ENGLISH} "The installed NotepadCP is still running or its files are in use.$\r$\n$\r$\nChoose Yes to ask NotepadCP to close normally and continue. Unsaved changes can still be saved or cancelled in the editor. Choose No to cancel setup."
 LangString EditorBusyPrompt ${LANG_SIMPCHINESE} "已安装的 NotepadCP 仍在运行，或程序文件正在使用。$\r$\n$\r$\n选「是」可请求编辑器正常退出并继续安装。未保存的内容仍会在编辑器内提示处理。选「否」取消安装。"
@@ -100,6 +102,9 @@ LangString SetupDoneLabel ${LANG_SIMPCHINESE} "完成"
 LangString SetupShortcutFailed ${LANG_ENGLISH} "NotepadCP was installed, but the desktop shortcut could not be created."
 LangString SetupShortcutFailed ${LANG_SIMPCHINESE} "NotepadCP 已安装，但未能创建桌面快捷方式。"
 
+LangString SetupRunFailed ${LANG_ENGLISH} "NotepadCP was installed, but could not be started safely. Open NotepadCP from the Start menu."
+LangString SetupRunFailed ${LANG_SIMPCHINESE} "NotepadCP 已安装，但未能安全启动。请从开始菜单打开 NotepadCP。"
+
 Var SetupDialog
 Var SetupLogo
 Var SetupFont
@@ -114,6 +119,8 @@ Var SetupBrowseButton
 Var SetupPathHintHwnd
 Var LockedTarget
 Var SetupShortcut
+Var SetupRun
+Var SetupCompleteApplied
 Var SetupSucceeded
 Var SetupCompleteClosed
 
@@ -558,6 +565,39 @@ FunctionEnd
 !macroend
 
 !include "${__FILEDIR__}${NCP_SOURCE_SEP}setup-directory.nsh"
+
+Function LaunchInstalledEditor
+  StrCmp $SetupSucceeded 1 0 run_done
+  IfSilent run_done
+  ; Confirm the committed target is still the recorded, canonical package.
+  !insertmacro ValidateTargetPath run_failed
+  !insertmacro CheckOwnership
+  StrCmp $0 1 0 run_failed
+  ReadRegStr $0 HKCU "${UninstallKey}" "InstallLocation"
+  StrCmp $0 "$INSTDIR" 0 run_failed
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\NotepadCP.exe") i.r0'
+  IntCmp $0 -1 run_failed
+  IntOp $0 $0 & 0x410 ; no directory or reparse point
+  StrCmp $0 0 0 run_failed
+  ; RequestExecutionLevel user is not enough when setup was explicitly run
+  ; elevated. Fail closed rather than start an elevated editor.
+  System::Call 'kernel32::GetCurrentProcess() p.r0'
+  System::Call 'advapi32::OpenProcessToken(p r0, i 8, *p.r1) i.r2'
+  StrCmp $2 0 run_failed
+  System::Call 'advapi32::GetTokenInformation(p r1, i 20, *i.r3, i 4, *i.r4) i.r2'
+  System::Call 'kernel32::CloseHandle(p r1) i'
+  StrCmp $2 0 run_failed
+  StrCmp $3 0 0 run_failed
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  Exec '"$INSTDIR\NotepadCP.exe"'
+  IfErrors run_failed run_done
+  run_failed:
+    DetailPrint "Payload installed; editor launch failed or unsafe."
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SetupRunFailed)" /SD IDOK
+    ClearErrors
+  run_done:
+FunctionEnd
 
 Function .onInit
   SetShellVarContext current

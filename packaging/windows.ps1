@@ -296,6 +296,9 @@ function Test-NotepadCPDirectoryPicker([string]$Setup, [string]$Expected, [strin
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($install)
         $box = Wait-NotepadCPSetupControl $p 'Button' @('Create a desktop shortcut','创建桌面快捷方式')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($box)
+        $run = Wait-NotepadCPSetupControl $p 'Button' @('Run NotepadCP now','立即运行 NotepadCP')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($run)
+        if ([NcpSmoke.NativeWindow]::SetupCheckState($run) -ne 0) { throw 'Could not clear immediate-run choice.' }
         $done = Wait-NotepadCPSetupControl $p 'Button' @('Done','完成')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($done)
         if (-not $p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Custom install did not finish.' }
@@ -325,7 +328,8 @@ function Get-NotepadCPDesktopShortcut {
 
 function Test-NotepadCPShortcutChoice(
     [string]$Setup, [string]$Binary, [string]$Registration,
-    [ValidateSet('checked','unchecked','closed','collision')] [string]$Choice
+    [ValidateSet('checked','unchecked','closed','collision')] [string]$Choice,
+    [bool]$RunEditor = $false
 ) {
     # Caller is the disposable hosted-runner installer smoke. The interaction
     # is with the actual native setup controls, not an emulated NSIS script.
@@ -338,7 +342,17 @@ function Test-NotepadCPShortcutChoice(
         $install = Wait-NotepadCPSetupControl $process 'Button' @('Install now','立即安装')
         if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($install)) { throw 'Unable to click Install now.' }
         $choiceBox = Wait-NotepadCPSetupControl $process 'Button' @('Create a desktop shortcut','创建桌面快捷方式')
+        $runBox = Wait-NotepadCPSetupControl $process 'Button' @('Run NotepadCP now','立即运行 NotepadCP')
         $done = Wait-NotepadCPSetupControl $process 'Button' @('Done','完成')
+        if ([NcpSmoke.NativeWindow]::SetupCheckState($runBox) -ne 1) {
+            throw 'The completion-page run checkbox is not checked by default.'
+        }
+        if (!$RunEditor) {
+            if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($runBox) -or
+                [NcpSmoke.NativeWindow]::SetupCheckState($runBox) -ne 0) {
+                throw 'Unable to clear the immediate-run checkbox.'
+            }
+        }
         if ([NcpSmoke.NativeWindow]::SetupCheckState($choiceBox) -ne 1) {
             throw 'The completion-page desktop shortcut checkbox is not checked by default.'
         }
@@ -355,7 +369,16 @@ function Test-NotepadCPShortcutChoice(
         $finish = if ($Choice -eq 'closed') {
             Wait-NotepadCPSetupControl $process 'Link' @('Close setup','关闭安装器')
         } else { $done }
-        if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($finish)) { throw "Unable to finish setup ($Choice)." }
+        $elevated = ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $expectLaunch = $RunEditor -and $Choice -ne 'closed' -and !$elevated
+        if (-not [NcpSmoke.NativeWindow]::PostClick($finish)) { throw "Unable to finish setup ($Choice)." }
+        if ($RunEditor -and $Choice -ne 'closed' -and $elevated) {
+            $warning = Wait-NotepadCPSetupControl $process 'Static' @(
+                'NotepadCP was installed, but could not be started safely. Open NotepadCP from the Start menu.',
+                'NotepadCP 已安装，但未能安全启动。请从开始菜单打开 NotepadCP。')
+            $ok = Wait-NotepadCPSetupControl $process 'Button' @('OK','确定')
+            [void][NcpSmoke.NativeWindow]::ClickSetupControl($ok)
+        }
         if (-not $process.WaitForExit(15000)) { throw "Setup did not finish ($Choice)." }
         if ($process.ExitCode -ne 0) { throw "Setup failed ($Choice): exit $($process.ExitCode)." }
         $after = if (Test-Path -LiteralPath $desktop -PathType Leaf) {
@@ -383,7 +406,19 @@ function Test-NotepadCPShortcutChoice(
         } elseif (!$oldHash -and $owner -ne 0) {
             throw "Setup registered shortcut ownership without creating a link ($Choice)."
         }
-        Write-Host "Installer desktop shortcut completion smoke passed ($Choice)."
+        $limit = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            $launched = @(Get-Process -Name NotepadCP -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $Binary })
+            if ($launched.Count -gt 0) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $limit)
+        if ($expectLaunch) {
+            if ($launched.Count -ne 1) { throw 'Checked immediate-run did not start exactly one installed executable.' }
+            $window = Wait-NotepadCPWindow $launched[0]
+            [void][NcpSmoke.NativeWindow]::RequestClose($window)
+            if (-not $launched[0].WaitForExit(10000)) { throw 'Launched editor did not close.' }
+        } elseif ($launched.Count -ne 0) { throw 'Unchecked, closed or elevated setup unexpectedly launched the editor.' }
+        Write-Host "Installer completion smoke passed ($Choice; Run=$RunEditor; Elevated=$elevated)."
     } finally {
         if (-not $process.HasExited) {
             $null = $process.CloseMainWindow()
@@ -393,6 +428,11 @@ function Test-NotepadCPShortcutChoice(
             }
         }
         $process.Dispose()
+        foreach ($left in @(Get-Process -Name NotepadCP -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $Binary })) {
+            $null = $left.CloseMainWindow()
+            if (-not $left.WaitForExit(3000)) { Stop-Process -Id $left.Id -Force }
+            $left.Dispose()
+        }
     }
 }
 
@@ -486,6 +526,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned) {
             throw "Installer pass $pass did not install the expected application."
         }
+        if (@(Get-Process -Name NotepadCP -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $binary }).Count -ne 0) { throw 'Unattended setup launched the editor.' }
         if (Test-Path -LiteralPath $desktopShortcut) {
             throw 'Unattended setup created a desktop shortcut without completion confirmation.'
         }
@@ -536,7 +577,8 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     }
     [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
     Test-NotepadCPShortcutChoice $Setup $binary $key 'unchecked'
-    Test-NotepadCPShortcutChoice $Setup $binary $key 'closed'
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'closed' $true
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'unchecked' $true
     # A same-name unrelated shortcut must not be replaced or claimed.
     $shell = New-Object -ComObject WScript.Shell
     try {
@@ -553,6 +595,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     }
     Remove-Item -LiteralPath $desktopShortcut
     Test-NotepadCPShortcutChoice $Setup $binary $key 'checked'
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'checked' $true
     Test-NotepadCPShortcutChoice $Setup $binary $key 'unchecked'
     # Emulate a byte-distinct previous image under the current ownership
     # marker. Appending non-executed overlay bytes leaves the PE runnable.

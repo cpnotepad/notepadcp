@@ -31,8 +31,12 @@ class CompletionShortcutTests(unittest.TestCase):
             "StrCmp $SetupSucceeded 1 0 setup_complete_leave_done",
             "StrCmp $SetupCompleteClosed 1 setup_complete_leave_done",
             "${NSD_GetState} $SetupShortcut $0",
-            "StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_done",
+            "StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_run",
             "Call CreateDesktopShortcut",
+            "setup_complete_leave_run:",
+            "${NSD_GetState} $SetupRun $0",
+            "StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_done",
+            "Call LaunchInstalledEditor",
             "setup_complete_leave_done:",
         ]
         positions = [leave.index(text) for text in checks]
