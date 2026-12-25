@@ -12,7 +12,7 @@ mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
 use commands::TextCommand;
-pub use commands::{CommandInfo, CommandOutput, MAX_COMMAND_OUTPUT};
+pub use commands::{CommandInfo, CommandOutput, PluginToolbarButton, MAX_COMMAND_OUTPUT};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -291,10 +291,23 @@ impl Manifest {
             }
         }
         validate_languages(&mut m.languages)?;
+        if m.commands.iter().filter(|cmd| cmd.has_toolbar()).count()
+            > commands::MAX_TOOLBAR_BUTTONS_PER_PLUGIN
+        {
+            return Err(error("too many plugin toolbar buttons (maximum 4)"));
+        }
+        let namespace = format!("{}.", m.id);
         let mut command_ids = BTreeSet::new();
         for command in &m.commands {
             if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
                 return Err(error("invalid or duplicate command ID or display name"));
+            }
+            if command.has_toolbar()
+                && (!command.id.starts_with(&namespace) || command.id.len() == namespace.len())
+            {
+                return Err(error(
+                    "toolbar commands require an ID inside the plugin's own namespace",
+                ));
             }
             if command.host_tool() || command.builtin_transform() {
                 // IDs/owner claims cannot grant filesystem, clipboard, picker or transport access.
@@ -489,6 +502,22 @@ impl PluginManager {
             })
     }
 
+    /// Enabled, approved command-owned toolbar contributions in plugin-ID and
+    /// manifest order. The UI renders these separately from fixed host actions;
+    /// bitmaps never invoke a command or grant capabilities by themselves.
+    pub fn toolbar_buttons(&self) -> Vec<PluginToolbarButton> {
+        self.plugins
+            .values()
+            .filter(|entry| entry.enabled && entry.approved)
+            .flat_map(|entry| {
+                entry
+                    .manifest
+                    .commands
+                    .iter()
+                    .filter_map(TextCommand::toolbar_button)
+            })
+            .collect()
+    }
     pub fn command_ids_for(&self, id: &str) -> Vec<String> {
         self.plugins.get(id).map_or_else(Vec::new, |e| {
             e.manifest

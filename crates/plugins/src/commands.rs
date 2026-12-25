@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, fmt::Write};
 
 pub const MAX_COMMAND_INPUT: usize = 256 * 1024;
 pub const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
+pub(super) const MAX_TOOLBAR_BUTTONS_PER_PLUGIN: usize = 4;
 const MAX_AFFIX: usize = 16 * 1024;
 const MAX_LINES: usize = 32_768;
 const MAX_JSON_DEPTH: usize = 128;
@@ -30,6 +31,66 @@ pub enum CommandOutput {
     NewDocument,
 }
 
+/// One declared plugin action represented by two inert 16x16 masks.
+/// Rows run top-to-bottom, and bit 15 is the leftmost pixel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginToolbarButton {
+    pub command_id: String,
+    pub label: String,
+    pub light: [u16; 16],
+    pub dark: [u16; 16],
+}
+#[derive(Debug, Clone, Copy)]
+struct ToolbarMask([u16; 16]);
+impl<'de> Deserialize<'de> for ToolbarMask {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let rows = <[String; 16]>::deserialize(d)?;
+        let mut mask = [0u16; 16];
+        for (row, bits) in rows.iter().zip(mask.iter_mut()) {
+            if row.is_empty() || row.len() > 4 || !row.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(D::Error::custom(
+                    "toolbar rows must be 1–4 hexadecimal digits",
+                ));
+            }
+            *bits = u16::from_str_radix(row, 16).map_err(D::Error::custom)?;
+        }
+        if mask.iter().all(|&row| row == 0) {
+            return Err(D::Error::custom("toolbar bitmap may not be blank"));
+        }
+        Ok(Self(mask))
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolbarSpec {
+    #[serde(default, deserialize_with = "present")]
+    label: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    light: Option<ToolbarMask>,
+    #[serde(default, deserialize_with = "present")]
+    dark: Option<ToolbarMask>,
+}
+// Reject explicit null, unknown fields and duplicate fields, as with other capabilities.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+fn toolbar_label_valid(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= 100
+        && label.chars().count() <= 64
+        && !label.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+                    '\u{00ad}'|'\u{034f}'|'\u{061c}'|'\u{180e}'|
+                    '\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|
+                    '\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fff9}'..='\u{fffb}'|
+                    '\u{e0000}'..='\u{e007f}'
+                )
+        })
+}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TextCommand {
@@ -39,6 +100,8 @@ pub(super) struct TextCommand {
     pub default_shortcut: Option<String>,
     #[serde(default)]
     pub output: CommandOutput,
+    #[serde(default, deserialize_with = "present")]
+    toolbar: Option<ToolbarSpec>,
     action: Action,
 }
 
@@ -78,6 +141,20 @@ const fn one() -> u32 {
 }
 
 impl TextCommand {
+    pub(super) fn has_toolbar(&self) -> bool {
+        self.toolbar.is_some()
+    }
+    pub(super) fn toolbar_button(&self) -> Option<PluginToolbarButton> {
+        let spec = self.toolbar.as_ref()?;
+        let light = spec.light.or(spec.dark)?.0;
+        let dark = spec.dark.or(spec.light)?.0;
+        Some(PluginToolbarButton {
+            command_id: self.id.clone(),
+            label: spec.label.as_ref().unwrap_or(&self.name).clone(),
+            light,
+            dark,
+        })
+    }
     pub(super) fn host_tool(&self) -> bool {
         matches!(self.action, Action::HostTool)
     }
@@ -97,6 +174,16 @@ impl TextCommand {
         }
     }
     pub(super) fn validate(&self) -> Result<(), PluginError> {
+        if let Some(spec) = &self.toolbar {
+            if spec.light.is_none() && spec.dark.is_none() {
+                return Err(error("toolbar declaration requires a light or dark bitmap"));
+            }
+            if !toolbar_label_valid(spec.label.as_deref().unwrap_or(&self.name)) {
+                return Err(error(
+                    "invalid toolbar label (blank, too long or invisible control characters)",
+                ));
+            }
+        }
         if self.default_shortcut.as_ref().is_some_and(|key| {
             key.is_empty()
                 || key.len() > 52
