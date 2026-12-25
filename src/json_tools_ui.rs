@@ -43,6 +43,7 @@ pub struct JsonToolsState {
     nodes: Vec<j::Node>,
     expanded: BTreeSet<usize>,
     page: usize,
+    tree_selected: usize,
     source: Option<(u64, u64, usize)>,
     text: String,
     pattern: String,
@@ -146,6 +147,7 @@ impl JsonToolsState {
         self.expanded.clear();
         self.expanded.insert(0);
         self.page = 0;
+        self.tree_selected = 0;
         self.source = source;
     }
 }
@@ -160,11 +162,14 @@ impl Editor {
         if self.tab().read_only {
             return true;
         }
+        self.json_tools.load(&self.dir);
         if self.tab().multi.active(self.doc()) {
-            self.notify("Select a single JSON range first");
+            if let Err(e) = self.json_format_selections(pretty) {
+                self.json_tools.error(e.clone());
+                self.notify(e);
+            }
             return true;
         }
-        self.json_tools.load(&self.dir);
         let len = self.doc().selection().len();
         if (if len == 0 {
             self.doc().text().len()
@@ -209,6 +214,66 @@ impl Editor {
             }
         }
         true
+    }
+    fn json_format_selections(&mut self, pretty: bool) -> Result<(), String> {
+        let d = self.doc();
+        let ranges = self
+            .tab()
+            .multi
+            .spans
+            .iter()
+            .map(|s| s.range.clone())
+            .collect::<Vec<_>>();
+        if ranges.iter().any(Range::is_empty) {
+            return Err("All cursors must select JSON values".into());
+        }
+        if ranges.iter().map(Range::len).sum::<usize>() > j::MAX_INPUT {
+            return Err("Combined selection exceeds 1 MiB".into());
+        }
+        let indent = if self.json_tools.hard_tabs {
+            "\t".into()
+        } else {
+            " ".repeat(self.json_tools.indent_width.clamp(1, 8))
+        };
+        let mut edits = vec![];
+        let mut output = 0usize;
+        for mut r in ranges {
+            if d.text()[r.clone()].starts_with('\u{feff}') {
+                r.start += 3
+            }
+            let input = &d.text()[r.clone()];
+            let mut text = j::format_lexemes(
+                input,
+                pretty.then_some(indent.as_str()),
+                self.json_tools.compact_spaces,
+            )?;
+            if d.eol().as_str() != "\n" {
+                text = text.replace('\n', d.eol().as_str());
+            }
+            output = output
+                .checked_add(text.len())
+                .ok_or("Output exceeds 1 MiB")?;
+            if output > j::MAX_INPUT {
+                return Err("Combined output exceeds 1 MiB".into());
+            }
+            edits.push((r, text));
+        }
+        let positions = self
+            .doc_mut()
+            .replace_many(&edits, edits.len() - 1, j::MAX_INPUT * 2)
+            .map_err(|e| e.to_string())?;
+        let selected = positions
+            .into_iter()
+            .zip(edits)
+            .map(|(end, (_, text))| end - text.len()..end)
+            .collect();
+        let tab = self.tab_mut();
+        tab.multi
+            .select_ranges(&mut tab.doc, selected)
+            .map_err(|_| "Cannot activate selections")?;
+        tab.reveal();
+        self.editor_focus();
+        Ok(())
     }
     fn record_json_syntax(&mut self, message: String, at: usize, _line: usize, _column: usize) {
         let absolute = self.doc().view_position(at);
@@ -639,6 +704,8 @@ impl Editor {
         let mut close = false;
         let mut jump = None;
         let mut error_jump = None;
+        let mut children_jump: Option<Vec<Range<usize>>> = None;
+        let mut copy_raw: Option<Range<usize>> = None;
         match mode.as_str() {
             "tree" | "path-at-caret" | "ini-tree" => {
                 let state = &mut self.json_tools;
@@ -684,6 +751,54 @@ impl Editor {
                     ui.text(format!("{} {}", state.nodes.len(), tr("节点", "nodes")))
                         .muted();
                 });
+                if let Some(selected) = state.nodes.get(state.tree_selected) {
+                    ui.row().w_fill().gap(4).children(|ui| {
+                        if ui
+                            .button(tr("复制路径", "Copy node path"))
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            ui.copy_text(&selected.path);
+                        }
+                        if ui
+                            .button(tr("复制键", "Copy key"))
+                            .outline()
+                            .small()
+                            .disabled(selected.parent.is_none())
+                            .clicked()
+                        {
+                            if let Some(key) = selected.path.rsplit('/').next() {
+                                ui.copy_text(key.replace("~1", "/").replace("~0", "~"));
+                            }
+                        }
+                        if ui
+                            .button(tr("复制值", "Copy value"))
+                            .outline()
+                            .small()
+                            .disabled(state.source.is_none())
+                            .clicked()
+                        {
+                            copy_raw = Some(selected.range.clone());
+                        }
+                        if ui
+                            .button(tr("选中子项", "Select children"))
+                            .outline()
+                            .small()
+                            .disabled(state.source.is_none() || !selected.expandable)
+                            .clicked()
+                        {
+                            children_jump = Some(
+                                state
+                                    .nodes
+                                    .iter()
+                                    .filter(|n| n.parent == Some(state.tree_selected))
+                                    .map(|n| n.range.clone())
+                                    .collect(),
+                            );
+                        }
+                    });
+                }
                 let mut shown = Vec::new();
                 for (i, n) in state.nodes.iter().enumerate() {
                     if n.parent.is_none() || n.parent.is_some_and(|p| state.expanded.contains(&p)) {
@@ -734,6 +849,18 @@ impl Editor {
                                 .mono()
                                 .truncate()
                                 .w_fill();
+                                if ui
+                                    .button(if i == state.tree_selected {
+                                        "●"
+                                    } else {
+                                        "○"
+                                    })
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    state.tree_selected = i;
+                                }
                                 if state.source.is_some()
                                     && ui.button(tr("定位", "Go")).small().outline().clicked()
                                 {
@@ -1066,6 +1193,42 @@ impl Editor {
         ui.row().w_fill().justify_end().children(|ui| {
             close |= ui.button(tr("完成", "Done")).outline().clicked();
         });
+        if let Some(r) = copy_raw {
+            if let Some((id, rev, base)) = self.json_tools.source {
+                if self.tab().id == id && self.doc().revision() == rev {
+                    if let Some(raw) = self.doc().text().get(base + r.start..base + r.end) {
+                        ui.copy_text(raw);
+                    }
+                } else {
+                    self.json_tools
+                        .error("Source document changed; reopen tree".into());
+                }
+            }
+        }
+        if let Some(mut ranges) = children_jump {
+            if let Some((id, rev, base)) = self.json_tools.source {
+                if self.tab().id == id && self.doc().revision() == rev {
+                    if ranges.is_empty() || ranges.len() > j::MAX_FRAGMENTS {
+                        self.json_tools.status =
+                            "No children or too many children (maximum 2048)".into();
+                    } else {
+                        for r in &mut ranges {
+                            r.start += base;
+                            r.end += base;
+                        }
+                        let tab = self.tab_mut();
+                        if tab.multi.select_ranges(&mut tab.doc, ranges).is_ok() {
+                            tab.reveal();
+                            self.editor_focus();
+                            close = true;
+                        }
+                    }
+                } else {
+                    self.json_tools
+                        .error("Source document changed; reopen tree".into());
+                }
+            }
+        }
         if let Some(at) = error_jump {
             let _ = self.doc_mut().set_selection(at, at);
             self.tab_mut().reveal();
@@ -1175,6 +1338,29 @@ mod tests {
         assert_eq!(editor.doc().text(), input);
     }
     #[test]
+    fn multi_format_is_atomic_and_preserves_outside_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        let input = r#"prefix {"z": 1e3} mid [2, 3] suffix"#;
+        editor.doc_mut().replace_range(0..0, input).unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        editor.try_json_tool("cpnotepad-json-tools.select-fragments");
+        assert!(editor.try_json_format("cpnotepad-json-tools.minify"));
+        assert_eq!(editor.doc().text(), r#"prefix {"z":1e3} mid [2,3] suffix"#);
+        assert!(editor.tab().multi.active(editor.doc()));
+        assert!(editor.doc_mut().undo());
+        assert_eq!(editor.doc().text(), input);
+        let input = "x [1] y { bad } z";
+        let len = editor.doc().text().len();
+        editor.doc_mut().replace_range(0..len, input).unwrap();
+        let r1 = input.find('[').unwrap()..input.find(']').unwrap() + 1;
+        let r2 = input.find('{').unwrap()..input.find('}').unwrap() + 1;
+        let tab = editor.tab_mut();
+        tab.multi.select_ranges(&mut tab.doc, vec![r1, r2]).unwrap();
+        editor.try_json_format("cpnotepad-json-tools.format");
+        assert_eq!(editor.doc().text(), input);
+    }
+    #[test]
     fn offscreen_copy_path_and_error_navigation() {
         use cpui::{Context, Offscreen};
         let dir = tempfile::tempdir().unwrap();
@@ -1211,10 +1397,12 @@ mod tests {
         click(&mut ctx, "Copy path");
         let copied = ctx.frame(&mut surface, &mut editor);
         assert_eq!(copied.clipboard.as_deref(), Some("/a/0"));
-        click(&mut ctx, "Done");
+        click(&mut ctx, "Select children");
         for _ in 0..3 {
             ctx.frame(&mut surface, &mut editor);
         }
+        assert_eq!(editor.doc().selected_text(), "[20]");
+        assert_eq!(editor.modal, Modal::None);
         let source = "{\n  \"a\": ]}";
         editor
             .doc_mut()
