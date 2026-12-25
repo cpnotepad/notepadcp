@@ -63,6 +63,7 @@ pub struct Button {
     icon: Option<IconSource>,
     icon_end: Option<IconSource>,
     icon_only: bool,
+    start_aligned: bool,
     loading: bool,
     /// The action triggered on click and its first key.
     action: Option<(ActionKey, Option<Shortcut>)>,
@@ -97,6 +98,7 @@ impl<'a> Ui<'a> {
             icon: None,
             icon_end: None,
             icon_only: false,
+            start_aligned: false,
             loading: false,
             action: None,
         };
@@ -247,6 +249,12 @@ impl Element<'_, '_, Button> {
         self.w(Sizing::FILL)
     }
 
+    /// Align the label and icons to the start, truncating long labels if constrained.
+    /// Useful for full-width selectable list rows.
+    pub fn start_aligned(self) -> Self {
+        self.with(|b| b.start_aligned = true)
+    }
+
     /// Shows the icon `icon` before the text.
     ///
     /// # Examples
@@ -337,7 +345,8 @@ impl Element<'_, '_, Button> {
             self.tooltip = Some(self.spec().text.clone());
         }
         self.tooltip_key = key;
-        self.with(|b| b.action = Some((action, key))).disabled(!enabled)
+        self.with(|b| b.action = Some((action, key)))
+            .disabled(!enabled)
     }
 }
 
@@ -356,7 +365,9 @@ impl Widget for Button {
             ui.ctx.trigger(action);
         }
         let t = ui.ctx.theme;
-        let hover = ui.ctx.animate(id, 0, if response.hovered { 1.0 } else { 0.0 });
+        let hover = ui
+            .ctx
+            .animate(id, 0, if response.hovered { 1.0 } else { 0.0 });
         let clear = t.muted.alpha(0.0);
         // (background, hover, pressed, text, border).
         let (bg, over, down, text, border) = match self.variant {
@@ -425,6 +436,9 @@ impl Widget for Button {
             .rounded(t.radius)
             .bg(background)
             .center();
+        if self.start_aligned {
+            style = style.justify_start().items_center();
+        }
         if let Some(border) = border {
             style = style.border(1, border);
         }
@@ -451,7 +465,21 @@ impl Widget for Button {
             ui.icon_slot(&icon, icon_size, text);
         }
         if !icon_only {
-            ui.text_leaf_range(self.text.clone(), size, text, false);
+            if self.start_aligned {
+                ui.text_node(super::TextSpec {
+                    text: self.text.clone(),
+                    font: cpui_render::Font::ui(size),
+                    color: text,
+                    wrap: false,
+                    line_clamp: None,
+                    shrink: true,
+                    line_height: None,
+                    align: crate::style::Align::Start,
+                    width: Sizing::Fit,
+                });
+            } else {
+                ui.text_leaf_range(self.text.clone(), size, text, false);
+            }
             if let Some(icon) = self.icon_end {
                 ui.icon_slot(&icon, icon_size, text);
             }

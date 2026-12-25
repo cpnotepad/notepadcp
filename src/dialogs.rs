@@ -1089,14 +1089,10 @@ impl Editor {
             }
             ui.row().items_center().gap(6).children(|ui| {
                 if let Some(row) = &current {
-                    if (row.installed.is_none() || row.update()) && row.compatibility().is_ok() {
+                    if row.installed.is_none() && row.compatibility().is_ok() {
                         if let Some(entry) = &row.entry {
                             if ui
-                                .button(if row.update() {
-                                    tr("更新…", "Update…")
-                                } else {
-                                    tr("安装…", "Install…")
-                                })
+                                .button(tr("安装…", "Install…"))
                                 .primary()
                                 .small()
                                 .disabled(!self.market.ready())
@@ -1118,23 +1114,39 @@ impl Editor {
 
     fn market_list(&mut self, ui: &mut Ui<'_>, rows: &[crate::marketplace::Row]) {
         for row in rows {
-            let label = if row.update() {
-                format!("{}  ↑", row.name())
-            } else {
-                row.name().to_owned()
-            };
             let active = Some(row.id()) == self.market.selected.as_deref();
             ui.key(row.id(), |ui| {
-                let b = ui.button(label).w_fill().small();
-                let b = if row.verified_publisher() {
-                    b.icon_end(IconName::ShieldCheck)
-                        .tooltip(self.tr("已认证发布者", "Verified publisher"))
-                } else {
-                    b
-                };
-                if (if active { b.primary() } else { b.ghost() }).clicked() {
-                    self.market.selected = Some(row.id().into());
-                }
+                ui.row().w_fill().items_center().gap(4).children(|ui| {
+                    let b = ui.button(row.name()).w_fill().small().start_aligned();
+                    let b = if row.verified_publisher() {
+                        b.icon_end(IconName::ShieldCheck).tooltip(format!(
+                            "{} · {}",
+                            row.name(),
+                            self.tr("已认证发布者", "Verified publisher")
+                        ))
+                    } else {
+                        b.tooltip(row.name())
+                    };
+                    if (if active { b.primary() } else { b.ghost() }).clicked() {
+                        self.market.selected = Some(row.id().into());
+                    }
+                    if row.update()
+                        && let Some(entry) = &row.entry
+                    {
+                        let label = format!("{} {}", self.tr("更新", "Update"), row.name());
+                        if ui
+                            .button(self.tr("更新", "Update"))
+                            .small()
+                            .outline()
+                            .aria_label(&label)
+                            .tooltip(&label)
+                            .disabled(!self.market.ready())
+                            .clicked()
+                        {
+                            self.market.download(entry.clone());
+                        }
+                    }
+                });
                 ui.text(format!(
                     "{} · {}",
                     row.version(),
@@ -1165,17 +1177,69 @@ impl Editor {
         let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
         let mut action = Action::Wait;
         ui.column().w_fill().gap(7).children(|ui| {
-            ui.row().items_center().gap(5).children(|ui| {
-                ui.heading(row.name());
-                if row.verified_publisher() {
-                    let accent = ui.theme().accent;
-                    ui.icon(IconName::ShieldCheck)
-                        .size(18)
-                        .text_color(accent)
-                        .aria_label(tr("已认证发布者", "Verified publisher"))
-                        .tooltip(tr("已认证发布者", "Verified publisher"));
-                }
-            });
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().gap(5).children(|ui| {
+                        ui.heading(row.name()).truncate();
+                        if row.verified_publisher() {
+                            let accent = ui.theme().accent;
+                            ui.icon(IconName::ShieldCheck)
+                                .size(18)
+                                .text_color(accent)
+                                .aria_label(tr("已认证发布者", "Verified publisher"))
+                                .tooltip(tr("已认证发布者", "Verified publisher"));
+                        }
+                    });
+                    if let Some(info) = &row.installed {
+                        ui.row().items_center().gap(6).children(|ui| {
+                            if info.needs_approval {
+                                if ui
+                                    .button(tr("审核", "Review"))
+                                    .outline()
+                                    .small()
+                                    .aria_label(tr("审核并启用…", "Review to enable…"))
+                                    .tooltip(tr("审核并启用…", "Review to enable…"))
+                                    .clicked()
+                                {
+                                    action = Action::Review(info.clone());
+                                }
+                            } else {
+                                let mut enabled = info.enabled;
+                                if ui
+                                    .switch(&mut enabled, "")
+                                    .aria_label(tr("启用插件", "Enable plugin"))
+                                    .tooltip(tr("启用插件", "Enable plugin"))
+                                    .disabled(info.id == "notepadcp-core-themes")
+                                    .changed()
+                                {
+                                    if self.plugins.set_enabled(&info.id, enabled) {
+                                        self.prefs.disabled.retain(|id| id != &info.id);
+                                        if !enabled {
+                                            self.prefs.disabled.push(info.id.clone());
+                                        }
+                                        self.apply_settings();
+                                    }
+                                }
+                            }
+                            if !info.builtin
+                                && ui
+                                    .button(tr("卸载", "Uninstall"))
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Trash)
+                                    .icon_only()
+                                    .tooltip(tr("卸载插件", "Uninstall plugin"))
+                                    .clicked()
+                            {
+                                action = Action::Uninstall(info.id.clone());
+                            }
+                        });
+                    }
+                });
             ui.text(format!("{} · {}", row.version(), row.id()))
                 .text_sm()
                 .muted()
@@ -1242,39 +1306,13 @@ impl Editor {
                 ))
                 .text_sm()
                 .muted();
-                if info.needs_approval {
-                    if ui
-                        .button(tr("审核并启用…", "Review to enable…"))
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        action = Action::Review(info.clone());
-                    }
-                } else {
-                    let mut enabled = info.enabled;
-                    if ui
-                        .checkbox(&mut enabled, tr("启用", "Enabled"))
-                        .disabled(info.id == "notepadcp-core-themes")
-                        .changed()
-                    {
-                        if self.plugins.set_enabled(&info.id, enabled) {
-                            self.prefs.disabled.retain(|id| id != &info.id);
-                            if !enabled {
-                                self.prefs.disabled.push(info.id.clone());
-                            }
-                            self.apply_settings();
-                        }
-                    }
-                }
-                if !info.builtin
-                    && ui
-                        .button(tr("卸载", "Uninstall"))
-                        .outline()
-                        .small()
-                        .clicked()
-                {
-                    action = Action::Uninstall(info.id.clone());
+                if info.builtin {
+                    ui.text(tr(
+                        "随软件内置，不可卸载",
+                        "Built into the editor; cannot be uninstalled.",
+                    ))
+                    .text_sm()
+                    .muted();
                 }
             }
         });

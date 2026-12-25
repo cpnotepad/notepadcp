@@ -4,15 +4,22 @@
 
 The independent [plugin-registry](https://github.com/cpnotepad/plugin-registry)
 owns the reviewed index and immutable artifact versions. Its native Issue Form
-accepts bounded typed fields, parsed into strict canonical metadata; normal
-blank issues are unrelated. A repository-owner-only approval
-comment binds issue, contributor and canonical metadata with SHA-256. The
-approval job re-reads the live issue/comment, validates owner namespace,
-version, SPDX identifier, exact public GitHub Release asset URL, size/hash, JSON
-identity and declared capabilities, mirrors the reviewed bytes without
-executing them, and makes a normal fast-forward commit. The index's
-`official` boolean is derived by the registry, never accepted from an Issue
-or plugin manifest. Third parties can't claim a verified-publisher badge.
+requires only a public GitHub repository URL; a stable release tag and JSON
+asset filename are optional. Normal blank issues are unrelated. GitHub Actions
+discovers the exact public release, asset, manifest fields, tagged commit and
+license, and computes the actual SHA-256. A companion
+`<plugin-id>.marketplace.json` release asset or `notepadcp-marketplace.json` in
+the tagged repository supplies declared SDK and compatibility bounds, not
+guessed defaults. Missing or ambiguous information produces a bot comment.
+A repository-owner-only `/approve <SHA-256>` binds the exact issue, author,
+source, reviewed metadata and current bot report. The approval job re-reads
+the live issue/comment and publication, validates public ownership, version,
+license, hash, JSON identity and declared capabilities, mirrors immutable
+reviewed bytes, license and provenance without executing third-party code,
+and makes a normal fast-forward commit. It verifies the remote result before
+commenting the commit link and closing the submission. The index's `official`
+boolean is derived by the registry, never accepted from an Issue or plugin
+manifest. Third parties can't claim a verified-publisher badge.
 The registry supports revocation without reusing versions. No DLL ABI, native
 binary extraction, untrusted shell commands or third-party workflow execution.
 
@@ -31,7 +38,11 @@ discards results before any review or installation.
 Available, Installed, and Incompatible are disjoint tabs; installed items
 always remain manageable even if not in the latest registry. Search covers
 name, id, publisher, version and description. The detail pane shows source,
-license, compatibility, permissions and update version. A small theme-native
+license, compatibility, permissions and update version. Plugin names align
+left and truncate as needed, while each updatable installed row has a direct
+review/update button. Installed detail headers show a switch and an icon-only
+uninstall control; embedded built-ins have no uninstall action and the
+manager independently protects them from removal. A small theme-native
 shield-check icon marks embedded built-ins or the registry's owner-verified
 packages; installed local lookalikes must also match the current approved
 SHA-256 exactly. The icon is not a guarantee of safety or notarization.

@@ -5410,13 +5410,16 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     use serde_json::json;
     use sha2::{Digest, Sha256};
     fn click_label(s: &mut Desktop, label: &str) {
+        click_role(s, label, cpui::accesskit::Role::Button);
+    }
+    fn click_role(s: &mut Desktop, label: &str, role: cpui::accesskit::Role) {
         s.settle();
         let (id, _) = s
             .ctx
             .accessibility()
             .nodes
             .into_iter()
-            .find(|(_, n)| n.label() == Some(label) && n.role() == cpui::accesskit::Role::Button)
+            .find(|(_, n)| n.label() == Some(label) && n.role() == role)
             .unwrap_or_else(|| panic!("missing button {label}"));
         assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
             action: cpui::accesskit::Action::Click,
@@ -5549,8 +5552,15 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     s.app.apply_settings();
     s.settle();
     s.snapshot("plugin-market-dark-update");
-    click_label(&mut s, "Update…");
+    // Updating an unselected row must review that exact plugin, not the detail pane.
+    s.app.market.select_installed("cpnotepad-mime-tools".into());
+    s.settle();
+    click_label(&mut s, "Update JSON Tools");
     assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    assert_eq!(
+        s.app.plugin_review.as_ref().unwrap().info().id,
+        "cpnotepad-json-tools"
+    );
     click_label(&mut s, "Approve and update");
     assert_eq!(
         s.app
@@ -5568,7 +5578,52 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
             .unwrap()
             .verified_publisher()
     );
+    // A built-in never has a trash button, even though it has the verified badge.
+    let builtin_ids: Vec<_> = s
+        .app
+        .plugins
+        .plugins()
+        .filter(|p| p.builtin)
+        .map(|p| p.id)
+        .collect();
+    for id in builtin_ids {
+        s.app.market.select_installed(id.clone());
+        s.settle();
+        assert!(
+            !s.ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .any(|(_, n)| n.label() == Some("Uninstall"))
+        );
+        assert!(s.app.plugins.uninstall(&id).is_err());
+    }
+    s.app.market.select_installed("cpnotepad-json-tools".into());
+    s.settle();
+    for enabled in [false, true] {
+        click_role(&mut s, "Enable plugin", cpui::accesskit::Role::Switch);
+        assert_eq!(
+            s.app
+                .plugins
+                .plugins()
+                .find(|p| p.id == "cpnotepad-json-tools")
+                .unwrap()
+                .enabled,
+            enabled
+        );
+        assert_eq!(
+            s.app
+                .prefs
+                .disabled
+                .iter()
+                .any(|id| id == "cpnotepad-json-tools"),
+            !enabled
+        );
+    }
+    // A verified publisher's installable package is not an embedded built-in.
+    s.snapshot("plugin-market-dark-installed");
     click_label(&mut s, "Uninstall");
+    assert_eq!(s.app.modal, Modal::ConfirmPlugin);
     click_label(&mut s, "Uninstall");
     assert!(
         !s.app
@@ -5598,6 +5653,49 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     narrow.app.prefs.english = false;
     narrow.app.prompt(Modal::Plugins);
     narrow.snapshot("plugin-market-narrow-cn");
+    // A long installed plug-in name must not cover the update button, even on
+    // a narrow high-DPI window. This is a local test fixture, not a catalog offer.
+    let long_name = "JSON tools with an exceptionally long descriptive plugin title";
+    local["name"] = json!(long_name);
+    let long_path = narrow.root.path().join("long.json");
+    fs::write(&long_path, serde_json::to_vec(&local).unwrap()).unwrap();
+    narrow
+        .app
+        .plugins
+        .install(&long_path, &narrow.app.dir.join("plugins"))
+        .unwrap();
+    narrow.app.select_family("modern", true);
+    narrow.app.apply_settings();
+    narrow
+        .app
+        .market
+        .select_installed("cpnotepad-json-tools".into());
+    narrow.settle();
+    let nodes = narrow.ctx.accessibility().nodes;
+    let title = nodes
+        .iter()
+        .find(|(_, n)| n.role() == cpui::accesskit::Role::Button && n.label() == Some(long_name))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let update_label = format!("更新 {long_name}");
+    let update = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(&update_label))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        title.x1 <= update.x0,
+        "title must not overlap Update: {title:?}, {update:?}"
+    );
+    assert!(
+        update.x1 <= 480.,
+        "update must fit within dialog: {update:?}"
+    );
+    narrow.snapshot("plugin-market-narrow-long-dark");
     narrow.key(Key::Tab);
     narrow.key(Key::Escape);
     narrow.settle();

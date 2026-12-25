@@ -42,7 +42,12 @@ fn builtin_packages_and_flags() {
     assert!(m.theme("solarized-dusk").is_none());
     assert!(m.theme("classic").is_some());
     assert!(m.theme("modern").is_some());
-    assert!(m.uninstall("notepadcp-themes").is_err());
+    let builtins: Vec<_> = m.plugins().filter(|p| p.builtin).map(|p| p.id).collect();
+    assert_eq!(builtins.len(), 4);
+    for id in builtins {
+        assert!(m.uninstall(&id).is_err());
+        assert!(m.plugins().any(|p| p.id == id && p.builtin));
+    }
     assert!(m.set_enabled("notepadcp-syntax", false));
     assert_eq!(m.languages().count(), 0);
     assert!(m.set_enabled("notepadcp-syntax", true));

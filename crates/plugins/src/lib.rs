@@ -881,8 +881,10 @@ impl PluginManager {
         let path = self
             .plugins
             .get(id)
-            .and_then(|e| e.file.as_ref())
-            .ok_or_else(|| error("unknown plugin or protected built-in"))?;
+            .ok_or_else(|| error("unknown plugin"))?
+            .file
+            .as_ref()
+            .ok_or_else(|| error("built-in plugin cannot be uninstalled"))?;
         let _lock = profile_lock(
             path.parent()
                 .ok_or_else(|| error("invalid plugin directory"))?,
