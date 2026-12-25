@@ -6036,3 +6036,58 @@ fn untitled_number_reuse_counts_recovered_aliases_and_clones_once() {
     assert_eq!(restored.tab().name, "new 5");
     assert_eq!(fs::read_to_string(actual_file).unwrap(), "real file");
 }
+
+#[test]
+fn plugin_context_selection_uses_real_right_click_and_one_undo() {
+    use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+    let mut s = Desktop::new(1000., 680.);
+    s.app.prefs.english = true;
+    s.app.prefs.keep_right_click_selection = true;
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/plugin-sdk/examples/context-selection.json");
+    s.app
+        .plugins
+        .install(&sample, &s.app.dir.join("plugins"))
+        .unwrap();
+    s.text("hi 世界");
+    fn context(s: &mut Desktop) {
+        let rect = s.app.tab().view.rect;
+        s.ctx.input.pointer = Some((rect.x + 90., rect.y + 7.));
+        s.frame();
+        s.ctx.input.secondary = true;
+        s.settle();
+    }
+    fn menu(s: &mut Desktop, label: &str) -> Option<cpui::accesskit::NodeId> {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::MenuItem && n.label() == Some(label))
+            .map(|(id, _)| id)
+    }
+    fn choose(s: &mut Desktop, label: &str) {
+        let id = menu(s, label).unwrap_or_else(|| panic!("missing {label}"));
+        assert!(s.ctx.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None
+        }));
+        s.settle();
+    }
+    context(&mut s);
+    assert!(menu(&mut s, "Plugin actions").is_none());
+    s.key(Key::Escape);
+    s.settle();
+    s.app.doc_mut().set_selection(0, 2).unwrap();
+    context(&mut s);
+    choose(&mut s, "Plugin actions");
+    choose(&mut s, "Context example · Uppercase selection");
+    assert_eq!(s.app.doc().text(), "HI 世界");
+    s.app.doc_mut().undo();
+    assert_eq!(s.app.doc().text(), "hi 世界");
+    s.app.doc_mut().set_selection(0, 2).unwrap();
+    assert!(s.app.plugins.set_enabled("context-example", false));
+    context(&mut s);
+    assert!(menu(&mut s, "Plugin actions").is_none());
+}

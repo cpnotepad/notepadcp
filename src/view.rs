@@ -668,6 +668,9 @@ impl Editor {
             );
             ui.menu_separator();
             self.items(ui, &[Cmd::Find, Cmd::Replace, Cmd::ReadOnly]);
+            if index == self.current && available {
+                self.plugin_context_menu(ui);
+            }
         });
     }
     fn typed_pair(&self, text: &str, composing: bool) -> Option<Edit> {

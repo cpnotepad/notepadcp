@@ -1,0 +1,10 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "context-example",
+  "name": "Context example",
+  "version": "1.0.0",
+  "permissions": ["commands"],
+  "commands": [
+    {"id": "context-example.upper", "name": "Uppercase selection", "context_menu": "selection", "action": {"op": "uppercase"}}
+  ]
+}

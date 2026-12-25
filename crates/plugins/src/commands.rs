@@ -16,6 +16,7 @@ pub struct CommandInfo<'a> {
     pub output: CommandOutput,
     /// A built-in, pure JSON operation, not arbitrary Wasm or a plugin-ID allowlist.
     pub json_transform: bool,
+    pub context_menu: ContextMenu,
     pub default_shortcut: Option<&'a str>,
     pub host_tool: bool,
     pub builtin_transform: bool,
@@ -29,6 +30,22 @@ pub enum CommandOutput {
     #[default]
     ReplaceSelection,
     NewDocument,
+}
+
+/// Optional contribution in the editor surface's menu. It never changes input
+/// scope, gives the plugin new privileges, or claims a host command.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMenu {
+    #[default]
+    None,
+    Editor,
+    Selection,
+}
+impl ContextMenu {
+    pub fn visible(self, selected: bool) -> bool {
+        self == Self::Editor || (self == Self::Selection && selected)
+    }
 }
 
 /// One declared plugin action represented by two inert 16x16 masks.
@@ -77,7 +94,7 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
-fn toolbar_label_valid(label: &str) -> bool {
+pub(super) fn toolbar_label_valid(label: &str) -> bool {
     !label.trim().is_empty()
         && label.len() <= 100
         && label.chars().count() <= 64
@@ -96,6 +113,8 @@ fn toolbar_label_valid(label: &str) -> bool {
 pub(super) struct TextCommand {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub context_menu: ContextMenu,
     #[serde(default)]
     pub default_shortcut: Option<String>,
     #[serde(default)]

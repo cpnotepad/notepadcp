@@ -12,7 +12,9 @@ mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
 use commands::TextCommand;
-pub use commands::{CommandInfo, CommandOutput, PluginToolbarButton, MAX_COMMAND_OUTPUT};
+pub use commands::{
+    CommandInfo, CommandOutput, ContextMenu, PluginToolbarButton, MAX_COMMAND_OUTPUT,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -296,18 +298,33 @@ impl Manifest {
         {
             return Err(error("too many plugin toolbar buttons (maximum 4)"));
         }
+        if m.commands
+            .iter()
+            .filter(|cmd| cmd.context_menu != ContextMenu::None)
+            .count()
+            > 4
+        {
+            return Err(error("too many plugin context menu items (maximum 4)"));
+        }
         let namespace = format!("{}.", m.id);
         let mut command_ids = BTreeSet::new();
         for command in &m.commands {
             if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
                 return Err(error("invalid or duplicate command ID or display name"));
             }
-            if command.has_toolbar()
+            if (command.has_toolbar() || command.context_menu != ContextMenu::None)
                 && (!command.id.starts_with(&namespace) || command.id.len() == namespace.len())
             {
                 return Err(error(
-                    "toolbar commands require an ID inside the plugin's own namespace",
+                    "toolbar and context commands require an ID inside the plugin's own namespace",
                 ));
+            }
+            if command.context_menu != ContextMenu::None
+                && (m.id == "cpnotepad-json-tools" && bytes != REVIEWED_JSON_TOOLS
+                    || !commands::toolbar_label_valid(&command.name)
+                    || !commands::toolbar_label_valid(&m.name))
+            {
+                return Err(error("invalid or impersonated plugin context command"));
             }
             if command.host_tool() || command.builtin_transform() {
                 // IDs/owner claims cannot grant filesystem, clipboard, picker or transport access.
@@ -495,6 +512,7 @@ impl PluginManager {
                     plugin_name: &e.manifest.name,
                     output: cmd.output,
                     json_transform: cmd.json_transform(),
+                    context_menu: cmd.context_menu,
                     host_tool: cmd.host_tool(),
                     builtin_transform: cmd.builtin_transform(),
                     default_shortcut: cmd.default_shortcut.as_deref(),

@@ -163,6 +163,51 @@ impl Editor {
             });
         }
     }
+    /// A per-editor context slot, never an insertion into the host command namespace.
+    /// Right-click has already activated its corresponding pane before this menu is built.
+    pub fn plugin_context_menu(&mut self, ui: &mut Ui<'_>) {
+        let entries: Vec<_> = self
+            .plugins
+            .commands()
+            .filter(|c| c.context_menu.visible(!self.doc().selection().is_empty()))
+            .map(|c| {
+                (
+                    c.id.to_owned(),
+                    format!("{} · {}", c.plugin_name, c.name),
+                    self.plugin_binding(c.id),
+                    self.tab().read_only
+                        && !c.host_tool
+                        && c.output != notepadcp_plugins::CommandOutput::NewDocument,
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        ui.menu_separator();
+        ui.submenu(self.tr("插件命令", "Plugin actions"))
+            .children(|ui| {
+                // Keep the native editor context menu responsive; every command remains in Plugins.
+                for (id, name, key, disabled) in entries.iter().take(12) {
+                    ui.key(id, |ui| {
+                        let row = ui.menu_item(name).disabled(*disabled);
+                        let row = if let Some(key) = key {
+                            row.shortcut(*key)
+                        } else {
+                            row
+                        };
+                        if row.clicked() {
+                            self.editor_focus();
+                            self.plugin_command(id);
+                        }
+                    });
+                }
+                if entries.len() > 12 {
+                    ui.menu_item(self.tr("其余命令请见插件菜单", "More commands in Plugins menu"))
+                        .disabled(true);
+                }
+            });
+    }
     pub fn plugin_shortcut_pressed(&self, ui: &Ui<'_>) -> Option<String> {
         if !self.tab().view.focused {
             return None;

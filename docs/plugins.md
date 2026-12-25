@@ -82,6 +82,8 @@ Ranges are sorted, nonoverlapping UTF-8 byte ranges.
 - `dedupe_lines`: retain the first occurrence of each identical line.
 - `json_pretty`, `json_compact`, `json_sort_keys`: preserve duplicates, string escapes and number spellings; sort stably by decoded object keys when requested. With one selection, process only that fragment. With just a caret, process the whole current document. Empty or malformed input is not changed. JSON operations preserve the document encoding, BOM, and line-ending convention; Wasm and snippet commands do not acquire this full-document fallback.
 
+Optional `context_menu: "editor"` adds a command under the editor's **Plugin actions** context submenu. Use `"selection"` to offer it only when the active pane has a selection; omit it to keep the command in the main Plugins menu only. This is a presentation hint, not a permission or a change to input: the same reviewed command runs through the normal dispatcher. The host preserves its own context actions and read-only restrictions. At most four context commands per package and twelve visible in the context submenu, with all commands available in the main menu. See the [runnable selection example](../crates/plugin-sdk/examples/context-selection.json).
+
 Optional `default_shortcut` (for example `Ctrl+Alt+Shift+P`) suggests an editor-local key for a stable command ID. The host can reject reserved, conflicting or unsafe chords. Settings → Shortcut Mapper → Plugins lets the user override, clear, or restore the package default. Old manifests without this field remain unbound until the user assigns a key.
 
 Optional command `output: "new_document"` opens a new unsaved document from the selected text (or current document when no selection); the default replaces the selection.
