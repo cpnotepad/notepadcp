@@ -105,6 +105,7 @@ pub struct Tab {
     pub pinned: bool,
     pub view: View,
     pub multi: crate::multi::Multi,
+    pub event_report: bool,
     pub syntax: Vec<Highlight>,
     pub syntax_rev: Option<(u64, String)>,
     pub snapshot: Option<PathBuf>,
@@ -127,6 +128,7 @@ impl Tab {
             pinned: false,
             view: View::default(),
             multi: Default::default(),
+            event_report: false,
             syntax: vec![],
             syntax_rev: None,
             snapshot: None,
@@ -182,6 +184,7 @@ impl Tab {
 }
 
 pub struct Editor {
+    pub plugin_events: crate::plugin_events::PluginEvents,
     pub json_tools: crate::json_tools_ui::JsonToolsState,
     pub converter_tools: crate::converter_tools_ui::ConverterState,
     pub export_tools: crate::export_tools_ui::ExportToolsState,
@@ -391,6 +394,7 @@ impl Editor {
             args: String::new(),
             print_selection: false,
             json_tools: Default::default(),
+            plugin_events: Default::default(),
             converter_tools: Default::default(),
             export_tools: Default::default(),
             plugin_remove: String::new(),
@@ -728,6 +732,7 @@ impl App for Editor {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.observe_plugin_events();
         if self.closing {
             return;
         }
@@ -857,6 +862,7 @@ impl App for Editor {
             self.last_prefs = now;
             self.changed_settings = false;
         }
+        self.observe_plugin_events();
         if self.changed_settings || self.tabs.iter().any(Tab::dirty) {
             ui.request_repaint_after(Duration::from_millis(600));
         }

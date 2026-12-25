@@ -802,6 +802,7 @@ impl Editor {
     }
 
     fn after_save(&mut self, ui: &mut Ui<'_>) {
+        self.record_plugin_save();
         self.picker_tab = None;
         self.modal = Modal::None;
         self.show_modal = false;

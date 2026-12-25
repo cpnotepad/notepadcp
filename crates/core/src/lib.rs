@@ -122,6 +122,7 @@ pub struct Document {
     past: Vec<Edit>,
     future: Vec<Edit>,
     next_revision: u64,
+    content_epoch: u64,
     saved_revision: u64,
     path: Option<PathBuf>,
     recovery_source: Option<PathBuf>,
@@ -202,6 +203,7 @@ impl Document {
             past: Vec::new(),
             future: Vec::new(),
             next_revision: 1,
+            content_epoch: 0,
             saved_revision: 0,
             path: None,
             recovery_source: None,
@@ -343,6 +345,10 @@ impl Document {
         self.auto_indent = enabled;
     }
     /// Identifies the current content/history state within this document.
+    /// Monotonic content-change marker; does not expose bytes or change on encoding-only edits.
+    pub fn content_epoch(&self) -> u64 {
+        self.content_epoch
+    }
     pub fn revision(&self) -> u64 {
         self.meta.revision
     }
@@ -364,6 +370,9 @@ impl Document {
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("document revision space exhausted"))?;
         self.meta.revision = revision;
+        self.content_epoch = previous
+            .content_epoch
+            .saturating_add(u64::from(self.text != previous.text));
         self.saved_revision = revision;
         self.last_empty_find.get_mut().take();
         Ok(())
@@ -471,6 +480,7 @@ impl Document {
         let suffix_exists = suffix_index < self.lines.len();
         let scan_end = self.line_start(suffix_index) - old.len() + new.len();
         self.text.replace_range(patch.at..old_end, new);
+        self.content_epoch = self.content_epoch.saturating_add(1);
         let mut rescanned = starts(&self.text[scan_start..scan_end]);
         if suffix_exists {
             debug_assert_eq!(rescanned.pop(), Some(scan_end - scan_start));

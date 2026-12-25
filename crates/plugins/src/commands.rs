@@ -149,6 +149,7 @@ enum Action {
     JsonPretty,
     JsonCompact,
     JsonSortKeys,
+    ReportEventSummary,
     HostTool,
     BuiltinTransform,
     Wasm {
@@ -173,6 +174,9 @@ impl TextCommand {
             light,
             dark,
         })
+    }
+    pub(super) fn event_report(&self) -> bool {
+        matches!(self.action, Action::ReportEventSummary)
     }
     pub(super) fn host_tool(&self) -> bool {
         matches!(self.action, Action::HostTool)
@@ -241,6 +245,9 @@ impl TextCommand {
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
             Action::JsonSortKeys => sort_json(input)?,
+            Action::ReportEventSummary => {
+                return Err(error("Event report needs granted host metadata"))
+            }
             Action::HostTool => return Err(error("This command requires the editor UI")),
             Action::BuiltinTransform => {
                 crate::mime_converter::transform(&self.id, input).map_err(error)?

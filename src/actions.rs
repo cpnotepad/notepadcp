@@ -334,6 +334,9 @@ impl Editor {
         self.changed_settings = true;
     }
     pub fn plugin_command(&mut self, id: &str) {
+        if self.try_event_report(id) {
+            return;
+        }
         let Some((host, builtin)) = self
             .plugins
             .commands()

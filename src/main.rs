@@ -29,6 +29,7 @@ mod open_documents;
 mod pane_membership;
 mod persistence;
 mod pin_and_close;
+mod plugin_events;
 mod preferences;
 mod replace_open;
 mod search;

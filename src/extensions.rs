@@ -127,6 +127,7 @@ impl Editor {
         Ok(())
     }
     pub fn plugins_menu(&mut self, ui: &mut Ui<'_>) {
+        self.plugin_event_permissions_menu(ui);
         let mut groups: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
         for command in self.plugins.commands() {
             groups

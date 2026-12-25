@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
+mod events;
+pub use events::DocumentEvent;
 pub mod json_https;
 pub mod json_import;
 pub mod json_schema_tools;
@@ -171,6 +173,8 @@ struct Manifest {
     version: String,
     permissions: Vec<String>,
     #[serde(default)]
+    events: Vec<DocumentEvent>,
+    #[serde(default)]
     themes: Vec<Theme>,
     #[serde(default)]
     languages: Vec<Language>,
@@ -270,6 +274,7 @@ impl Manifest {
             (!m.themes.is_empty()).then_some("themes"),
             (!m.languages.is_empty()).then_some("syntax"),
             (!m.commands.is_empty()).then_some("commands"),
+            (!m.events.is_empty()).then_some("events"),
         ]
         .into_iter()
         .flatten()
@@ -278,7 +283,7 @@ impl Manifest {
         let declared: BTreeSet<_> = m.permissions.iter().cloned().collect();
         if required.is_empty() || required != declared || declared.len() != m.permissions.len() {
             return Err(error(
-                "permissions must exactly match contributions, without duplicates: themes, syntax, commands",
+                "permissions must exactly match contributions, without duplicates: themes, syntax, commands, events",
             ));
         }
         if m.themes.len() > 32 || m.languages.len() > 64 || m.commands.len() > 32 {
@@ -307,6 +312,7 @@ impl Manifest {
             return Err(error("too many plugin context menu items (maximum 4)"));
         }
         let namespace = format!("{}.", m.id);
+        events::validate(&m.events)?;
         let mut command_ids = BTreeSet::new();
         for command in &m.commands {
             if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
@@ -345,6 +351,13 @@ impl Manifest {
                         "native tool operations require the exact reviewed first-party package",
                     ));
                 }
+            }
+            if command.event_report()
+                && (m.events.is_empty() || command.output != CommandOutput::NewDocument)
+            {
+                return Err(error(
+                    "event reports need declared events and new_document output",
+                ));
             }
             command.validate()?;
         }
@@ -446,6 +459,7 @@ pub struct LanguageInfo<'a> {
     pub extensions: &'a [String],
 }
 pub struct PluginManager {
+    event_grants: events::EventGrants,
     plugins: BTreeMap<String, Entry>,
     user_languages: Vec<UserLanguageEntry>,
 }
@@ -475,6 +489,7 @@ impl PluginManager {
         }
         Self {
             plugins,
+            event_grants: Default::default(),
             user_languages: Vec::new(),
         }
     }
@@ -569,6 +584,9 @@ impl PluginManager {
                     .map(|c| (&p.manifest, c))
             })
             .ok_or_else(|| error("unknown or disabled plugin command"))?;
+        if command.event_report() {
+            return self.event_report(&manifest.id);
+        }
         match (&manifest.portable, command.wasm_export()) {
             (Some(module), Some(export)) => module.run(export, selection),
             _ => command.run(selection),
@@ -586,6 +604,9 @@ impl PluginManager {
                 return false;
             }
             e.enabled = enabled;
+            if !enabled {
+                self.revoke_events(id);
+            }
             true
         } else {
             false
@@ -927,6 +948,7 @@ impl PluginManager {
             staged
                 .persist(&path)
                 .map_err(|e| PluginError(e.error.to_string()))?;
+            self.revoke_events(&name);
             self.plugins.insert(
                 name.clone(),
                 Entry {
@@ -989,6 +1011,7 @@ impl PluginManager {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        self.revoke_events(id);
         self.plugins.remove(id);
         Ok(())
     }
