@@ -26,6 +26,7 @@ struct Saved {
     hard_tabs: bool,
     indent_width: usize,
     compact_spaces: bool,
+    jsonc_read: bool,
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -38,6 +39,7 @@ impl Default for Saved {
             hard_tabs: false,
             indent_width: 2,
             compact_spaces: false,
+            jsonc_read: false,
         }
     }
 }
@@ -67,6 +69,7 @@ pub struct JsonToolsState {
     hard_tabs: bool,
     indent_width: usize,
     compact_spaces: bool,
+    jsonc_read: bool,
     associations: Vec<(String, Value)>,
     show_paths: bool,
     validate_on_open: bool,
@@ -101,6 +104,7 @@ impl JsonToolsState {
                 self.hard_tabs = saved.hard_tabs;
                 self.indent_width = saved.indent_width.clamp(1, 8);
                 self.compact_spaces = saved.compact_spaces;
+                self.jsonc_read = saved.jsonc_read;
                 self.associations = saved
                     .associations
                     .into_iter()
@@ -124,6 +128,7 @@ impl JsonToolsState {
             hard_tabs: self.hard_tabs,
             indent_width: self.indent_width.clamp(1, 8),
             compact_spaces: self.compact_spaces,
+            jsonc_read: self.jsonc_read,
         };
         let data = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
         if data.len() > j::MAX_INPUT {
@@ -173,6 +178,23 @@ impl JsonToolsState {
     }
 }
 impl Editor {
+    fn json_read_view(&self, s: &str) -> Result<String, String> {
+        if s.len() > j::MAX_INPUT {
+            return Err("JSON read exceeds 1 MiB".into());
+        }
+        if self.json_tools.jsonc_read {
+            j::jsonc_view(s)
+        } else {
+            Ok(s.to_owned())
+        }
+    }
+    fn json_read_value(&self, s: &str) -> Result<Value, String> {
+        if self.json_tools.jsonc_read {
+            j::parse(&j::jsonc_view(s)?)
+        } else {
+            j::parse(s)
+        }
+    }
     /// Caller must restrict to trusted enabled built-in JsonTools native commands.
     pub fn try_json_format(&mut self, id: &str) -> bool {
         let pretty = match id {
@@ -401,7 +423,10 @@ impl Editor {
         else {
             return;
         };
-        match j::parse(self.doc().text()).and_then(|v| schema::validate(&v, rule)) {
+        match self
+            .json_read_value(self.doc().text())
+            .and_then(|v| schema::validate(&v, rule))
+        {
             Ok(errors) if errors.is_empty() => {}
             Ok(errors) => {
                 let summary = format!(
@@ -476,7 +501,8 @@ impl Editor {
         if ini {
             self.json_tools.set_tree(j::ini_tree(&s)?, Some(source));
         } else {
-            self.json_tools.set_tree(j::tree(&s)?, Some(source));
+            self.json_tools
+                .set_tree(j::tree(&self.json_read_view(&s)?)?, Some(source));
         };
         Ok(())
     }
@@ -507,7 +533,7 @@ impl Editor {
             "tree" => self.json_tree(false),
             "ini-tree" => self.json_tree(true),
             "path-at-caret" => {
-                let n = j::tree(self.doc().text())?;
+                let n = j::tree(&self.json_read_view(self.doc().text())?)?;
                 let path = j::path_at(&n, self.doc().cursor())
                     .ok_or("Caret is not inside a JSON value")?;
                 self.json_tools.text = path.to_owned();
@@ -561,7 +587,9 @@ impl Editor {
                 Ok(())
             }
             "check-syntax" | "error-history" => {
-                if let Some((detail, line, col, offset)) = j::syntax_location(&s)? {
+                if let Some((detail, line, col, offset)) =
+                    j::syntax_location(&self.json_read_view(&s)?)?
+                {
                     self.record_json_syntax(detail.clone(), r.start + offset, line, col);
                     if mode == "check-syntax" {
                         self.notify(detail);
@@ -587,7 +615,7 @@ impl Editor {
             }
             "json-to-jsonl" => self.json_output(j::json_to_lines(&s)?, false),
             "jsonl-to-json" => self.json_output(j::lines_to_json(&s)?, false),
-            "yaml-export" => self.json_output(j::yaml(&j::parse(&s)?)?, true),
+            "yaml-export" => self.json_output(j::yaml(&self.json_read_value(&s)?)?, true),
             "quote" | "unquote" => {
                 // Exact unescaping; do not rewrite CR/LF within a JSON string.
                 let text = if mode == "quote" {
@@ -635,7 +663,7 @@ impl Editor {
                 self.json_output(j::pretty(&data)?, true)
             }
             "schema-validate" => {
-                let value = j::parse(&s)?;
+                let value = self.json_read_value(&s)?;
                 let input = self.json_tools.text.trim();
                 let rule = if input.is_empty() {
                     let name = self
@@ -690,7 +718,9 @@ impl Editor {
                 self.json_tools.status = "Association saved locally".into();
                 Ok(())
             }
-            "schema-infer" => self.json_output(j::pretty(&schema::infer(&j::parse(&s)?))?, true),
+            "schema-infer" => {
+                self.json_output(j::pretty(&schema::infer(&self.json_read_value(&s)?))?, true)
+            }
             "schema-sample" => self.json_output(j::pretty(&schema::sample(&j::parse(&s)?)?)?, true),
             "run-tests" => {
                 let checks = j::self_test_report()?;
@@ -1068,6 +1098,7 @@ impl Editor {
                     self.json_tools.hard_tabs,
                     self.json_tools.indent_width,
                     self.json_tools.compact_spaces,
+                    self.json_tools.jsonc_read,
                 );
                 ui.text(tr(
                     "本地保存的 JSON 工具设置",
@@ -1123,6 +1154,19 @@ impl Editor {
                         "Keep spaces after commas and colons in compact output",
                     ),
                 );
+                ui.checkbox(
+                    &mut self.json_tools.jsonc_read,
+                    tr(
+                        "允许 JSONC 读取（注释、末尾逗号）",
+                        "Allow JSONC reads (comments, trailing comma)",
+                    ),
+                );
+                ui.text(tr(
+                    "格式化和修改命令仍要求严格 JSON，避免丢失注释。",
+                    "Formatting/editing still require strict JSON to avoid losing comments.",
+                ))
+                .muted()
+                .text_sm();
                 let after = (
                     self.json_tools.show_paths,
                     self.json_tools.descending,
@@ -1131,6 +1175,7 @@ impl Editor {
                     self.json_tools.hard_tabs,
                     self.json_tools.indent_width,
                     self.json_tools.compact_spaces,
+                    self.json_tools.jsonc_read,
                 );
                 if before != after {
                     if let Err(e) = self.json_tools.save(&self.dir) {
@@ -1142,6 +1187,7 @@ impl Editor {
                             self.json_tools.hard_tabs,
                             self.json_tools.indent_width,
                             self.json_tools.compact_spaces,
+                            self.json_tools.jsonc_read,
                         ) = before;
                         self.json_tools.error(e);
                     }
@@ -1442,8 +1488,9 @@ impl Editor {
                         .get(base..base + end)
                         .ok_or("Invalid tree source range".into())
                         .and_then(|source| {
+                            let view = self.json_read_view(source)?;
                             j::query_nodes(
-                                source,
+                                &view,
                                 &self.json_tools.nodes,
                                 &self.json_tools.tree_query,
                             )
@@ -1496,7 +1543,7 @@ impl Editor {
                         .text()
                         .get(base + r.start..base + r.end)
                         .ok_or("Invalid tree source range".into())
-                        .and_then(j::parse)
+                        .and_then(|s| self.json_read_value(s))
                         .and_then(|v| j::csv(&v, sep));
                     match result.and_then(|csv| self.json_output(csv, true)) {
                         Ok(()) => close = true,
@@ -1595,6 +1642,7 @@ mod tests {
         s.recursive = true;
         s.show_paths = true;
         s.validate_on_open = true;
+        s.jsonc_read = true;
         s.save(dir.path()).unwrap();
         let mut restored = JsonToolsState::default();
         restored.load(dir.path());
@@ -1603,6 +1651,7 @@ mod tests {
                 && restored.recursive
                 && restored.show_paths
                 && restored.validate_on_open
+                && restored.jsonc_read
         );
         assert!(restored.associations.is_empty());
     }
@@ -1808,6 +1857,27 @@ mod tests {
         }
         assert_eq!(editor.doc().text(), "a,b\r\nx,2\r\ny,\r\n");
         assert_eq!(editor.modal, Modal::None);
+    }
+    #[test]
+    fn relaxed_jsonc_view_keeps_comment_source_and_strict_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.json_tools.load(&editor.dir);
+        editor.json_tools.jsonc_read = true;
+        let src = "{/*备注*/ \"a\": [1, 2,],}";
+        editor.doc_mut().replace_range(0..0, src).unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        editor.try_json_tool("cpnotepad-json-tools.tree");
+        let n = editor
+            .json_tools
+            .nodes
+            .iter()
+            .find(|n| n.path == "/a/1")
+            .unwrap();
+        assert_eq!(&src[n.range.clone()], "2");
+        editor.modal = Modal::None;
+        editor.try_json_format("cpnotepad-json-tools.format");
+        assert_eq!(editor.doc().text(), src);
     }
     #[test]
     fn persisted_settings_reject_oversized() {

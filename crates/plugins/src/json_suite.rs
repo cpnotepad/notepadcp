@@ -1123,3 +1123,140 @@ mod query_export_tests {
         assert!(csv(&json!([1,{"x":2}]), ',').is_err());
     }
 }
+
+/// Replace JSON comments and trailing commas with spaces (except line breaks).
+/// Byte-length and all original value offsets are retained for editor navigation.
+/// This is a bounded JSONC subset, not JSON5, and is never used to rewrite a document.
+pub fn jsonc_view(source: &str) -> Result<String> {
+    limit(source)?;
+    let mut bytes = source.as_bytes().to_vec();
+    let mut i = 0usize;
+    fn blank(bytes: &mut [u8], range: Range<usize>) {
+        for b in &mut bytes[range] {
+            if !matches!(b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+    }
+    // First pass: comment recognition outside JSON string literals.
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1
+                }
+            }
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                i += 1
+            }
+            blank(&mut bytes, start..i);
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && bytes.get(i..i + 2) != Some(b"*/") {
+                i += 1
+            }
+            if bytes.get(i..i + 2) != Some(b"*/") {
+                return Err(format!("Unterminated block comment at byte {start}"));
+            }
+            i += 2;
+            blank(&mut bytes, start..i);
+        } else {
+            i += 1
+        }
+    }
+    // Second pass: trailing commas outside strings.
+    i = 0;
+    let mut previous = None;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len())
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1
+                }
+            }
+            previous = Some(b'"');
+        } else {
+            if bytes[i] == b',' {
+                let next = bytes[i + 1..]
+                    .iter()
+                    .copied()
+                    .find(|b| !b.is_ascii_whitespace());
+                // Do not turn [,] or {,} into valid documents.
+                if matches!(next, Some(b']' | b'}'))
+                    && !matches!(previous, None | Some(b'[' | b'{' | b',' | b':'))
+                {
+                    bytes[i] = b' ';
+                }
+                previous = Some(b',');
+            } else if !bytes[i].is_ascii_whitespace() {
+                previous = Some(bytes[i]);
+            }
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+#[cfg(test)]
+mod jsonc_tests {
+    use super::*;
+    #[test]
+    fn preserves_comment_offsets_and_literal_slashes() {
+        let s = "{/* β */ \"x\":[1,//tail\n2,],\"u\":\"http://example\",}";
+        let clean = jsonc_view(s).unwrap();
+        assert_eq!(clean.len(), s.len());
+        let v = parse(&clean).unwrap();
+        assert_eq!(v["x"], json!([1, 2]));
+        assert_eq!(v["u"], "http://example");
+        let t = tree(&clean).unwrap();
+        let n = t.iter().find(|n| n.path == "/x/1").unwrap();
+        assert_eq!(&s[n.range.clone()], "2");
+        assert!(parse(&jsonc_view("[,]").unwrap()).is_err());
+        assert!(parse(&jsonc_view("[1,,]").unwrap()).is_err());
+        assert!(jsonc_view("/* unterminated").is_err());
+        assert!(parse(&jsonc_view("{x:1}").unwrap()).is_err());
+        let ambiguous = r#"{
+  /* " [ } β
+     // still block */
+  "quote": "\"// not a comment",
+  "literal": "/*not block*/",
+  // " pretend unclosed quote
+  "next": 42,
+}"#;
+        let clean = jsonc_view(ambiguous).unwrap();
+        assert_eq!(clean.len(), ambiguous.len());
+        assert_eq!(
+            clean
+                .match_indices('\n')
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            ambiguous
+                .match_indices('\n')
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        );
+        let value = parse(&clean).unwrap();
+        assert_eq!(value["quote"], "\"// not a comment");
+        assert_eq!(value["literal"], "/*not block*/");
+        let nodes = tree(&clean).unwrap();
+        let n = nodes.iter().find(|n| n.path == "/next").unwrap();
+        assert_eq!(&ambiguous[n.range.clone()], "42");
+        assert!(parse(&jsonc_view(r#"["unclosed // comment]"#).unwrap()).is_err());
+        assert!(parse(&jsonc_view("[/*foo*/,]").unwrap()).is_err());
+    }
+}
