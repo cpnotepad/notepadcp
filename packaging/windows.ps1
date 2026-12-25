@@ -54,7 +54,7 @@ namespace NcpSmoke {
             EnumWindows((parent, unused) => {
                 uint owner;
                 GetWindowThreadProcessId(parent, out owner);
-                if (owner != processId || !IsWindowVisible(parent)) return true;
+                if (owner != processId || !IsWindowVisible(parent) || !IsWindowEnabled(parent)) return true;
                 EnumChildWindows(parent, (child, ignored) => {
                     if (!IsWindowVisible(child) || !IsWindowEnabled(child)) return true;
                     var kind = new System.Text.StringBuilder(64);
@@ -253,6 +253,7 @@ function Get-NotepadCPInstallationState([string]$Root, [string]$Registration) {
 
 
 function Wait-NotepadCPSetupControl([Diagnostics.Process]$Process, [string]$ClassName, [string[]]$Labels) {
+    Write-Host "Setup smoke PID $($Process.Id): waiting for $ClassName [$($Labels -join ', ')]."
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         $Process.Refresh()
@@ -261,7 +262,36 @@ function Wait-NotepadCPSetupControl([Diagnostics.Process]$Process, [string]$Clas
         if ($control -ne [IntPtr]::Zero) { return $control }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 40)
-    throw "Setup did not reveal the expected control [$($Labels -join ', ')]."
+    throw "Setup PID $($Process.Id) did not reveal a visible enabled $ClassName [$($Labels -join ', ')] within 40 seconds."
+}
+
+# nsDialogs::CreateControl resolves the logical LINK to an owner-drawn Win32
+# BUTTON. Match the real HWND and its exact localized text, not a SysLink.
+function Wait-NotepadCPSetupLink([Diagnostics.Process]$Process, [string[]]$Labels) {
+    return Wait-NotepadCPSetupControl $Process 'Button' $Labels
+}
+
+function Close-NotepadCPSmokeSetup([Diagnostics.Process]$Process) {
+    # This is the Process returned by Start-Process in the isolated test. Do
+    # not find or signal anything by name, or terminate an entire process tree.
+    try {
+        if (!$Process.HasExited) {
+            [void]$Process.CloseMainWindow()
+            if (!$Process.WaitForExit(2000)) {
+                try { $Process.Kill() } catch [InvalidOperationException] { if (!$Process.HasExited) { throw } }
+                if (!$Process.WaitForExit(3000)) { throw "Test setup PID $($Process.Id) is still running." }
+            }
+        }
+    } finally { $Process.Dispose() }
+}
+
+function Invoke-NotepadCPSmokeCleanup {
+    [CmdletBinding()]
+    param($PrimaryFailure, [scriptblock]$Cleanup)
+    try { & $Cleanup } catch {
+        if ($null -eq $PrimaryFailure) { throw }
+        Write-Warning "Secondary smoke cleanup error: $($_.Exception.Message). Initial failure: $($PrimaryFailure.Exception.Message)"
+    }
 }
 
 # Invoked only after Test-NotepadCPInstaller verifies a blank hosted VM.
@@ -272,8 +302,9 @@ function Test-NotepadCPDirectoryPicker([string]$Setup, [string]$Expected, [strin
     $null = New-Item -ItemType Directory -Path $parent -Force
     if (Test-Path -LiteralPath $dest) { throw 'Custom smoke destination exists.' }
     $p = Start-Process -FilePath $Setup -PassThru
+    $pickerFailure = $null
     try {
-        $options = Wait-NotepadCPSetupControl $p 'Link' @('Options  +','自定义选项  +')
+        $options = Wait-NotepadCPSetupLink $p @('Options  +','自定义选项  +')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($options)
         $path = Wait-NotepadCPSetupControl $p 'Edit' @($DefaultRoot)
         if (-not [NcpSmoke.NativeWindow]::SetEditText($path,$draft)) { throw 'Could not type folder draft.' }
@@ -287,7 +318,7 @@ function Test-NotepadCPDirectoryPicker([string]$Setup, [string]$Expected, [strin
         $ok = Wait-NotepadCPSetupControl $p 'Button' @('OK','确定','&OK','确定(&O)')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($ok)
         $null = Wait-NotepadCPSetupControl $p 'Edit' @($dest)
-        $collapse = Wait-NotepadCPSetupControl $p 'Link' @('Options  −','收起选项  −')
+        $collapse = Wait-NotepadCPSetupLink $p @('Options  −','收起选项  −')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($collapse)
         if ([NcpSmoke.NativeWindow]::FindSetupControl($p.Id,'Button',@('Browse…','浏览…')) -ne [IntPtr]::Zero) {
             throw 'Browse remained visible while options were collapsed.'
@@ -302,7 +333,9 @@ function Test-NotepadCPDirectoryPicker([string]$Setup, [string]$Expected, [strin
         $done = Wait-NotepadCPSetupControl $p 'Button' @('Done','完成')
         [void][NcpSmoke.NativeWindow]::ClickSetupControl($done)
         if (-not $p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Custom install did not finish.' }
-    } finally { $p.Dispose() }
+    } catch { $pickerFailure = $_; throw } finally {
+        Invoke-NotepadCPSmokeCleanup $pickerFailure { Close-NotepadCPSmokeSetup $p }
+    }
     $binary = Join-Path $dest 'NotepadCP.exe'
     if ((Test-Path -LiteralPath $DefaultRoot) -or
         (Get-ItemProperty -LiteralPath $Registration).InstallLocation -ine $dest -or
@@ -338,6 +371,7 @@ function Test-NotepadCPShortcutChoice(
         (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
     } else { '' }
     $process = Start-Process -FilePath $Setup -PassThru
+    $choiceFailure = $null
     try {
         $install = Wait-NotepadCPSetupControl $process 'Button' @('Install now','立即安装')
         if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($install)) { throw 'Unable to click Install now.' }
@@ -367,7 +401,7 @@ function Test-NotepadCPShortcutChoice(
             }
         }
         $finish = if ($Choice -eq 'closed') {
-            Wait-NotepadCPSetupControl $process 'Link' @('Close setup','关闭安装器')
+            Wait-NotepadCPSetupLink $process @('Close setup','关闭安装器')
         } else { $done }
         $elevated = ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         $expectLaunch = $RunEditor -and $Choice -ne 'closed' -and !$elevated
@@ -419,19 +453,19 @@ function Test-NotepadCPShortcutChoice(
             if (-not $launched[0].WaitForExit(10000)) { throw 'Launched editor did not close.' }
         } elseif ($launched.Count -ne 0) { throw 'Unchecked, closed or elevated setup unexpectedly launched the editor.' }
         Write-Host "Installer completion smoke passed ($Choice; Run=$RunEditor; Elevated=$elevated)."
-    } finally {
-        if (-not $process.HasExited) {
-            $null = $process.CloseMainWindow()
-            if (-not $process.WaitForExit(2000)) {
-                # Only the disposable runner's setup process we started.
-                Stop-Process -Id $process.Id -Force
+    } catch { $choiceFailure = $_; throw } finally {
+        Invoke-NotepadCPSmokeCleanup $choiceFailure { Close-NotepadCPSmokeSetup $process }
+        Invoke-NotepadCPSmokeCleanup $choiceFailure {
+            # Only editor processes at this disposable VM's verified installed path.
+            foreach ($left in @(Get-Process -Name NotepadCP -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $Binary })) {
+                try {
+                    [void]$left.CloseMainWindow()
+                    if (!$left.WaitForExit(3000) -and !$left.HasExited) {
+                        $left.Kill()
+                        if (!$left.WaitForExit(3000)) { throw "Launched editor PID $($left.Id) is still running." }
+                    }
+                } finally { $left.Dispose() }
             }
-        }
-        $process.Dispose()
-        foreach ($left in @(Get-Process -Name NotepadCP -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $Binary })) {
-            $null = $left.CloseMainWindow()
-            if (-not $left.WaitForExit(3000)) { Stop-Process -Id $left.Id -Force }
-            $left.Dispose()
         }
     }
 }
@@ -750,6 +784,7 @@ if ($MakeNsis) { $MakeNsis = (Get-Command $MakeNsis -CommandType Application -Er
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('NotepadCP-package-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'payload'
+$packageFailure = $null
 Push-Location -LiteralPath $repo
 try {
     $metadataText = & cargo metadata --format-version 1 --no-deps --locked
@@ -813,7 +848,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $work $name) -Destination (Join-Path $OutputDirectory $name) -Force
     }
     Write-Host "Built Windows x64 artifacts and SHA256SUMS in $OutputDirectory"
-} finally {
+} catch { $packageFailure = $_; throw } finally {
     Pop-Location
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    Invoke-NotepadCPSmokeCleanup $packageFailure {
+        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    }
 }
