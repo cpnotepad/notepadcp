@@ -30,6 +30,7 @@ mod pane_membership;
 mod persistence;
 mod pin_and_close;
 mod plugin_events;
+mod plugin_toolbar;
 mod preferences;
 mod replace_open;
 mod search;

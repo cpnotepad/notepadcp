@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
-pub struct Icons(BTreeMap<&'static str, [Bitmap; 4]>);
+pub struct Icons(
+    BTreeMap<&'static str, [Bitmap; 4]>,
+    pub(crate) crate::plugin_toolbar::PluginBitmaps,
+);
 
 /// A stable ordered prefix fits in the toolbar; the rest stays reachable in
 /// the overflow menu. Do not leave a dangling group divider at the edge.
@@ -66,6 +69,7 @@ impl Icons {
                     )
                 })
                 .collect(),
+            Default::default(),
         )
     }
     pub fn get(&self, id: &str, set: usize) -> Option<&Bitmap> {
@@ -231,8 +235,12 @@ impl Editor {
         let icons = appearance.toolbar_icons.set(skin);
         let mut t = skin.ui;
         t.control_height_sm = h;
-        let (visible, overflow) =
-            toolbar_layout(h, ui.window_size().0, appearance.toolbar_extra_actions);
+        let width = ui.window_size().0;
+        let (visible, overflow) = toolbar_layout(h, width, appearance.toolbar_extra_actions);
+        let plugins = self.plugins.toolbar_buttons();
+        let (visible, overflow, plugin_count) =
+            crate::plugin_toolbar::layout(h, width, visible, overflow, plugins.len());
+        self.icons.1.sync(&plugins, skin);
         ui.with_theme(t, |ui| {
             ui.row()
                 .w_fill()
@@ -273,7 +281,15 @@ impl Editor {
                             self.command(ui, cmd);
                         }
                     }
-                    if !overflow.is_empty() {
+                    if plugin_count != 0 {
+                        ui.canvas(7., h)
+                            .paint(|p| p.rect(Rect::new(3., 3., 1., h - 6.), skin.line));
+                        for plugin in &plugins[..plugin_count] {
+                            self.plugin_toolbar_button(ui, plugin, skin, h);
+                        }
+                    }
+                    let remaining = &plugins[plugin_count..];
+                    if !overflow.is_empty() || !remaining.is_empty() {
                         let label = self.tr("更多命令", "More commands");
                         let r = ui
                             .button(label)
@@ -285,8 +301,15 @@ impl Editor {
                             .aria_label(label)
                             .tooltip(label)
                             .response();
-                        ui.dropdown_menu(&r)
-                            .children(|ui| self.items(ui, &overflow));
+                        ui.dropdown_menu(&r).children(|ui| {
+                            self.items(ui, &overflow);
+                            if !overflow.is_empty() && !remaining.is_empty() {
+                                ui.menu_separator();
+                            }
+                            for plugin in remaining {
+                                self.plugin_toolbar_menu_item(ui, plugin, skin);
+                            }
+                        });
                     }
                 });
         });
@@ -1434,6 +1457,69 @@ mod toolbar_layout_tests {
                         .sum::<f32>()
                         + if overflow.is_empty() { 0. } else { size + 1. };
                     assert!(used <= width - 8.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_toolbar_never_displaces_host_actions_beyond_the_single_overflow_trigger() {
+        for extended in [false, true] {
+            for h in [22., 24., 29., 36.] {
+                for width in [80., 180., 320., 480., 960., 1100., 1280., 1920., 2600.] {
+                    let (visible, overflow) = toolbar_layout(h, width, extended);
+                    for count in [0, 1, 4, 128, 512] {
+                        let (base, rest, direct) = crate::plugin_toolbar::layout(
+                            h,
+                            width,
+                            visible.clone(),
+                            overflow.clone(),
+                            count,
+                        );
+                        let expected = visible
+                            .iter()
+                            .map(|&(_, c)| c)
+                            .chain(overflow.iter().copied())
+                            .collect::<Vec<_>>();
+                        assert_eq!(
+                            base.iter()
+                                .map(|&(_, c)| c)
+                                .chain(rest.iter().copied())
+                                .collect::<Vec<_>>(),
+                            expected
+                        );
+                        assert!(direct <= count);
+                        assert!(rest.is_empty() || direct == 0);
+                        if !overflow.is_empty() || count == 0 {
+                            assert_eq!((&base, &rest), (&visible, &overflow));
+                        }
+                        let used = base
+                            .iter()
+                            .map(|&(d, _)| h + 1. + if d { 8. } else { 0. })
+                            .sum::<f32>()
+                            + if direct > 0 {
+                                8. + direct as f32 * (h + 1.)
+                            } else {
+                                0.
+                            }
+                            + if rest.is_empty() && direct == count {
+                                0.
+                            } else {
+                                h + 1.
+                            };
+                        assert!(used <= width - 8., "{extended}/{h}/{width}/{count}: {used}");
+                        if base.len() < visible.len() {
+                            let next = visible[base.len()].0;
+                            let host_used = base
+                                .iter()
+                                .map(|&(d, _)| h + 1. + if d { 8. } else { 0. })
+                                .sum::<f32>();
+                            assert!(
+                                host_used + h + 1. + h + 1. + if next { 8. } else { 0. }
+                                    > width - 8.
+                            );
+                        }
+                    }
                 }
             }
         }
