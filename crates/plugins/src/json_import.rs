@@ -510,20 +510,27 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_symbolic_links_or_pipes() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, FileTypeExt};
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         std::fs::write(root.join("a.json"), "1").unwrap();
         symlink(root.join("a.json"), root.join("link.json")).unwrap();
         symlink(&root, root.join("loop")).unwrap();
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            root.join("pipe.json"),
-            rustix::fs::Mode::RUSR,
-        )
-        .unwrap();
+        let fifo = root.join("pipe.json");
+        // POSIX mkfifo is available on macOS as well as Linux; never replace this
+        // fixture with a regular file, since only a real pipe exercises the guard.
+        assert!(std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status()
+            .expect("execute POSIX mkfifo")
+            .success());
+        assert!(std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo());
         assert!(from_paths(&[root.join("link.json")]).is_err());
-        assert!(from_paths(&[root.join("pipe.json")]).is_err());
+        assert!(from_paths(&[fifo]).is_err());
         assert_eq!(from_folder(&root, "*.json", true).unwrap(), json!([1]));
     }
     #[test]

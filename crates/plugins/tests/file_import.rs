@@ -104,7 +104,7 @@ fn strict_local_file_reader_rejects_invalid_utf8_nul_protected_and_nonregular() 
     assert!(read_picked_text(std::path::Path::new("relative.txt"), &profile).is_err());
     #[cfg(unix)]
     {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, FileTypeExt};
         let link = root.join("link.txt");
         symlink(&good, &link).unwrap();
         assert!(read_picked_text(&link, &profile).is_err());
@@ -115,14 +115,18 @@ fn strict_local_file_reader_rejects_invalid_utf8_nul_protected_and_nonregular() 
         std::fs::hard_link(&protected, &alias).unwrap();
         assert!(read_picked_text(&alias, &profile).is_err());
         let fifo = root.join("fifo.txt");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )
-        .unwrap();
+        // POSIX mkfifo is available on macOS as well as Linux; never replace this
+        // fixture with a regular file, since only a real pipe exercises the guard.
+        assert!(std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status()
+            .expect("execute POSIX mkfifo")
+            .success());
+        assert!(std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo());
         assert!(read_picked_text(&fifo, &profile).is_err());
     }
 }
