@@ -254,19 +254,73 @@ pub struct ProtectedExportFile {
     original: Option<FileId>,
     observed: Option<FileId>,
 }
+/// Compare filenames, including the name of an original which has been moved
+/// or deleted. On commonly case-insensitive systems, false positives are
+/// preferable to letting an export recreate/overwrite the protected name.
+fn protected_names_match(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::{
+            os::windows::ffi::OsStrExt,
+            path::{Component, Prefix},
+        };
+        use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+        let comparable = |p: &Path| -> Vec<u16> {
+            let wide: Vec<_> = p.as_os_str().encode_wide().collect();
+            // A recovered document may have recorded a DOS/UNC path before
+            // normalization. Recognize the corresponding verbatim form
+            // lexically, without opening that recovery source.
+            match p.components().next() {
+                Some(Component::Prefix(prefix)) => match prefix.kind() {
+                    Prefix::VerbatimDisk(_) => wide[4..].to_vec(),
+                    Prefix::VerbatimUNC(_, _) => {
+                        let mut ordinary = vec![b'\\' as u16, b'\\' as u16];
+                        ordinary.extend_from_slice(&wide[8..]);
+                        ordinary
+                    }
+                    _ => wide,
+                },
+                _ => wide,
+            }
+        };
+        let a = comparable(a);
+        let b = comparable(b);
+        let len = |s: &[u16]| -> std::io::Result<i32> {
+            i32::try_from(s.len()).map_err(|_| std::io::ErrorKind::InvalidInput.into())
+        };
+        // Native ordinal casing matches Windows filename comparison without
+        // lossy UTF-8 conversion. Both UTF-16 buffers live through the call.
+        let result = unsafe { CompareStringOrdinal(a.as_ptr(), len(&a)?, b.as_ptr(), len(&b)?, 1) };
+        if result == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(result == CSTR_EQUAL)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok(false)
+}
 impl ProtectedExportFile {
     pub fn conflicts(&self, target: &Path) -> Result<bool, CoreError> {
-        // A recovered path may have disappeared. Exact (and, on typically
-        // case-insensitive platforms, conservatively case-folded) equality
-        // still protects the original filename before recreating it.
-        if self.path == target {
+        // The original may have disappeared. Canonicalize only the target
+        // parent, as for the actual save: Windows' canonical path has the
+        // extended-length prefix while a picker can supply a normal path.
+        // Never require the final file to exist just to protect its name,
+        // and never probe an unverified detached recovery source.
+        if protected_names_match(&self.path, target)? {
             return Ok(true);
         }
-        #[cfg(any(windows, target_os = "macos"))]
-        if self.path.to_string_lossy().to_lowercase() == target.to_string_lossy().to_lowercase() {
+        let target = command_destination(target)?;
+        if protected_names_match(&self.path, &target)? {
             return Ok(true);
         }
-        let identity = match file_id(target) {
+        let identity = match file_id(&target) {
             Ok(identity) => identity,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
@@ -434,7 +488,9 @@ impl DiskMarker {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
-            (meta.ino(), meta.dev())
+            // Keep the order identical to FileId in file_id(): a document
+            // accepted from the watch worker retains its actual identity.
+            (meta.dev(), meta.ino())
         };
         #[cfg(windows)]
         let identity = {
@@ -687,15 +743,39 @@ impl Document {
             )
             .into());
         }
-        let disk_marker = DiskMarker::probe(&path);
-        let bytes = fs::read(&path)?;
+        let mut file = fs::File::open(&path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            )
+            .into());
+        }
+        // Bind the identity to the handle used to read the document, not a
+        // later pathname lookup which could already identify a replacement.
+        let disk_marker = DiskMarker::from_open(&file).ok();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
         let (s, e) = decode(&bytes, encoding)?;
         let mut doc = Self::from_text(s);
         doc.meta.encoding = e;
         doc.path = Some(path);
         doc.disk_hash = Some(blake3::hash(&bytes));
+        #[cfg(unix)]
+        {
+            doc.disk_identity = disk_marker.as_ref().map(|marker| marker.identity);
+        }
+        #[cfg(windows)]
+        {
+            // A readable explicitly opened file can be ineligible for the
+            // automatic watcher (such as a reparse-point/cloud placeholder).
+            // Still retain its handle identity when the filesystem supports it.
+            doc.disk_identity = disk_marker
+                .as_ref()
+                .and_then(|marker| marker.windows_id)
+                .or_else(|| windows_file_id(&file).ok());
+        }
         doc.disk_marker = disk_marker;
-        doc.disk_identity = doc.path.as_deref().and_then(|p| file_id(p).ok());
         Ok(doc)
     }
     pub fn save(&mut self) -> Result<(), CoreError> {
@@ -751,8 +831,8 @@ impl Document {
         overwrite: Option<&CopyOverwrite>,
     ) -> Result<(), CoreError> {
         let target = command_destination(path)?;
-        if let Some(source) = self.path.as_ref() {
-            if same_file(source, &target)? {
+        if let Some(protected) = self.export_file_guard() {
+            if protected.conflicts(&target)? {
                 return Err(CoreError::FileConflict(target));
             }
         }
@@ -803,16 +883,137 @@ mod export_guard_tests {
         let source = dir.path().join("original.txt");
         fs::write(&source, "private").unwrap();
         let doc = Document::open(&source).unwrap();
+        let canonical_source = doc.path().unwrap().to_owned();
         let guard = doc.export_file_guard().unwrap();
+        // Identity must be known, not just the fail-closed unresolved case.
+        assert_eq!(guard.original, Some(file_id(&source).unwrap()));
         drop(doc);
         let moved = dir.path().join("moved.txt");
         fs::rename(&source, &moved).unwrap();
         let alias = dir.path().join("alias.txt");
         fs::hard_link(&moved, &alias).unwrap();
         assert!(guard.conflicts(&source).unwrap());
+        assert!(guard.conflicts(&canonical_source).unwrap());
+        let child = dir.path().join("subfolder");
+        fs::create_dir(&child).unwrap();
+        assert!(guard
+            .conflicts(&child.join("..").join("original.txt"))
+            .unwrap());
+        #[cfg(windows)]
+        assert!(guard.conflicts(&dir.path().join("ORIGINAL.TXT")).unwrap());
         assert!(guard.conflicts(&alias).unwrap());
         assert!(guard.conflicts(&moved).unwrap());
         assert!(!guard.conflicts(&dir.path().join("brand-new.txt")).unwrap());
+        let unrelated = dir.path().join("unrelated.txt");
+        fs::write(&unrelated, "private").unwrap();
+        // Matching bytes are not a matching filesystem identity.
+        assert!(!guard.conflicts(&unrelated).unwrap());
         assert_eq!(fs::read_to_string(alias).unwrap(), "private");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protected_windows_missing_name_accepts_dos_verbatim_unc_and_case_spellings() {
+        use std::path::Path;
+        // Pure spelling checks do not access a DOS drive or an SMB share.
+        for (a, b) in [
+            (r"C:\directory\File.txt", r"\\?\C:\directory\FILE.TXT"),
+            (
+                r"\\server\share\directory\File.txt",
+                r"\\?\UNC\server\share\directory\FILE.TXT",
+            ),
+        ] {
+            assert!(protected_names_match(Path::new(a), Path::new(b)).unwrap());
+        }
+        assert!(!protected_names_match(
+            Path::new(r"C:\directory\one.txt"),
+            Path::new(r"\\?\C:\directory\two.txt")
+        )
+        .unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.txt");
+        fs::write(&source, "private").unwrap();
+        let canonical = fs::canonicalize(&source).unwrap();
+        let guard = Document::open(&source)
+            .unwrap()
+            .export_file_guard()
+            .unwrap();
+        let recovered = Document::restore(
+            Some(source.clone()),
+            "draft".into(),
+            Encoding::Utf8,
+            crate::Eol::Lf,
+        )
+        .unwrap();
+        let recovered_guard = recovered.export_file_guard().unwrap();
+        fs::remove_file(&source).unwrap();
+        assert!(guard.conflicts(&source).unwrap());
+        assert!(recovered_guard.conflicts(&canonical).unwrap());
+        assert!(!source.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protected_missing_name_resolves_only_the_selected_parent_alias() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        let alias = dir.path().join("alias");
+        fs::create_dir(&folder).unwrap();
+        symlink(&folder, &alias).unwrap();
+        let source = folder.join("original.txt");
+        fs::write(&source, "private").unwrap();
+        let guard = Document::open(&source)
+            .unwrap()
+            .export_file_guard()
+            .unwrap();
+        fs::remove_file(&source).unwrap();
+        assert!(guard.conflicts(&alias.join("original.txt")).unwrap());
+        assert!(!guard.conflicts(&alias.join("new.txt")).unwrap());
+    }
+
+    #[test]
+    fn save_copy_refuses_original_name_and_reviewed_renamed_hardlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.txt");
+        let moved = dir.path().join("moved.txt");
+        let alias = dir.path().join("alias.txt");
+        fs::write(&source, "private").unwrap();
+        let mut doc = Document::open(&source).unwrap();
+        doc.replace_range(0..7, "modified").unwrap();
+        fs::rename(&source, &moved).unwrap();
+        fs::hard_link(&moved, &alias).unwrap();
+        let approval = CopyOverwrite::inspect(&alias).unwrap();
+        assert!(matches!(
+            doc.save_copy(&alias, Some(&approval)),
+            Err(CoreError::FileConflict(_))
+        ));
+        assert!(matches!(
+            doc.save_copy(&source, None),
+            Err(CoreError::FileConflict(_))
+        ));
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(alias).unwrap(), "private");
+        assert_eq!(fs::read_to_string(moved).unwrap(), "private");
+        let other = dir.path().join("other.txt");
+        fs::write(&other, "unrelated").unwrap();
+        let approval = CopyOverwrite::inspect(&other).unwrap();
+        doc.save_copy(&other, Some(&approval)).unwrap();
+        assert_eq!(fs::read_to_string(other).unwrap(), "modified");
+        assert!(doc.is_dirty());
+    }
+
+    #[test]
+    fn watched_document_retains_identity_after_source_moves_before_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.txt");
+        fs::write(&source, "before").unwrap();
+        let source = fs::canonicalize(source).unwrap();
+        let marker = DiskMarker::probe(&source).unwrap();
+        let doc = Document::read_watch_file(&source, Encoding::Utf8, &marker, 1024).unwrap();
+        assert_eq!(doc.disk_identity, Some(file_id(&source).unwrap()));
+        let moved = dir.path().join("moved.txt");
+        fs::rename(&source, &moved).unwrap();
+        assert!(doc.export_file_guard().unwrap().conflicts(&moved).unwrap());
     }
 }

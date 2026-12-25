@@ -871,6 +871,28 @@ mod tests {
         assert!(!s.app.export_tools.has_overwrite());
         assert_eq!(std::fs::read(&alias).unwrap(), original);
         assert_eq!(std::fs::read(&moved).unwrap(), original);
+
+        // A normal picker path may differ from the document's canonical
+        // extended-length path on Windows even after the source is gone.
+        let current = s.start("cpnotepad-export-tools.save-html");
+        s.choose(
+            current,
+            vec![s.root.path().join(source.file_name().unwrap())],
+        );
+        assert_eq!(s.app.modal, Modal::None);
+        assert!(!source.exists(), "cannot recreate the source name");
+        assert!(!s.app.export_tools.has_overwrite());
+
+        // Neither name/identity guard may arbitrarily block a real new export.
+        let target = s.root.path().join("new-export.html");
+        let current = s.start("cpnotepad-export-tools.save-html");
+        s.choose(current, vec![target.clone()]);
+        assert!(
+            std::fs::read_to_string(target)
+                .unwrap()
+                .contains("中文😀&lt;&amp;")
+        );
+        assert_eq!(std::fs::read(&moved).unwrap(), original);
     }
 
     #[test]

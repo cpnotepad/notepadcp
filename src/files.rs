@@ -4,7 +4,7 @@ use crate::{
     persistence::{self, Backup, MAX_BACKUP, MAX_RECOVERY_DRAFTS},
 };
 use cpui::{FileDialog, FileDialogOutcome, Ui};
-use notepadcp_core::{CopyOverwrite, DiskMarker, Document, Encoding, Eol, same_file};
+use notepadcp_core::{CopyOverwrite, DiskMarker, Document, Encoding, Eol};
 use std::{
     collections::{BTreeSet, VecDeque},
     fs, io,
@@ -755,10 +755,12 @@ impl Editor {
         let path = fs::canonicalize(parent)
             .map_err(|e| e.to_string())?
             .join(name);
-        // Follow known aliases only to compare identity. We never write through a symlink.
+        // Compare the original and current identities, not just the live
+        // path: an open document may have been externally renamed. Never
+        // treat a hard link to its original bytes as a different file.
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(open) = tab.doc.path()
-                && same_file(open, &path).map_err(|e| e.to_string())?
+            if let Some(protected) = tab.doc.export_file_guard()
+                && protected.conflicts(&path).map_err(|e| e.to_string())?
             {
                 return Err(if i == index {
                     self.tr("目标与原文件相同", "The destination is the original file")

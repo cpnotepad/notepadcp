@@ -1847,6 +1847,17 @@ fn save_copy_prompts_for_existing_target_and_refuses_open_files_and_aliases() {
     assert_eq!(s.app.modal, Modal::None);
     assert_eq!(fs::read_to_string(&alias).unwrap(), "source");
 
+    // Another still-open document may have been externally renamed. Save
+    // Copy must protect its captured identity even if its old path is gone.
+    let moved_other = s.root.path().join("other-moved.txt");
+    let other_alias = s.root.path().join("other-alias.txt");
+    fs::rename(&opened, &moved_other).unwrap();
+    fs::hard_link(&moved_other, &other_alias).unwrap();
+    choose(&mut s, &other_alias);
+    assert_eq!(s.app.modal, Modal::None);
+    assert_eq!(fs::read_to_string(&other_alias).unwrap(), "other");
+    assert_eq!(fs::read_to_string(&moved_other).unwrap(), "other");
+
     choose(&mut s, &destination);
     assert_eq!(s.app.modal, Modal::ConfirmSaveAs);
     assert_eq!(fs::read_to_string(&destination).unwrap(), "original target");

@@ -55,4 +55,11 @@ chosen folder; external concurrent directory changes remain subject to
 operating-system filesystem semantics. The built-in rich export command's
 separate explicit overwrite workflow remains available only to that tool.
 
+Both export paths protect the original and open documents' names and captured
+file identities, including hard links and sources renamed during a picker.
+The selected target's parent is normalized even if the final file no longer
+exists. On Windows ordinary and extended-length path spellings are compared
+consistently; an unverified recovery source never authorizes overwriting an
+existing destination. A new unrelated path remains available.
+
 A pending picker is invalidated if the host is recreated or a package is disabled, removed, replaced or revoked, even if the same bytes are immediately reapproved. Invoke the export command again to open a fresh picker.

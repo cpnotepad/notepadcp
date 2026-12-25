@@ -10,7 +10,13 @@ itself. Both commands are available in **File**.
   Existing files require explicit confirmation. The confirmation belongs to
   that file and byte snapshot; if the target changes, ask again by rerunning
   the command. Files open in another tab, source aliases, and symlinks are
-  refused. The Notepad++ Shift-click-to-open-copy gesture is not implemented.
+  refused. The original filename and its captured filesystem identity remain
+  protected when an open source is externally renamed or deleted; hard links
+  are compared by identity, not content. On Windows the ordinary and
+  extended-length spelling of a path are treated as the same filename. If an
+  existing destination cannot be proven unrelated to a recovered document,
+  choose a new name or resolve the recovery first. The Notepad++
+  Shift-click-to-open-copy gesture is not implemented.
 - **Rename** moves the existing saved file without saving in-memory edits.
   Tab identity, read-only mode and undo history remain; title and saved
   sessions use the new path. It refuses unnamed tabs, preexisting targets,
