@@ -242,20 +242,7 @@ Function un.RemoveOpenWith
   open_with_not_owned:
 FunctionEnd
 
-!macro SafeDirectory PATH FAILURE
-  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r0 ?e'
-  Pop $1
-  ${If} $0 == -1
-    ${If} $1 != 2
-    ${AndIf} $1 != 3
-      Goto ${FAILURE}
-    ${EndIf}
-  ${Else}
-    IntOp $0 $0 & 0x410
-    StrCmp $0 16 +2
-    Goto ${FAILURE}
-  ${EndIf}
-!macroend
+!include "${__FILEDIR__}${NCP_SOURCE_SEP}setup-path-guard.nsh"
 !macro BackupItem DIR NAME
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\${DIR}${NAME}") i.r0 ?e'
   Pop $1

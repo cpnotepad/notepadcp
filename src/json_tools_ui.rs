@@ -3266,18 +3266,33 @@ mod tests {
     }
     #[test]
     fn reviewed_file_picker_retains_native_paths_and_requires_read_button() {
-        let root = tempfile::tempdir().unwrap();
-        let mut e = Editor::open(root.path().join("prefs"), true, vec![]);
+        let temp = tempfile::tempdir().unwrap();
+        // The system temporary directory can itself be an alias (e.g. /var on
+        // macOS). Resolve only this test-owned directory, never picker input.
+        let root = temp.path().canonicalize().unwrap();
+        let documents = root.join("documents");
+        std::fs::create_dir(&documents).unwrap();
+        let mut e = Editor::open(root.join("prefs"), true, vec![]);
         let package = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("official-plugins/packages/cpnotepad-json-tools.json");
         e.plugins.install(&package, &e.dir.join("plugins")).unwrap();
-        let p = root.path().join("中文 ; a.json");
-        let q = root.path().join("b.json");
+        let p = documents.join("中文 ; a.json");
+        let q = documents.join("b.json");
         std::fs::write(&p, "[1,2]").unwrap();
         std::fs::write(&q, "true").unwrap();
         e.plugin_command("cpnotepad-json-tools.json-from-files");
         assert_eq!(e.modal, Modal::JsonTools);
         let before = e.tabs.len();
+        #[cfg(unix)]
+        {
+            let alias = root.join("documents-alias");
+            std::os::unix::fs::symlink(&documents, &alias).unwrap();
+            let selected = alias.join("中文 ; a.json");
+            e.finish_json_picker(Picker::JsonFiles, vec![selected.clone()]);
+            assert_eq!(e.json_tools.picked_files, vec![selected]);
+            assert!(e.json_action("json-from-files").is_err());
+            assert_eq!(before, e.tabs.len());
+        }
         e.finish_json_picker(Picker::JsonFiles, vec![p.clone(), q.clone()]);
         assert_eq!(before, e.tabs.len());
         assert_eq!(e.json_tools.picked_files, vec![p, q]);

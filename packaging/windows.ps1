@@ -262,6 +262,17 @@ function Wait-NotepadCPSetupControl([Diagnostics.Process]$Process, [string]$Clas
         if ($control -ne [IntPtr]::Zero) { return $control }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 40)
+    # Only inspect the disposable setup process. Surface its known initialization
+    # errors without dumping arbitrary window contents or other applications.
+    $knownFailures = @(
+        'The target folder is not a recognized NotepadCP installation. Existing files were not changed.',
+        'Another NotepadCP setup is running. Try again when it finishes.'
+    )
+    foreach ($known in $knownFailures) {
+        if ([NcpSmoke.NativeWindow]::FindSetupControl([uint32]$Process.Id, 'Static', @($known)) -ne [IntPtr]::Zero) {
+            throw "Setup PID $($Process.Id) displayed an initialization error: $known"
+        }
+    }
     throw "Setup PID $($Process.Id) did not reveal a visible enabled $ClassName [$($Labels -join ', ')] within 40 seconds."
 }
 
@@ -522,6 +533,45 @@ function Assert-NotepadCPUninstallRefused([string]$Uninstaller, [string]$Root, [
         throw 'The actual NSIS uninstaller changed files, registration or shortcuts after refusing ownership.'
     }
     Write-Host 'Uninstaller ownership refusal verified: launcher untouched; actual process exit 1 and all state unchanged.'
+}
+
+# Exercise the production and uninstaller path guard directly, without installing.
+function Test-NotepadCPPathGuard([string]$Make, [string]$Work) {
+    $area = Join-Path $Work 'path-guard-qa'
+    $real = Join-Path $area 'real'
+    $existing = Join-Path $real 'NotepadCP'
+    $null = New-Item -ItemType Directory -Path $existing -Force
+    $junction = Join-Path $area 'junction'
+    $null = New-Item -ItemType Junction -Path $junction -Target $real
+    $helper = Join-Path $Work 'NotepadCP-path-check.exe'
+    Invoke-CheckedNative $Make @('/WX','/V2','/INPUTCHARSET','UTF8',"/DOUTPUT=$helper",(Join-Path $PSScriptRoot 'test-target-guard.nsi'))
+    $checks = @(
+        @{ label = 'existing directory'; path=$existing; code=0 },
+        @{ label = 'missing parent and leaf'; path=(Join-Path $area 'fresh\nested\NotepadCP'); code=0 },
+        @{ label = 'existing parent, missing leaf'; path=(Join-Path $area 'NotepadCP'); code=0 },
+        @{ label = 'junction ancestor'; path=(Join-Path $junction 'NotepadCP'); code=2 },
+        @{ label = 'root'; path=[IO.Path]::GetPathRoot($area); code=2 },
+        @{ label = 'incorrect leaf'; path=$real; code=2 },
+        @{ label = 'dot component'; path=("$real\..\NotepadCP"); code=2 },
+        @{ label = 'DOS device component'; path=("$area\NUL\NotepadCP"); code=2 }
+    )
+    try {
+        foreach ($check in $checks) {
+            $psi = [Diagnostics.ProcessStartInfo]::new($helper)
+            $psi.UseShellExecute=$false
+            $psi.EnvironmentVariables['NOTEPADCP_QA_TARGET']=$check.path
+            $probe = [Diagnostics.Process]::Start($psi)
+            try {
+                if (!$probe.WaitForExit(15000)) { throw "Path guard timed out: $($check.label)." }
+                if ($probe.ExitCode -ne $check.code) { throw "Path guard failed: $($check.label), expected $($check.code), received $($probe.ExitCode)." }
+            } finally { Close-NotepadCPSmokeSetup $probe }
+        }
+        if (Test-Path -LiteralPath (Join-Path $area 'fresh')) { throw 'The read-only path guard created a directory.' }
+    } finally {
+        # Delete the junction itself, not its target/subtree.
+        [IO.Directory]::Delete($junction)
+    }
+    Write-Host 'Native NSIS path guard: valid existing/missing paths pass; alias, junction, device, root and wrong leaf are refused.'
 }
 
 # Only run an actual install on a fresh, GitHub-hosted VM. The regular local
@@ -787,6 +837,10 @@ $stage = Join-Path $work 'payload'
 $packageFailure = $null
 Push-Location -LiteralPath $repo
 try {
+    if ($SmokeInstaller) {
+        if (!$MakeNsis) { throw 'Installer smoke requires Unicode NSIS.' }
+        Test-NotepadCPPathGuard $MakeNsis $work
+    }
     $metadataText = & cargo metadata --format-version 1 --no-deps --locked
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
     $meta = ($metadataText -join "`n") | ConvertFrom-Json

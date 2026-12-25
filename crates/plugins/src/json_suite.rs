@@ -813,11 +813,12 @@ mod tests {
     #[test]
     fn files_are_explicit_bounded() {
         let p = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(p.path(), "{\"a\":1}").unwrap();
-        assert_eq!(read_json_file(p.path()).unwrap()["a"], 1);
+        let physical = p.path().canonicalize().unwrap();
+        std::fs::write(&physical, "{\"a\":1}").unwrap();
+        assert_eq!(read_json_file(&physical).unwrap()["a"], 1);
         assert!(read_json_file(Path::new("relative.json")).is_err());
-        std::fs::write(p.path(), vec![b' '; MAX_INPUT + 1]).unwrap();
-        assert!(read_json_file(p.path()).is_err());
+        std::fs::write(&physical, vec![b' '; MAX_INPUT + 1]).unwrap();
+        assert!(read_json_file(&physical).is_err());
     }
 }
 
@@ -900,7 +901,7 @@ mod query_export_tests {
     #[test]
     fn selected_schema_file_refuses_silent_semantic_changes() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("example.json");
+        let p = tmp.path().canonicalize().unwrap().join("example.json");
         std::fs::write(&p, r#"{"minimum":90071992547409930000000000001}"#).unwrap();
         assert!(read_json_file(&p).unwrap_err().contains("precision"));
         std::fs::write(&p, r#"{"type":"object","\u0074ype":"string"}"#).unwrap();

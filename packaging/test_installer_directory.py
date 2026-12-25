@@ -23,6 +23,17 @@ class InstallerDirectory(unittest.TestCase):
             for state in ("SW_SHOW","SW_HIDE"):
                 self.assertIn(f"ShowWindow {win} ${{{state}}}",UI)
 
+    def test_target_checks_preserve_existing_names_and_do_not_require_fresh_leaf(self):
+        path_guard = (ROOT / "setup-path-guard.nsh").read_text()
+        self.assertIn("kernel32::GetFullPathNameW", path_guard)
+        self.assertNotIn('GetFullPathName $R0 "$INSTDIR"', path_guard)
+        for required in ("ntdll::RtlIsDosDeviceName_U", 'SafeDirectory "$R0"',
+                         '${If} $0 != -1', 'GetFullPathName $R4 "$R0"', 'GetParent} "$R0" $R0'):
+            self.assertIn(required, path_guard)
+        self.assertLess(path_guard.index('SafeDirectory "$R0"'), path_guard.index('GetFullPathName $R4 "$R0"'))
+        self.assertIn("setup-path-guard.nsh", NSI)
+        self.assertIn("setup-path-guard.nsh", (ROOT / "test-target-guard.nsi").read_text())
+
     def test_entrypoints(self):
         pick = UI.split("Function SetupBrowseClick\n")[1].split("FunctionEnd")[0]
         self.assertLess(pick.index("nsDialogs::SelectFolderDialog"),pick.index("StrCmp $R6 error browse_end"))
