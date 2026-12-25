@@ -22,8 +22,8 @@ permission for a report command. Example:
 
 Install/review and enable the manifest in the normal plugin manager. Under
 Plugins, open **Lifecycle metadata permission (session only)** and explicitly
-allow event counts for that plugin. Selecting **Show event counts** creates a
-separate report tab; the source remains unchanged. The report shows only the
+allow event counts for that plugin. A declared history action changes the consent label to include its bounded recent sequence. Selecting **Show event counts** creates a
+separate report tab; the source remains unchanged. The original report shows only the
 plugin's subscribed category counts (saturating 32-bit counters) and latest
 subscribed category. No paths, file names, IDs, content, timestamps, selection
 or clipboard state are delivered. Existing report tabs are exempt from event
@@ -44,7 +44,30 @@ observation, including when saved.
   and exports are not saves of the source document.
 - This is deliberately *not* a lossless audit log. Multiple tab transitions
   within a frame may coalesce; restored/open tabs already present at consent
-  are baseline, not historical events. No time ordering beyond the latest
-  category, no per-document history, no process-persistent subscription or
+  are baseline, not historical events. The original count-only report has no time ordering beyond the latest
+  category; the optional history is bounded and still has no per-document sequence, no process-persistent subscription or
   background listeners. The design is independent from native Notepad++
   callback structures and is not a binary compatibility promise.
+
+## Additional event categories and ordered snapshots
+
+An independently reviewed manifest may additionally subscribe to
+`document_selection_changed`, `document_language_changed`, `document_dirty_changed`,
+or `document_read_only_changed`. The selection event means the active document's
+caret, selection or multi-selection geometry changed between consecutive observed
+frames. A tab switch by itself does not imply another selection event. The other
+three signal a changed effective language, dirty state, or read-only flag for
+an already observed document. Only the category is passed, never the caret
+positions, actual language, flags or document identity. Internal host comparison
+state is discarded when all subscriptions are revoked.
+
+A new command action `report_event_history` additionally allows a bounded
+ordered list of **up to 64 subscribed event categories**, with saturating counts
+and a saturating number of discarded older entries. The exact manifest must
+declare both the relevant events and this action. Consent is explicitly
+labeled for recent history; an old count-only plugin never accumulates event
+history. The report opens one unsaved result tab containing JSON with
+`format`, `counts`, `recent` and `discarded`. It includes neither timestamps
+nor per-document identifiers, and never runs a guest script or callback.
+
+See [a complete history example](../crates/plugin-sdk/examples/sample-event-history.json).

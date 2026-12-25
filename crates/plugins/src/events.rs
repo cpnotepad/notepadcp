@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Session-only metadata event subscriptions. No plugin code is invoked by a
-//! notification: a bounded counter snapshot can only be read by its own
-//! explicitly selected report command.
+//! Session-only metadata event subscriptions. Bounded counts and an optional
+//! category-only history are available only via a foreground report command.
 use super::{error, PluginError, PluginManager};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write,
 };
 
@@ -18,15 +17,23 @@ pub enum DocumentEvent {
     DocumentSaved,
     DocumentChanged,
     DocumentClosed,
+    DocumentSelectionChanged,
+    DocumentLanguageChanged,
+    DocumentDirtyChanged,
+    DocumentReadOnlyChanged,
 }
 impl DocumentEvent {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::DocumentNew,
         Self::DocumentOpened,
         Self::DocumentActivated,
         Self::DocumentSaved,
         Self::DocumentChanged,
         Self::DocumentClosed,
+        Self::DocumentSelectionChanged,
+        Self::DocumentLanguageChanged,
+        Self::DocumentDirtyChanged,
+        Self::DocumentReadOnlyChanged,
     ];
     fn key(self) -> &'static str {
         match self {
@@ -36,22 +43,32 @@ impl DocumentEvent {
             Self::DocumentSaved => "document_saved",
             Self::DocumentChanged => "document_changed",
             Self::DocumentClosed => "document_closed",
+            Self::DocumentSelectionChanged => "document_selection_changed",
+            Self::DocumentLanguageChanged => "document_language_changed",
+            Self::DocumentDirtyChanged => "document_dirty_changed",
+            Self::DocumentReadOnlyChanged => "document_read_only_changed",
         }
     }
 }
 
 pub(super) fn validate(events: &[DocumentEvent]) -> Result<(), PluginError> {
-    if events.len() > 6 || events.iter().collect::<BTreeSet<_>>().len() != events.len() {
+    if events.len() > DocumentEvent::ALL.len()
+        || events.iter().collect::<BTreeSet<_>>().len() != events.len()
+    {
         return Err(error("event subscriptions must be unique"));
     }
     Ok(())
 }
 #[derive(Default)]
 pub(super) struct EventGrants(BTreeMap<String, Grant>);
+const MAX_HISTORY: usize = 64;
 struct Grant {
     fingerprint: String,
     counts: BTreeMap<DocumentEvent, u32>,
     latest: Option<DocumentEvent>,
+    // Allocate and record history only when the exact manifest declares a history report.
+    history: Option<VecDeque<DocumentEvent>>,
+    dropped: u32,
 }
 impl PluginManager {
     /// Only the explicit UI permission control calls this. Never infer consent
@@ -75,6 +92,13 @@ impl PluginManager {
                 fingerprint: fingerprint.into(),
                 counts: entry.manifest.events.iter().map(|&e| (e, 0)).collect(),
                 latest: None,
+                history: entry
+                    .manifest
+                    .commands
+                    .iter()
+                    .any(|c| c.event_history())
+                    .then(VecDeque::new),
+                dropped: 0,
             });
         true
     }
@@ -90,6 +114,14 @@ impl PluginManager {
                     && entry.file.is_some()
             })
         })
+    }
+    /// Event observers can avoid computing expensive editor state unless a
+    /// currently granted package subscribes to that category.
+    pub fn observes_event(&self, event: DocumentEvent) -> bool {
+        self.event_grants
+            .0
+            .iter()
+            .any(|(id, g)| self.events_granted(id) && g.counts.contains_key(&event))
     }
     pub fn has_event_grants(&self) -> bool {
         self.event_grants.0.keys().any(|id| self.events_granted(id))
@@ -133,8 +165,43 @@ impl PluginManager {
             if let Some(count) = grant.counts.get_mut(&event) {
                 *count = count.saturating_add(1);
                 grant.latest = Some(event);
+                if let Some(history) = &mut grant.history {
+                    if history.len() == MAX_HISTORY {
+                        history.pop_front();
+                        grant.dropped = grant.dropped.saturating_add(1);
+                    }
+                    history.push_back(event);
+                }
             }
         }
+    }
+    /// Description used by the foreground grant control. Old packages only
+    /// receive counts; the new history capability is an exact declared action.
+    pub fn records_event_history(&self, plugin: &str) -> bool {
+        self.plugins
+            .get(plugin)
+            .is_some_and(|entry| entry.manifest.commands.iter().any(|c| c.event_history()))
+    }
+    pub(super) fn event_history_report(&self, plugin: &str) -> Result<String, PluginError> {
+        if !self.events_granted(plugin) {
+            return Err(error(
+                "Lifecycle metadata permission is off; explicitly allow it for this session",
+            ));
+        }
+        let grant = &self.event_grants.0[plugin];
+        let history = grant
+            .history
+            .as_ref()
+            .ok_or_else(|| error("This manifest has no lifecycle history report"))?;
+        let counts: BTreeMap<_, _> = grant.counts.iter().map(|(e, n)| (e.key(), *n)).collect();
+        let sequence: Vec<_> = history.iter().map(|e| e.key()).collect();
+        serde_json::to_string_pretty(&serde_json::json!({
+            "format": "notepadcp-lifecycle-history",
+            "counts": counts,
+            "recent": sequence,
+            "discarded": grant.dropped,
+        }))
+        .map_err(|_| error("Cannot serialize lifecycle metadata"))
     }
     pub(super) fn event_report(&self, plugin: &str) -> Result<String, PluginError> {
         if !self.events_granted(plugin) {
@@ -201,5 +268,73 @@ mod tests {
         assert!(restarted.run_command("counter-a.report", "").is_err());
         mgr.revoke_events(&a);
         assert!(!mgr.events_granted(&a));
+    }
+    #[test]
+    fn declared_history_is_bounded_ordered_isolated_and_revocable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = PluginManager::new();
+        let old = install(&mut mgr, dir.path(), "counter-old");
+        let path = dir.path().join("history.json");
+        std::fs::write(&path,r#"{"format":"notepadcp-plugin","id":"counter-history","name":"Event history","version":"1.0.0","permissions":["commands","events"],"events":["document_selection_changed","document_language_changed","document_dirty_changed"],"commands":[{"id":"counter-history.report","name":"History","output":"new_document","action":{"op":"report_event_history"}}]}"#).unwrap();
+        let id = mgr.install(&path, &dir.path().join("installed")).unwrap();
+        let fp = mgr.plugins().find(|p| p.id == id).unwrap().fingerprint;
+        let old_fp = mgr.plugins().find(|p| p.id == old).unwrap().fingerprint;
+        assert!(!mgr.observes_event(DocumentEvent::DocumentSelectionChanged));
+        mgr.record_event(DocumentEvent::DocumentSelectionChanged);
+        assert!(mgr.run_command("counter-history.report", "").is_err());
+        assert!(mgr.grant_events(&old, &old_fp));
+        assert!(mgr.grant_events(&id, &fp));
+        assert!(!mgr.records_event_history(&old));
+        assert!(mgr.records_event_history(&id));
+        assert!(mgr.observes_event(DocumentEvent::DocumentSelectionChanged));
+        for _ in 0..66 {
+            mgr.record_event(DocumentEvent::DocumentSelectionChanged);
+        }
+        mgr.record_event(DocumentEvent::DocumentLanguageChanged);
+        mgr.record_event(DocumentEvent::DocumentOpened); // not subscribed
+        mgr.record_event(DocumentEvent::DocumentDirtyChanged);
+        let raw = mgr
+            .run_command("counter-history.report", "private payload")
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["discarded"], 4);
+        assert_eq!(v["recent"].as_array().unwrap().len(), MAX_HISTORY);
+        assert_eq!(v["recent"][62], "document_language_changed");
+        assert_eq!(v["recent"][63], "document_dirty_changed");
+        assert_eq!(v["counts"]["document_selection_changed"], 66);
+        assert!(v["counts"].get("document_opened").is_none());
+        assert!(!raw.contains("private payload"));
+        assert!(mgr.event_history_report(&old).is_err());
+        assert!(mgr
+            .run_command("counter-old.report", "")
+            .unwrap()
+            .contains("document_opened: 1"));
+        mgr.revoke_events(&id);
+        assert!(mgr.run_command("counter-history.report", "").is_err());
+        assert!(!mgr.observes_event(DocumentEvent::DocumentSelectionChanged));
+        assert!(mgr.grant_events(&id, &fp));
+        let v: serde_json::Value =
+            serde_json::from_str(&mgr.run_command("counter-history.report", "").unwrap()).unwrap();
+        assert!(v["recent"].as_array().unwrap().is_empty());
+        assert_eq!(v["discarded"], 0);
+        mgr.set_enabled(&id, false);
+        mgr.set_enabled(&id, true);
+        assert!(mgr.run_command("counter-history.report", "").is_err());
+    }
+
+    #[test]
+    fn history_action_requires_subscriptions_and_new_document_output() {
+        let template = serde_json::json!({"format":"notepadcp-plugin","id":"bad-history","name":"History","version":"1","permissions":["commands","events"],"events":["document_read_only_changed"],"commands":[{"id":"bad-history.report","name":"Report","output":"new_document","action":{"op":"report_event_history"}}]});
+        let mut rejected = template.clone();
+        rejected["commands"][0]["output"] = serde_json::json!("status");
+        assert!(crate::Manifest::parse(&serde_json::to_vec(&rejected).unwrap()).is_err());
+        rejected = template.clone();
+        rejected["events"] =
+            serde_json::json!(["document_read_only_changed", "document_read_only_changed"]);
+        assert!(crate::Manifest::parse(&serde_json::to_vec(&rejected).unwrap()).is_err());
+        rejected = template;
+        rejected["events"] = serde_json::json!([]);
+        rejected["permissions"] = serde_json::json!(["commands"]);
+        assert!(crate::Manifest::parse(&serde_json::to_vec(&rejected).unwrap()).is_err());
     }
 }

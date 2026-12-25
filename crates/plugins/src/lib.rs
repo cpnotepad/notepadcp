@@ -774,6 +774,9 @@ impl PluginManager {
             ));
         }
 
+        if command.event_history() {
+            return self.event_history_report(&manifest.id);
+        }
         if command.event_report() {
             return self.event_report(&manifest.id);
         }

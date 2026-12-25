@@ -3628,6 +3628,66 @@ fn select_editor_menu_item(s: &mut Desktop, menu: &str, item: &str) {
 }
 
 #[test]
+fn lifecycle_history_grant_and_revoke_are_real_menu_actions() {
+    let mut s = Desktop::new(1040., 750.);
+    s.app.prefs.english = true;
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/plugin-sdk/examples/sample-event-history.json");
+    s.app
+        .plugins
+        .install(&manifest, &s.app.dir.join("plugins"))
+        .unwrap();
+    s.settle();
+    let id = "lifecycle-history-example";
+    assert!(!s.app.plugins.events_granted(id));
+    select_editor_menu_item(
+        &mut s,
+        "Plugins",
+        "Lifecycle metadata permission (session only)",
+    );
+    let click = |s: &mut Desktop, label: &str| {
+        let node = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(id, n)| (n.label() == Some(label)).then_some(id))
+            .unwrap_or_else(|| panic!("missing {label}"));
+        assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+            action: cpui::accesskit::Action::Click,
+            target_tree: cpui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None
+        }));
+        s.settle();
+    };
+    click(
+        &mut s,
+        "Allow counts and last 64 event categories (no contents or paths): Lifecycle history example",
+    );
+    assert!(s.app.plugins.events_granted(id));
+    s.app
+        .doc_mut()
+        .replace_range(0..0, "synthetic history fixture")
+        .unwrap();
+    s.settle();
+    s.app.plugin_command("lifecycle-history-example.report");
+    s.settle();
+    assert!(s.app.tab().event_report);
+    let v: serde_json::Value = serde_json::from_str(s.app.doc().text()).unwrap();
+    assert_eq!(v["counts"]["document_changed"], 1);
+    assert_eq!(v["recent"].as_array().unwrap().len(), 3); // edit, dirty, caret
+    assert!(!s.app.doc().text().contains("synthetic history fixture"));
+    select_editor_menu_item(
+        &mut s,
+        "Plugins",
+        "Lifecycle metadata permission (session only)",
+    );
+    click(&mut s, "Revoke event metadata: Lifecycle history example");
+    assert!(!s.app.plugins.events_granted(id));
+}
+
+#[test]
 fn untitled_tab_label_and_manual_alias_preserve_documents_and_undo() {
     let mut s = Desktop::new(860., 610.);
     s.app.prefs.english = true;

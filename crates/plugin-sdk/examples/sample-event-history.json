@@ -1,0 +1,9 @@
+{
+  "format":"notepadcp-plugin",
+  "id":"lifecycle-history-example",
+  "name":"Lifecycle history example",
+  "version":"1.0.0",
+  "permissions":["commands","events"],
+  "events":["document_new","document_opened","document_activated","document_saved","document_changed","document_closed","document_selection_changed","document_language_changed","document_dirty_changed","document_read_only_changed"],
+  "commands":[{"id":"lifecycle-history-example.report","name":"Show recent event categories","output":"new_document","action":{"op":"report_event_history"}}]
+}

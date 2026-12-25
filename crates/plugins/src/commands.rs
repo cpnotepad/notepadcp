@@ -199,6 +199,7 @@ enum Action {
         case_sensitive: bool,
     },
     ReportEventSummary,
+    ReportEventHistory,
     HostTool,
     BuiltinTransform,
     Wasm {
@@ -267,7 +268,13 @@ impl TextCommand {
         })
     }
     pub(super) fn event_report(&self) -> bool {
-        matches!(self.action, Action::ReportEventSummary)
+        matches!(
+            self.action,
+            Action::ReportEventSummary | Action::ReportEventHistory
+        )
+    }
+    pub(super) fn event_history(&self) -> bool {
+        matches!(self.action, Action::ReportEventHistory)
     }
     pub(super) fn host_tool(&self) -> bool {
         matches!(self.action, Action::HostTool)
@@ -389,7 +396,7 @@ impl TextCommand {
             Action::FindMatches { .. } => {
                 return Err(error("search requires host selection dispatch"))
             }
-            Action::ReportEventSummary => {
+            Action::ReportEventSummary | Action::ReportEventHistory => {
                 return Err(error("Event report needs granted host metadata"))
             }
             Action::HostTool => return Err(error("This command requires the editor UI")),

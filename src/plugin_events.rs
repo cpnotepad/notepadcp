@@ -1,13 +1,40 @@
 // SPDX-License-Identifier: MIT
 //! Internal, transient observation of tab lifecycle metadata. The plugin
-//! manager sees only the six enum variants, never identifiers or revisions.
+//! manager sees only enum variants, never identifiers, text or revisions.
 use crate::app::Editor;
 use notepadcp_plugins::DocumentEvent as Event;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
+
+#[derive(PartialEq, Eq)]
+struct TabObservation {
+    epoch: u64,
+    language: Option<String>,
+    dirty: Option<bool>,
+    read_only: Option<bool>,
+    selection: Option<u64>,
+}
+fn changed<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+    matches!((a,b),(Some(a),Some(b)) if a != b)
+}
+fn selection_marker(t: &crate::app::Tab) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    t.doc.anchor().hash(&mut h);
+    t.doc.cursor().hash(&mut h);
+    if t.multi.active(&t.doc) {
+        for span in &t.multi.spans {
+            span.range.hash(&mut h);
+            span.pad.hash(&mut h);
+        }
+    }
+    h.finish()
+}
 
 #[derive(Default)]
 pub struct PluginEvents {
-    previous: Option<(BTreeMap<u64, u64>, Option<u64>)>,
+    previous: Option<(BTreeMap<u64, TabObservation>, Option<u64>)>,
 }
 impl Editor {
     pub fn observe_plugin_events(&mut self) {
@@ -15,13 +42,29 @@ impl Editor {
             self.plugin_events.previous = None;
             return;
         }
+        let track_lang = self.plugins.observes_event(Event::DocumentLanguageChanged);
+        let track_dirty = self.plugins.observes_event(Event::DocumentDirtyChanged);
+        let track_read_only = self.plugins.observes_event(Event::DocumentReadOnlyChanged);
+        let track_selection = self.plugins.observes_event(Event::DocumentSelectionChanged);
+        let active = (!self.tab().event_report).then(|| self.tab().id);
         let current = self
             .tabs
             .iter()
             .filter(|t| !t.event_report)
-            .map(|t| (t.id, t.doc.content_epoch()))
+            .map(|t| {
+                (
+                    t.id,
+                    TabObservation {
+                        epoch: t.doc.content_epoch(),
+                        language: track_lang.then(|| t.lang(&self.plugins).to_owned()),
+                        dirty: track_dirty.then(|| t.dirty()),
+                        read_only: track_read_only.then_some(t.read_only),
+                        selection: (track_selection && Some(t.id) == active)
+                            .then(|| selection_marker(t)),
+                    },
+                )
+            })
             .collect::<BTreeMap<_, _>>();
-        let active = (!self.tab().event_report).then(|| self.tab().id);
         if let Some((before, old_active)) = self.plugin_events.previous.take() {
             for tab in self.tabs.iter().filter(|t| !t.event_report) {
                 match before.get(&tab.id) {
@@ -30,10 +73,24 @@ impl Editor {
                     } else {
                         Event::DocumentNew
                     }),
-                    Some(&revision) if revision != tab.doc.content_epoch() => {
-                        self.plugins.record_event(Event::DocumentChanged)
+                    Some(previous) => {
+                        let now = &current[&tab.id];
+                        if previous.epoch != now.epoch {
+                            self.plugins.record_event(Event::DocumentChanged);
+                        }
+                        if changed(&previous.language, &now.language) {
+                            self.plugins.record_event(Event::DocumentLanguageChanged);
+                        }
+                        if changed(&previous.dirty, &now.dirty) {
+                            self.plugins.record_event(Event::DocumentDirtyChanged);
+                        }
+                        if changed(&previous.read_only, &now.read_only) {
+                            self.plugins.record_event(Event::DocumentReadOnlyChanged);
+                        }
+                        if changed(&previous.selection, &now.selection) {
+                            self.plugins.record_event(Event::DocumentSelectionChanged);
+                        }
                     }
-                    _ => {}
                 }
             }
             for id in before.keys().filter(|id| !current.contains_key(id)) {
@@ -86,16 +143,25 @@ impl Editor {
         .children(|ui| {
             for (id, name, fingerprint, granted) in candidates {
                 ui.key(&id, |ui| {
+                    let captures_history = self.plugins.records_event_history(&id);
                     let label = if granted {
-                        format!("{}: {name}", self.tr("撤销事件计数", "Revoke event counts"))
-                    } else {
                         format!(
                             "{}: {name}",
+                            self.tr("撤销事件权限", "Revoke event metadata")
+                        )
+                    } else {
+                        let scope = if captures_history {
+                            self.tr(
+                                "允许计数和最近 64 项事件类别（不含正文或路径）",
+                                "Allow counts and last 64 event categories (no contents or paths)",
+                            )
+                        } else {
                             self.tr(
                                 "允许事件计数（不含正文或路径）",
-                                "Allow event counts (no contents or paths)"
+                                "Allow event counts (no contents or paths)",
                             )
-                        )
+                        };
+                        format!("{scope}: {name}")
                     };
                     if ui.menu_item(label).clicked() {
                         if granted {
@@ -180,6 +246,73 @@ mod tests {
                 .run_command("lifecycle-counter.report", "")
                 .unwrap(),
             report
+        );
+    }
+    #[test]
+    fn actual_editor_explicit_history_reports_changes_without_state_or_recursion() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Editor::open(root.path().join("config"), true, vec![]);
+        let manifest = root.path().join("history.json");
+        std::fs::write(&manifest,r#"{"format":"notepadcp-plugin","id":"history-demo","name":"History","version":"1.0","permissions":["commands","events"],"events":["document_selection_changed","document_language_changed","document_dirty_changed","document_read_only_changed","document_new","document_changed"],"commands":[{"id":"history-demo.report","name":"Report","output":"new_document","action":{"op":"report_event_history"}}]}"#).unwrap();
+        app.plugins
+            .install(&manifest, &root.path().join("installed"))
+            .unwrap();
+        let fp = app
+            .plugins
+            .plugins()
+            .find(|p| p.id == "history-demo")
+            .unwrap()
+            .fingerprint;
+        app.doc_mut()
+            .replace_range(0..0, "pre-consent text")
+            .unwrap();
+        app.observe_plugin_events();
+        assert!(app.plugins.grant_events("history-demo", &fp));
+        app.observe_plugin_events();
+        let src = app.tab().id;
+        app.doc_mut().set_selection(0, 3).unwrap();
+        app.observe_plugin_events();
+        app.set_tab_language(Some("json".into()));
+        app.observe_plugin_events();
+        app.tab_mut().read_only = true;
+        app.observe_plugin_events();
+        app.tab_mut().read_only = false;
+        app.observe_plugin_events();
+        app.doc_mut().undo();
+        app.observe_plugin_events(); // dirty→clean, content & selection
+        let text = app.doc().text().to_owned();
+        let v: serde_json::Value = serde_json::from_str(
+            &app.plugins
+                .run_command("history-demo.report", "forbidden path")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["counts"]["document_language_changed"], 1);
+        assert_eq!(v["counts"]["document_read_only_changed"], 2);
+        assert_eq!(v["counts"]["document_dirty_changed"], 1);
+        assert_eq!(v["counts"]["document_changed"], 1);
+        assert_eq!(v["counts"]["document_new"], 0);
+        assert!(v["counts"]["document_selection_changed"].as_u64().unwrap() >= 1);
+        let raw = v.to_string();
+        assert!(!raw.contains("pre-consent"));
+        assert!(!raw.contains("forbidden path"));
+        app.plugin_command("history-demo.report");
+        app.observe_plugin_events();
+        assert!(app.tab().event_report);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(app.doc().text()).unwrap(),
+            v
+        );
+        assert_eq!(
+            app.tabs.iter().find(|t| t.id == src).unwrap().doc.text(),
+            text
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                &app.plugins.run_command("history-demo.report", "").unwrap()
+            )
+            .unwrap(),
+            v
         );
     }
 }
