@@ -54,6 +54,9 @@ pub struct JsonToolsState {
     expanded: BTreeSet<usize>,
     page: usize,
     tree_selected: usize,
+    tree_query: String,
+    tree_matches: Option<BTreeSet<usize>>,
+    csv_separator: usize,
     source: Option<(u64, u64, usize)>,
     text: String,
     pattern: String,
@@ -164,6 +167,8 @@ impl JsonToolsState {
         self.expanded.insert(0);
         self.page = 0;
         self.tree_selected = 0;
+        self.tree_query = "@".into();
+        self.tree_matches = None;
         self.source = source;
     }
 }
@@ -785,6 +790,8 @@ impl Editor {
         let mut error_jump = None;
         let mut children_jump: Option<Vec<Range<usize>>> = None;
         let mut copy_raw: Option<Range<usize>> = None;
+        let mut query_run = false;
+        let mut csv_request: Option<Range<usize>> = None;
         match mode.as_str() {
             "tree" | "path-at-caret" | "ini-tree" => {
                 let state = &mut self.json_tools;
@@ -830,6 +837,24 @@ impl Editor {
                     ui.text(format!("{} {}", state.nodes.len(), tr("节点", "nodes")))
                         .muted();
                 });
+                if mode != "ini-tree" {
+                    ui.row().w_fill().gap(4).children(|ui| {
+                        ui.text_input(&mut state.tree_query)
+                            .w_fill()
+                            .placeholder("@[:].name");
+                        if ui.button(tr("查询", "Query")).outline().small().clicked() {
+                            query_run = true;
+                        }
+                        if ui.button(tr("重置", "Reset")).outline().small().clicked() {
+                            state.tree_query = "@".into();
+                            state.tree_matches = None;
+                            state.expanded.clear();
+                            state.expanded.insert(0);
+                            state.page = 0;
+                        }
+                    });
+                    ui.text(tr("只读查询子集：@、.字段、[索引]、[:]、[@.字段 < 3]。不执行代码。","Read-only query subset: @, .field, [index], [:], [@.field < 3]. No code execution.")).muted().text_sm();
+                }
                 if let Some(selected) = state.nodes.get(state.tree_selected) {
                     ui.row().w_fill().gap(4).children(|ui| {
                         if ui
@@ -878,8 +903,35 @@ impl Editor {
                         }
                     });
                 }
+                if mode != "ini-tree" {
+                    if let Some(selected) = state.nodes.get(state.tree_selected) {
+                        ui.row().w_fill().gap(4).children(|ui| {
+                            ui.text(tr("分隔符", "Delimiter")).muted().text_sm();
+                            ui.select(
+                                &mut state.csv_separator,
+                                &[(0, "Comma"), (1, "Tab"), (2, "Semicolon")],
+                            );
+                            if ui
+                                .button(tr("所选子树导出 CSV", "Export selected subtree to CSV"))
+                                .outline()
+                                .small()
+                                .disabled(state.source.is_none())
+                                .clicked()
+                            {
+                                csv_request = Some(selected.range.clone());
+                            }
+                        });
+                    }
+                }
                 let mut shown = Vec::new();
                 for (i, n) in state.nodes.iter().enumerate() {
+                    if state
+                        .tree_matches
+                        .as_ref()
+                        .is_some_and(|matches| !matches.contains(&i))
+                    {
+                        continue;
+                    }
                     if n.parent.is_none() || n.parent.is_some_and(|p| state.expanded.contains(&p)) {
                         // Only show descendants when every ancestor is expanded.
                         let mut ancestor = n.parent;
@@ -898,7 +950,8 @@ impl Editor {
                 }
                 let pages = shown.len().max(1).div_ceil(150);
                 state.page = state.page.min(pages - 1);
-                let h = (ui.window_size().1 - 260.).clamp(80., 330.);
+                let h = (ui.window_size().1 - if mode == "ini-tree" { 280. } else { 400. })
+                    .clamp(60., 280.);
                 ui.scroll().w_fill().h(h).scrollbar_gutter().children(|ui| {
                     for i in shown.iter().skip(state.page * 150).take(150).copied() {
                         let n = &state.nodes[i];
@@ -1374,6 +1427,87 @@ impl Editor {
         ui.row().w_fill().justify_end().children(|ui| {
             close |= ui.button(tr("完成", "Done")).outline().clicked();
         });
+        if query_run {
+            if let Some((id, revision, base)) = self.json_tools.source {
+                if self.tab().id == id && self.doc().revision() == revision {
+                    let end = self
+                        .json_tools
+                        .nodes
+                        .first()
+                        .map(|n| n.range.end)
+                        .unwrap_or(0);
+                    match self
+                        .doc()
+                        .text()
+                        .get(base..base + end)
+                        .ok_or("Invalid tree source range".into())
+                        .and_then(|source| {
+                            j::query_nodes(
+                                source,
+                                &self.json_tools.nodes,
+                                &self.json_tools.tree_query,
+                            )
+                        }) {
+                        Ok(indices) => {
+                            let mut visible = BTreeSet::new();
+                            let mut expanded = BTreeSet::new();
+                            for &i in &indices {
+                                visible.insert(i);
+                                let mut parent = self.json_tools.nodes[i].parent;
+                                while let Some(p) = parent {
+                                    visible.insert(p);
+                                    expanded.insert(p);
+                                    parent = self.json_tools.nodes[p].parent;
+                                }
+                            }
+                            // Preserve matched containers' descendants so expanding
+                            // the results allows browsing their original subtrees.
+                            let matched = indices.iter().copied().collect::<BTreeSet<_>>();
+                            for i in 0..self.json_tools.nodes.len() {
+                                let mut parent = self.json_tools.nodes[i].parent;
+                                while let Some(p) = parent {
+                                    if matched.contains(&p) {
+                                        visible.insert(i);
+                                        break;
+                                    }
+                                    parent = self.json_tools.nodes[p].parent;
+                                }
+                            }
+                            self.json_tools.tree_selected = indices.first().copied().unwrap_or(0);
+                            self.json_tools.expanded = expanded;
+                            self.json_tools.tree_matches = Some(visible);
+                            self.json_tools.page = 0;
+                            self.json_tools.status = format!("{} matching node(s)", indices.len());
+                        }
+                        Err(e) => self.json_tools.error(e),
+                    }
+                } else {
+                    self.json_tools
+                        .error("Source document changed; reopen tree".into());
+                }
+            }
+        }
+        if let Some(r) = csv_request {
+            if let Some((id, revision, base)) = self.json_tools.source {
+                if self.tab().id == id && self.doc().revision() == revision {
+                    let sep = [',', '\t', ';'][self.json_tools.csv_separator.min(2)];
+                    let result = self
+                        .doc()
+                        .text()
+                        .get(base + r.start..base + r.end)
+                        .ok_or("Invalid tree source range".into())
+                        .and_then(j::parse)
+                        .and_then(|v| j::csv(&v, sep));
+                    match result.and_then(|csv| self.json_output(csv, true)) {
+                        Ok(()) => close = true,
+                        Err(e) => self.json_tools.error(e),
+                    }
+                } else {
+                    self.json_tools
+                        .error("Source document changed; reopen tree".into());
+                }
+            }
+        }
         if let Some(r) = copy_raw {
             if let Some((id, rev, base)) = self.json_tools.source {
                 if self.tab().id == id && self.doc().revision() == rev {
@@ -1624,6 +1758,56 @@ mod tests {
             serde_json::from_str::<Value>(e.doc().text()).unwrap(),
             serde_json::json!([[1, 2], true])
         );
+    }
+    #[test]
+    fn offscreen_tree_csv_export_uses_selected_subtree() {
+        use cpui::{Context, Offscreen};
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.prefs.english = true;
+        let mut ctx = Context::new(editor.skin().ui);
+        ctx.set_window_focused(true);
+        let mut surface =
+            Offscreen::with_fonts(850., 720., 1., &crate::appearance_io::editor_fonts()).unwrap();
+        let source = r#"{"data":[{"b":2,"a":"x"},{"a":"y"}]}"#;
+        editor.doc_mut().replace_range(0..0, source).unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        editor.try_json_tool("cpnotepad-json-tools.tree");
+        // Set query field to known expression; execute via actual CPUI button.
+        editor.json_tools.tree_query = "@.data".into();
+        fn click(ctx: &mut Context, label: &str) {
+            let (node, _) = ctx
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, item)| {
+                    item.label() == Some(label) && item.role() == cpui::accesskit::Role::Button
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert!(ctx.accessibility_action(cpui::accesskit::ActionRequest {
+                action: cpui::accesskit::Action::Click,
+                target_tree: cpui::accesskit::TreeId::ROOT,
+                target_node: node,
+                data: None
+            }));
+        }
+        for _ in 0..5 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        click(&mut ctx, "Query");
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        assert_eq!(
+            editor.json_tools.nodes[editor.json_tools.tree_selected].path,
+            "/data"
+        );
+        click(&mut ctx, "Export selected subtree to CSV");
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut editor);
+        }
+        assert_eq!(editor.doc().text(), "a,b\r\nx,2\r\ny,\r\n");
+        assert_eq!(editor.modal, Modal::None);
     }
     #[test]
     fn persisted_settings_reject_oversized() {

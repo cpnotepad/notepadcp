@@ -2,7 +2,7 @@ use crate::{
     chrome::Icons,
     editing::Edit,
     files::{Flow, Picker},
-    persistence::{self, Preferences},
+    persistence::Preferences,
     view::View,
     workspace::{Hit, SearchJob, Workspace},
 };

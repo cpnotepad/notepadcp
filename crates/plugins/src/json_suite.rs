@@ -787,3 +787,339 @@ pub fn self_test_report() -> Result<Vec<String>> {
     passed.push("PASS: YAML block output".into());
     Ok(passed)
 }
+
+/// Strict, read-only subset of RemesPath: @, .field, .`quoted field`, [index],
+/// [:], and [@ comparison JSON-literal] / [@.field comparison JSON-literal].
+/// No function calls, assignments, evaluation of code, or network/file access.
+pub fn query_nodes(source: &str, nodes: &[Node], query: &str) -> Result<Vec<usize>> {
+    limit(source)?;
+    let query = query.trim();
+    if query.len() > 4096 || !query.starts_with('@') || nodes.is_empty() {
+        return Err("Query must begin with @ and be at most 4096 bytes".into());
+    }
+    enum Step {
+        Key(String),
+        Index(usize),
+        All,
+        Filter(Option<String>, String, Value),
+    }
+    fn field(q: &str) -> Result<(String, usize)> {
+        if q.starts_with('`') {
+            let mut key = String::new();
+            let mut escaping = false;
+            for (i, c) in q[1..].char_indices() {
+                if escaping {
+                    if !matches!(c, '`' | '\\') {
+                        return Err("Only escaped backticks and backslashes are supported in quoted field names".into());
+                    }
+                    key.push(c);
+                    escaping = false;
+                } else if c == '\\' {
+                    escaping = true;
+                } else if c == '`' {
+                    return Ok((key, i + 2));
+                } else {
+                    key.push(c)
+                }
+            }
+            Err("Unterminated quoted field".into())
+        } else {
+            let n = q
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if n == 0 || !q.as_bytes()[0].is_ascii_alphabetic() && q.as_bytes()[0] != b'_' {
+                return Err("Expected field identifier".into());
+            }
+            Ok((q[..n].into(), n))
+        }
+    }
+    let mut rest = &query[1..];
+    let mut steps = vec![];
+    while !rest.is_empty() {
+        if steps.len() >= 16 {
+            return Err("Query supports up to 16 path steps".into());
+        }
+        if let Some(q) = rest.strip_prefix('.') {
+            let (k, n) = field(q)?;
+            steps.push(Step::Key(k));
+            rest = &q[n..];
+        } else if let Some(q) = rest.strip_prefix('[') {
+            // Locate this bracket's close, respecting JSON string/literal nesting.
+            let mut depth = 0usize;
+            let mut quote = false;
+            let mut escaped = false;
+            let mut end = None;
+            for (i, c) in q.char_indices() {
+                if quote {
+                    if escaped {
+                        escaped = false
+                    } else if c == '\\' {
+                        escaped = true
+                    } else if c == '"' {
+                        quote = false
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => quote = true,
+                    '[' | '{' => depth += 1,
+                    ']' if depth == 0 => {
+                        end = Some(i);
+                        break;
+                    }
+                    ']' | '}' => depth = depth.checked_sub(1).ok_or("Malformed query bracket")?,
+                    _ => {}
+                }
+            }
+            let end = end.ok_or("Unterminated query bracket")?;
+            let arg = q[..end].trim();
+            rest = &q[end + 1..];
+            if arg == ":" {
+                steps.push(Step::All)
+            } else if let Ok(i) = arg.parse::<usize>() {
+                steps.push(Step::Index(i))
+            } else if let Some(expr) = arg.strip_prefix('@') {
+                let (key, tail) = if let Some(f) = expr.strip_prefix('.') {
+                    let (k, n) = field(f)?;
+                    (Some(k), f[n..].trim_start())
+                } else {
+                    (None, expr.trim_start())
+                };
+                let (op, arg) = ["==", "!=", "<=", ">=", "<", ">"]
+                    .into_iter()
+                    .find_map(|op| tail.strip_prefix(op).map(|arg| (op, arg.trim())))
+                    .ok_or("Supported comparisons are ==, !=, <, <=, >, >=")?;
+                let literal = parse(arg)?;
+                if literal.is_array() || literal.is_object() {
+                    return Err("Filter requires a scalar JSON literal".into());
+                }
+                steps.push(Step::Filter(key, op.into(), literal));
+            } else {
+                return Err("Supported indexers: [index], [:], [@ comparison literal]".into());
+            }
+        } else {
+            return Err(
+                "Unsupported query syntax (only read-only fields, indexes, slices and comparisons)"
+                    .into(),
+            );
+        }
+    }
+    let mut children = vec![vec![]; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(parent) = n.parent {
+            children
+                .get_mut(parent)
+                .ok_or("Invalid tree parent")?
+                .push(i);
+        }
+    }
+    fn equivalent(left: &Value, right: &Value, op: &str) -> bool {
+        let order = match (left, right) {
+            (Value::Number(a), Value::Number(b)) => {
+                let int = |n: &serde_json::Number| {
+                    n.as_i64()
+                        .map(i128::from)
+                        .or_else(|| n.as_u64().map(i128::from))
+                };
+                match (int(a), int(b)) {
+                    (Some(a), Some(b)) => Some(a.cmp(&b)),
+                    _ => a
+                        .as_f64()
+                        .zip(b.as_f64())
+                        .and_then(|(a, b)| a.partial_cmp(&b)),
+                }
+            }
+            (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+            (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+            (Value::Null, Value::Null) => Some(std::cmp::Ordering::Equal),
+            _ => None,
+        };
+        use std::cmp::Ordering::*;
+        match op {
+            "==" => order == Some(Equal),
+            "!=" => order != Some(Equal),
+            "<" => order == Some(Less),
+            "<=" => matches!(order, Some(Less | Equal)),
+            ">" => order == Some(Greater),
+            ">=" => matches!(order, Some(Greater | Equal)),
+            _ => false,
+        }
+    }
+    let mut active = vec![0];
+    for step in steps {
+        let mut result = vec![];
+        for i in active {
+            let n = &nodes[i];
+            let raw = source
+                .get(n.range.clone())
+                .ok_or("Invalid tree source range")?;
+            match &step {
+                Step::Key(key) if raw.starts_with('{') => {
+                    let wanted =
+                        format!("{}/{}", n.path, key.replace('~', "~0").replace('/', "~1"));
+                    result.extend(
+                        children[i]
+                            .iter()
+                            .copied()
+                            .filter(|&j| nodes[j].path == wanted),
+                    );
+                }
+                Step::Index(index) if raw.starts_with('[') => {
+                    if let Some(&j) = children[i].get(*index) {
+                        result.push(j)
+                    }
+                }
+                Step::All => result.extend(children[i].iter().copied()),
+                Step::Filter(key, op, literal) => {
+                    for &j in &children[i] {
+                        let src = source
+                            .get(nodes[j].range.clone())
+                            .ok_or("Invalid tree source range")?;
+                        let value = parse(src)?;
+                        let selected = if let Some(k) = key {
+                            value.get(k)
+                        } else {
+                            Some(&value)
+                        };
+                        if selected.is_some_and(|v| equivalent(v, literal, op)) {
+                            result.push(j)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if result.len() > MAX_FRAGMENTS {
+                return Err("Query returned more than 2048 nodes".into());
+            }
+        }
+        active = result;
+    }
+    Ok(active)
+}
+
+/// Export tabular JSON (objects, arrays of objects, rectangular/ragged arrays,
+/// or scalar lists). Deterministic columns, RFC 4180 style quote escaping.
+pub fn csv(value: &Value, delimiter: char) -> Result<String> {
+    if !matches!(delimiter, ',' | '\t' | ';') {
+        return Err("Unsupported CSV delimiter".into());
+    }
+    let mut out = String::new();
+    fn append_row(
+        out: &mut String,
+        cells: impl IntoIterator<Item = String>,
+        delimiter: char,
+    ) -> Result<()> {
+        let mut first = true;
+        for cell in cells {
+            if !first {
+                out.push(delimiter);
+            }
+            first = false;
+            if cell.contains([delimiter, '"', '\n', '\r']) {
+                out.push('"');
+                out.push_str(&cell.replace('"', "\"\""));
+                out.push('"');
+            } else {
+                out.push_str(&cell)
+            }
+            limit(out)?;
+        }
+        out.push_str("\r\n");
+        limit(out)
+    }
+    fn cell(v: Option<&Value>) -> String {
+        match v {
+            None => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        }
+    }
+    let rows = match value {
+        Value::Array(a) => a.iter().collect::<Vec<_>>(),
+        v => vec![v],
+    };
+    if rows.len() > MAX_NODES {
+        return Err("CSV row limit exceeded".into());
+    }
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    if rows.iter().all(|r| r.is_object()) {
+        let headers = rows
+            .iter()
+            .flat_map(|r| r.as_object().unwrap().keys().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if headers.len() > 2048 {
+            return Err("CSV column limit exceeded".into());
+        }
+        append_row(&mut out, headers.iter().cloned(), delimiter)?;
+        for row in rows {
+            append_row(
+                &mut out,
+                headers.iter().map(|k| cell(row.get(k))),
+                delimiter,
+            )?;
+        }
+    } else if rows.iter().all(|r| r.is_array()) {
+        let columns = rows
+            .iter()
+            .filter_map(|r| r.as_array().map(Vec::len))
+            .max()
+            .unwrap_or(0);
+        if columns > 2048 {
+            return Err("CSV column limit exceeded".into());
+        }
+        append_row(&mut out, (1..=columns).map(|n| n.to_string()), delimiter)?;
+        for row in rows {
+            append_row(&mut out, (0..columns).map(|c| cell(row.get(c))), delimiter)?;
+        }
+    } else if rows.iter().all(|r| !r.is_array() && !r.is_object()) {
+        append_row(&mut out, ["value".into()], delimiter)?;
+        for row in rows {
+            append_row(&mut out, [cell(Some(row))], delimiter)?;
+        }
+    } else {
+        return Err("CSV export requires uniform object rows, array rows, or scalar values".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod query_export_tests {
+    use super::*;
+    #[test]
+    fn bounded_query_selects_source_nodes() {
+        let s = r#"[{"name":"Ab","n":7},{"name":"Cd","n":2},{"name":"Ef","n":1}]"#;
+        let t = tree(s).unwrap();
+        let indices = query_nodes(s, &t, "@[@.n < 3].name").unwrap();
+        assert_eq!(
+            indices
+                .iter()
+                .map(|&i| &s[t[i].range.clone()])
+                .collect::<Vec<_>>(),
+            vec![r#""Cd""#, r#""Ef""#]
+        );
+        assert_eq!(query_nodes(s, &t, "@[:].n").unwrap().len(), 3);
+        assert_eq!(query_nodes(s, &t, "@[1]").unwrap().len(), 1);
+        assert!(query_nodes(s, &t, "@.n();exec").is_err());
+        let s = r#"{"a b":3}"#;
+        let t = tree(s).unwrap();
+        assert_eq!(query_nodes(s, &t, "@.`a b`").unwrap().len(), 1);
+    }
+    #[test]
+    fn csv_escaping_and_order() {
+        let v = json!([{"z":"a,\"b\"","a":"x\ny"},{"z":"c"}]);
+        assert_eq!(
+            csv(&v, ',').unwrap(),
+            "a,z\r\n\"x\ny\",\"a,\"\"b\"\"\"\r\n,c\r\n"
+        );
+        assert_eq!(
+            csv(&json!([[1, 2], [3]]), ';').unwrap(),
+            "1;2\r\n1;2\r\n3;\r\n"
+        );
+        assert!(csv(&json!([1,{"x":2}]), ',').is_err());
+    }
+}
