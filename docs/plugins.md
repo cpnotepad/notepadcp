@@ -86,6 +86,43 @@ Optional `context_menu: "editor"` adds a command under the editor's **Plugin act
 
 Optional `default_shortcut` (for example `Ctrl+Alt+Shift+P`) suggests an editor-local key for a stable command ID. The host can reject reserved, conflicting or unsafe chords. Settings → Shortcut Mapper → Plugins lets the user override, clear, or restore the package default. Old manifests without this field remain unbound until the user assigns a key.
 
+### Optional toolbar button
+
+A command can opt in to the plugin portion of the editor toolbar by providing
+a `toolbar` field. It remains an ordinary command with the same ID, permissions,
+review state and edit/undo behavior; toolbar registration does not grant host
+capabilities. For example:
+
+```json
+{
+  "id": "example-tools.uppercase",
+  "name": "Uppercase",
+  "action": { "op": "uppercase" },
+  "toolbar": {
+    "label": "Uppercase",
+    "light": ["0000", "0180", "0240", "0420", "0810", "1010", "1FF8", "2004",
+              "2004", "4002", "4002", "0000", "0000", "0000", "0000", "0000"]
+  }
+}
+```
+
+- The command ID must begin with its manifest's exact ID followed by a dot and a
+  nonempty suffix. Existing commands without a toolbar field are unchanged.
+- A manifest can declare at most four toolbar buttons. Each appearance mask is
+  exactly sixteen rows of one to four hexadecimal digits, leftmost pixel = bit
+  15, top row first. A mask cannot be completely blank. The host supplies the
+  icon color; either `light` or `dark` may be omitted and will reuse the other.
+- Optional `label` defaults to the command name. Both explicit and fallback
+  labels are limited to 100 UTF-8 bytes / 64 Unicode code points and must not
+  contain control or invisible direction-formatting characters.
+- No SVG, URLs, scripts, paths, image loaders or separate toolbar permissions.
+  Unknown/duplicate fields and malformed graphics are rejected at manifest
+  validation. The toolbar API exposes only enabled, approved commands.
+- The host reserves its fixed toolbar actions and controls layout/overflow.
+  Buttons never overwrite host actions or run automatically. A Wasm package's
+  exact-byte review includes its toolbar labels and bitmap rows, so changing
+  graphics changes its fingerprint just like changing any other field.
+
 Optional command `output: "new_document"` opens a new unsaved document from the selected text (or current document when no selection); the default replaces the selection.
 For an action `{"op":"wasm","export":"my_command"}`, provide a single `wasm_hex`
 field containing the binary module encoded as hex. Include the module only
@@ -108,6 +145,8 @@ errors; `approve_existing` takes the exact trusted fingerprint of a package with
 Wasm and `set_enabled` enables it. List `commands()` and pass only the selected
 text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
 `detect_language(path)` for matching and `highlight_language` for tokens.
+`toolbar_buttons()` returns `PluginToolbarButton { command_id, label, light, dark }`,
+with decoded `[u16; 16]` masks. It is an enumeration only, never an execution API.
 
 ## 中文
 
@@ -128,3 +167,15 @@ text to `run_command`. Use `theme(id).palette(dark)` for an enabled appearance,
 主动执行命令才把选区传给新建的 Wasm 实例。没有其他文档、文件、网络、进程或
 系统权限。成功编辑可一次撤销，失败不改文档。不加载 Notepad++ DLL，不执行
 后台回调；已有插件需移植纯文本算法和数据，详见[移植指南](plugin-porting.md)。
+
+
+### 插件工具栏 SDK
+
+命令可选增加 `toolbar` 对象（见上方完整 JSON 示例），旧清单不添加此字段仍可使用。
+每个插件最多四个工具栏按钮，命令 ID 必须为插件自身 ID 加点号及非空后缀。
+`light`、`dark` 至少提供一套，每套恰好 16 行、每行 1–4 位十六进制字符串，
+bit15 为最左像素，行从上到下。不可使用全空位图，缺少一套时共用另一套；
+颜色由宿主主题控制。可选 `label` 缺省使用命令名，最多 100 UTF-8 字节和
+64 个 Unicode 码点，不允许控制及隐藏方向字符。禁止 SVG、远程资源、任意路径和脚本。
+插件按钮只会在已启用且符合现有审核规则时被枚举，无独立权限、不自动执行、
+不覆盖固定宿主按钮。修改含 Wasm 清单的任意像素或标签都会改变原始字节审核摘要。

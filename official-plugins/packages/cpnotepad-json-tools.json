@@ -13,7 +13,27 @@
       "action": {
         "op": "json_pretty"
       },
-      "default_shortcut": "Ctrl+Alt+Shift+P"
+      "default_shortcut": "Ctrl+Alt+Shift+P",
+      "toolbar": {
+        "light": [
+          "0000",
+          "1C38",
+          "2004",
+          "2004",
+          "27E4",
+          "2004",
+          "2004",
+          "C7C3",
+          "6006",
+          "2004",
+          "27E4",
+          "2004",
+          "2004",
+          "1008",
+          "1C38",
+          "0000"
+        ]
+      }
     },
     {
       "id": "cpnotepad-json-tools.minify",
@@ -65,7 +85,27 @@
       "action": {
         "op": "host_tool"
       },
-      "default_shortcut": "Ctrl+Alt+Shift+J"
+      "default_shortcut": "Ctrl+Alt+Shift+J",
+      "toolbar": {
+        "light": [
+          "0000",
+          "7800",
+          "4800",
+          "4800",
+          "79FE",
+          "2102",
+          "3F02",
+          "2102",
+          "21FE",
+          "2000",
+          "21FE",
+          "2102",
+          "3F02",
+          "0102",
+          "01FE",
+          "0000"
+        ]
+      }
     },
     {
       "id": "cpnotepad-json-tools.json-from-files",

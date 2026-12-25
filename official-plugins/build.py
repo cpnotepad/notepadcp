@@ -35,6 +35,46 @@ extras={
 "cpnotepad-converter":[(key,title,"host_tool") for key,title in [("panel","Conversion panel"),("edit-config","Edit configuration file"),("about","About Converter")]],
 "cpnotepad-export-tools":[(key,title,"host_tool") for key,title in [("save-html","Export to HTML file"),("save-rtf","Export to RTF file"),("copy-html","Copy HTML to clipboard"),("copy-rtf","Copy RTF to clipboard"),("copy-all","Copy all formats to clipboard")]]}
 suggestions={"format":"P","minify":"C","path-at-caret":"L","tree":"J","json-from-files":"G","settings":"S"}
+# Original 16x16 monochrome toolbar masks, rendered by NotepadCP (not SVG/URLs).
+# Paths connect integer pixel centres from top-left. Keep these in the generator
+# rather than hand-editing generated packages so the reviewed bytes reproduce.
+def toolbar_icon(*strokes):
+    rows=[0]*16
+    for stroke in strokes:
+        for (x0,y0),(x1,y1) in zip(stroke,stroke[1:]):
+            dx,dy=abs(x1-x0),-abs(y1-y0)
+            sx,sy=1 if x0<x1 else -1,1 if y0<y1 else -1
+            err=dx+dy
+            while True:
+                assert 0<=x0<16 and 0<=y0<16
+                rows[y0]|=1<<(15-x0)
+                if (x0,y0)==(x1,y1): break
+                error=2*err
+                if error>=dy: err+=dy; x0+=sx
+                if error<=dx: err+=dx; y0+=sy
+    return {"light":[f"{row:04X}" for row in rows]}
+toolbar_icons={
+    ("cpnotepad-json-tools","format"):toolbar_icon(
+        [(5,1),(3,1),(2,2),(2,6),(0,7),(2,8),(2,12),(3,14),(5,14)],
+        [(10,1),(12,1),(13,2),(13,6),(15,7),(13,8),(13,12),(12,14),(10,14)],
+        [(5,4),(10,4)],[(5,7),(9,7)],[(5,10),(10,10)]),
+    ("cpnotepad-json-tools","tree"):toolbar_icon(
+        [(1,1),(4,1),(4,4),(1,4),(1,1)],[(2,4),(2,12)],
+        [(2,6),(7,6)],[(2,12),(7,12)],
+        [(7,4),(14,4),(14,8),(7,8),(7,4)],
+        [(7,10),(14,10),(14,14),(7,14),(7,10)]),
+    ("cpnotepad-mime-tools","base64-encode"):toolbar_icon(
+        [(1,3),(14,3),(14,12),(1,12),(1,3)],
+        [(1,3),(7,8),(14,3)],[(1,12),(5,8)],[(14,12),(10,8)]),
+    ("cpnotepad-converter","panel"):toolbar_icon(
+        [(1,4),(14,4)],[(11,1),(14,4),(11,7)],
+        [(14,11),(1,11)],[(4,8),(1,11),(4,14)]),
+    ("cpnotepad-export-tools","save-html"):toolbar_icon(
+        [(1,1),(8,1),(11,4),(11,7)],[(8,1),(8,4),(11,4)],
+        [(1,1),(1,14),(8,14)],[(3,5),(6,5)],[(3,8),(6,8)],
+        [(7,11),(15,11)],[(12,8),(15,11),(12,14)])
+}
+
 def manifest(pid,name,items,wasm=None,new=False):
     m={"format":"notepadcp-plugin","id":pid,"name":name,"version":"1.0.0","permissions":["commands"],"commands":[]}
     if pid == "cpnotepad-json-tools": m["version"]="1.1.0"  # local candidate; never retag published v1.0.0
@@ -43,6 +83,7 @@ def manifest(pid,name,items,wasm=None,new=False):
         cmd={"id":pid+"."+key,"name":title,"action":action}
         if pid=="cpnotepad-json-tools" and key in suggestions:
             cmd["default_shortcut"]="Ctrl+Alt+Shift+"+suggestions[key]
+        if (pid,key) in toolbar_icons: cmd["toolbar"]=toolbar_icons[(pid,key)]
         if new and op!="host_tool":cmd["output"]="new_document"
         m["commands"].append(cmd)
     if wasm is not None:

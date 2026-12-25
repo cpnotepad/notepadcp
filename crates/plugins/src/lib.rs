@@ -319,6 +319,15 @@ impl Manifest {
                     "toolbar and context commands require an ID inside the plugin's own namespace",
                 ));
             }
+            // A lookalike optional package cannot register its toolbar namespace.
+            if command.has_toolbar()
+                && m.id == "cpnotepad-json-tools"
+                && bytes != REVIEWED_JSON_TOOLS
+            {
+                return Err(error(
+                    "the reviewed JSON Tools package owns its toolbar namespace",
+                ));
+            }
             if command.context_menu != ContextMenu::None
                 && (m.id == "cpnotepad-json-tools" && bytes != REVIEWED_JSON_TOOLS
                     || !commands::toolbar_label_valid(&command.name)
