@@ -7,13 +7,16 @@ use cpui::Ui;
 use notepadcp_plugins::{json_schema_tools as schema, json_suite as j};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, ops::Range, path::Path, sync::mpsc, time::Duration};
 use std::{
-    path::PathBuf,
+    collections::BTreeSet,
+    ops::Range,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
+    time::{Duration, Instant},
 };
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +30,7 @@ struct Saved {
     indent_width: usize,
     compact_spaces: bool,
     jsonc_read: bool,
+    auto_lint: bool,
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -40,6 +44,7 @@ impl Default for Saved {
             indent_width: 2,
             compact_spaces: false,
             jsonc_read: false,
+            auto_lint: false,
         }
     }
 }
@@ -47,6 +52,30 @@ impl Default for Saved {
 struct Diagnostic {
     message: String,
     location: Option<(u64, u64, usize, usize, usize)>, // tab,revision,byte,line,column
+}
+const LINT_BYTES: usize = 128 * 1024;
+const LINT_DELAY: Duration = Duration::from_millis(800);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct LintKey {
+    tab: u64,
+    revision: u64,
+    jsonc: bool,
+}
+#[derive(Debug, Clone)]
+enum LintResult {
+    Valid,
+    Invalid { line: usize, col: usize },
+}
+#[derive(Default)]
+struct JsonLintState {
+    pending: Option<(LintKey, Instant)>,
+    completed: Option<(LintKey, LintResult)>,
+}
+impl JsonLintState {
+    fn reset(&mut self) {
+        self.pending = None;
+        self.completed = None;
+    }
 }
 #[derive(Default)]
 pub struct JsonToolsState {
@@ -70,9 +99,11 @@ pub struct JsonToolsState {
     indent_width: usize,
     compact_spaces: bool,
     jsonc_read: bool,
+    auto_lint: bool,
     associations: Vec<(String, Value)>,
     show_paths: bool,
     validate_on_open: bool,
+    lint: JsonLintState,
     loaded: bool,
     fetch_job: Option<mpsc::Receiver<Result<Value, String>>>,
     fetched: Option<String>,
@@ -105,6 +136,7 @@ impl JsonToolsState {
                 self.indent_width = saved.indent_width.clamp(1, 8);
                 self.compact_spaces = saved.compact_spaces;
                 self.jsonc_read = saved.jsonc_read;
+                self.auto_lint = saved.auto_lint;
                 self.associations = saved
                     .associations
                     .into_iter()
@@ -129,6 +161,7 @@ impl JsonToolsState {
             indent_width: self.indent_width.clamp(1, 8),
             compact_spaces: self.compact_spaces,
             jsonc_read: self.jsonc_read,
+            auto_lint: self.auto_lint,
         };
         let data = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
         if data.len() > j::MAX_INPUT {
@@ -178,6 +211,154 @@ impl JsonToolsState {
     }
 }
 impl Editor {
+    fn lint_key(&self) -> Option<LintKey> {
+        if !self.json_tools.auto_lint
+            || self.doc().text().len() > LINT_BYTES
+            || !matches!(self.tab().lang(&self.plugins), "json" | "jsonc")
+        {
+            return None;
+        }
+        Some(LintKey {
+            tab: self.tab().id,
+            revision: self.doc().revision(),
+            jsonc: self.json_tools.jsonc_read,
+        })
+    }
+    /// Load the preference once, then avoid even querying plugin commands
+    /// unless an eligible current document has explicitly enabled auto checking.
+    pub fn json_lint_needs_gate(&mut self) -> bool {
+        self.json_tools.load(&self.dir);
+        let enabled = self.lint_key().is_some();
+        if !enabled {
+            self.json_tools.lint.reset();
+        }
+        enabled
+    }
+    /// The caller must supply whether the trusted embedded JSON Tools host
+    /// command is enabled. Only the current in-memory JSON/JSONC document is read.
+    /// A revision/mode change cancels prior work; no focus, modal, or text changes.
+    pub fn poll_json_lint(&mut self, now: Instant, trusted_enabled: bool) -> Option<Duration> {
+        if !trusted_enabled {
+            self.json_tools.lint.reset();
+            return None;
+        }
+        self.json_tools.load(&self.dir);
+        let Some(key) = self.lint_key() else {
+            self.json_tools.lint.reset();
+            return None;
+        };
+        if self
+            .json_tools
+            .lint
+            .completed
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key)
+        {
+            return None;
+        }
+        if self
+            .json_tools
+            .lint
+            .completed
+            .as_ref()
+            .is_some_and(|(k, _)| *k != key)
+        {
+            self.json_tools.lint.completed = None;
+        }
+        let due = if let Some((k, due)) = self.json_tools.lint.pending {
+            if k == key {
+                due
+            } else {
+                let d = now + LINT_DELAY;
+                self.json_tools.lint.pending = Some((key, d));
+                d
+            }
+        } else {
+            let d = now + LINT_DELAY;
+            self.json_tools.lint.pending = Some((key, d));
+            d
+        };
+        if now < due {
+            return Some(due.duration_since(now));
+        }
+        self.json_tools.lint.pending = None;
+        // Modal interaction / user switching stays untouched; this synchronous,
+        // bounded parser sees one stable document revision on the UI thread.
+        let input = self.doc().text();
+        let result = if key.jsonc {
+            j::jsonc_view(input).and_then(|s| j::syntax_location(&s))
+        } else {
+            j::syntax_location(input)
+        };
+        let outcome = match result {
+            Ok(None) => LintResult::Valid,
+            Ok(Some((detail, _, _, at))) => {
+                let at = self.doc().view_position(at);
+                let line = self.doc().line_index(at);
+                let col = self.doc().text()[self.doc().line_start(line)..at]
+                    .chars()
+                    .count()
+                    + 1;
+                let location = (key.tab, key.revision, at, line + 1, col);
+                // Keep the syntax history navigable without replacing modal/status text.
+                let status = std::mem::take(&mut self.json_tools.status);
+                self.json_tools.located_error(detail, location);
+                self.json_tools.status = status;
+                LintResult::Invalid {
+                    line: line + 1,
+                    col,
+                }
+            }
+            Err(e) => {
+                // Unterminated block comments carry a byte position; preserve it
+                // for exact Go navigation if present, without inventing a location.
+                let at = e
+                    .rsplit_once(" at byte ")
+                    .and_then(|(_, n)| n.parse::<usize>().ok())
+                    .filter(|n| *n <= input.len());
+                if let Some(at) = at {
+                    let at = self.doc().view_position(at);
+                    let line = self.doc().line_index(at);
+                    let col = self.doc().text()[self.doc().line_start(line)..at]
+                        .chars()
+                        .count()
+                        + 1;
+                    let old = std::mem::take(&mut self.json_tools.status);
+                    self.json_tools
+                        .located_error(e, (key.tab, key.revision, at, line + 1, col));
+                    self.json_tools.status = old;
+                    LintResult::Invalid {
+                        line: line + 1,
+                        col,
+                    }
+                } else {
+                    let old = std::mem::take(&mut self.json_tools.status);
+                    self.json_tools.error(e);
+                    self.json_tools.status = old;
+                    LintResult::Invalid { line: 0, col: 0 }
+                }
+            }
+        };
+        self.json_tools.lint.completed = Some((key, outcome));
+        None
+    }
+    /// Short state suffix for the language/status-bar label. Only reflects the
+    /// exact current tab, revision and parser setting, never stale diagnostics.
+    pub fn json_lint_suffix(&self) -> Option<String> {
+        let key = self.lint_key()?;
+        if let Some((k, result)) = &self.json_tools.lint.completed {
+            if *k == key {
+                return Some(match result {
+                    LintResult::Valid => " · ✓".into(),
+                    LintResult::Invalid { line, col } if *line > 0 => {
+                        format!(" · {} {}:{}", self.tr("错误", "Error"), line, col)
+                    }
+                    LintResult::Invalid { .. } => format!(" · {}", self.tr("错误", "Error")),
+                });
+            }
+        }
+        None
+    }
     fn json_read_view(&self, s: &str) -> Result<String, String> {
         if s.len() > j::MAX_INPUT {
             return Err("JSON read exceeds 1 MiB".into());
@@ -1099,7 +1280,10 @@ impl Editor {
                     self.json_tools.indent_width,
                     self.json_tools.compact_spaces,
                     self.json_tools.jsonc_read,
+                    self.json_tools.auto_lint,
                 );
+                let height = (ui.window_size().1 - 150.).clamp(120., 500.);
+                ui.scroll().w_fill().h(height).scrollbar_gutter().children(|ui|{
                 ui.text(tr(
                     "本地保存的 JSON 工具设置",
                     "Locally saved JSON Tools settings",
@@ -1127,6 +1311,27 @@ impl Editor {
                         "Validate matching documents on open",
                     ),
                 );
+                ui.checkbox(
+                    &mut self.json_tools.jsonc_read,
+                    tr(
+                        "允许 JSONC 读取（注释、末尾逗号）",
+                        "Allow JSONC reads (comments, trailing comma)",
+                    ),
+                );
+                ui.text(tr(
+                    "格式化和修改命令仍要求严格 JSON，避免丢失注释。",
+                    "Formatting/editing still require strict JSON to avoid losing comments.",
+                ))
+                .muted()
+                .text_sm();
+                ui.checkbox(
+                    &mut self.json_tools.auto_lint,
+                    tr(
+                        "自动检查当前 JSON 文档语法",
+                        "Automatically check active JSON syntax",
+                    ),
+                );
+                ui.text(tr("停止编辑约 0.8 秒后检查，仅当前 JSON/JSONC 文档（最多 128 KiB）。不弹窗，不改写。","Checks after 0.8 s idle, only active JSON/JSONC docs up to 128 KiB. No popups or edits.")).muted().text_sm();
                 ui.separator();
                 ui.checkbox(
                     &mut self.json_tools.hard_tabs,
@@ -1154,19 +1359,7 @@ impl Editor {
                         "Keep spaces after commas and colons in compact output",
                     ),
                 );
-                ui.checkbox(
-                    &mut self.json_tools.jsonc_read,
-                    tr(
-                        "允许 JSONC 读取（注释、末尾逗号）",
-                        "Allow JSONC reads (comments, trailing comma)",
-                    ),
-                );
-                ui.text(tr(
-                    "格式化和修改命令仍要求严格 JSON，避免丢失注释。",
-                    "Formatting/editing still require strict JSON to avoid losing comments.",
-                ))
-                .muted()
-                .text_sm();
+                });
                 let after = (
                     self.json_tools.show_paths,
                     self.json_tools.descending,
@@ -1176,6 +1369,7 @@ impl Editor {
                     self.json_tools.indent_width,
                     self.json_tools.compact_spaces,
                     self.json_tools.jsonc_read,
+                    self.json_tools.auto_lint,
                 );
                 if before != after {
                     if let Err(e) = self.json_tools.save(&self.dir) {
@@ -1188,6 +1382,7 @@ impl Editor {
                             self.json_tools.indent_width,
                             self.json_tools.compact_spaces,
                             self.json_tools.jsonc_read,
+                            self.json_tools.auto_lint,
                         ) = before;
                         self.json_tools.error(e);
                     }
@@ -1643,6 +1838,7 @@ mod tests {
         s.show_paths = true;
         s.validate_on_open = true;
         s.jsonc_read = true;
+        s.auto_lint = true;
         s.save(dir.path()).unwrap();
         let mut restored = JsonToolsState::default();
         restored.load(dir.path());
@@ -1652,6 +1848,7 @@ mod tests {
                 && restored.show_paths
                 && restored.validate_on_open
                 && restored.jsonc_read
+                && restored.auto_lint
         );
         assert!(restored.associations.is_empty());
     }
@@ -1878,6 +2075,131 @@ mod tests {
         editor.modal = Modal::None;
         editor.try_json_format("cpnotepad-json-tools.format");
         assert_eq!(editor.doc().text(), src);
+    }
+    #[test]
+    fn auto_lint_debounces_current_json_and_does_not_touch_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.prefs.english = true;
+        editor.json_tools.load(&editor.dir);
+        let start = Instant::now();
+        editor.set_tab_language(Some("json".into()));
+        editor.doc_mut().replace_range(0..0, "{").unwrap();
+        assert!(editor.poll_json_lint(start, true).is_none()); // default off
+        assert!(editor.json_tools.lint.completed.is_none());
+        editor.json_tools.auto_lint = true;
+        assert_eq!(editor.poll_json_lint(start, true), Some(LINT_DELAY));
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_millis(400), true)
+                .is_some()
+        );
+        editor
+            .doc_mut()
+            .replace_range(0..1, "{\n\"a\": ]}")
+            .unwrap();
+        let revision = editor.doc().revision();
+        let cursor = editor.doc().cursor();
+        let message = editor.message.clone();
+        assert_eq!(
+            editor.poll_json_lint(start + Duration::from_millis(500), true),
+            Some(LINT_DELAY)
+        );
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_millis(900), true)
+                .is_some()
+        );
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_millis(1400), true)
+                .is_none()
+        );
+        assert!(editor.json_lint_suffix().unwrap().contains("Error 2:"));
+        let hist = editor.json_tools.history.len();
+        let pos = editor.json_tools.history.last().unwrap().location.unwrap();
+        assert_eq!(pos.2, editor.doc().text().find(']').unwrap());
+        assert_eq!(editor.doc().revision(), revision);
+        assert_eq!(editor.doc().cursor(), cursor);
+        assert_eq!(editor.message, message);
+        assert_eq!(editor.modal, Modal::None);
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_secs(3), true)
+                .is_none()
+        );
+        assert_eq!(editor.json_tools.history.len(), hist);
+        let len = editor.doc().text().len();
+        editor.doc_mut().replace_range(0..len, "{}").unwrap();
+        assert!(editor.json_lint_suffix().is_none());
+        editor.poll_json_lint(start + Duration::from_secs(4), true);
+        editor.poll_json_lint(start + Duration::from_secs(5), true);
+        assert_eq!(editor.json_lint_suffix().as_deref(), Some(" · ✓"));
+        let first = editor.tab().id;
+        editor.new_tab();
+        editor.set_tab_language(Some("json".into()));
+        assert_ne!(editor.tab().id, first);
+        assert!(editor.json_lint_suffix().is_none());
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_secs(6), true)
+                .is_some()
+        );
+        editor.json_tools.auto_lint = false;
+        assert!(!editor.json_lint_needs_gate());
+        assert!(editor.json_lint_suffix().is_none());
+        editor.json_tools.auto_lint = true;
+        editor.set_tab_language(Some("text".into()));
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_secs(6), true)
+                .is_none()
+        );
+        assert!(editor.json_lint_suffix().is_none());
+        // No stale result after language switch or disabling plugin.
+        editor.set_tab_language(Some("json".into()));
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_secs(7), false)
+                .is_none()
+        );
+        assert!(editor.json_lint_suffix().is_none());
+    }
+    #[test]
+    fn auto_lint_jsonc_mode_and_size_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.json_tools.load(&editor.dir);
+        editor.json_tools.auto_lint = true;
+        editor.json_tools.jsonc_read = true;
+        editor.set_tab_language(Some("jsonc".into()));
+        let start = Instant::now();
+        editor
+            .doc_mut()
+            .replace_range(0..0, "{/*β*/ \"a\":1,}")
+            .unwrap();
+        editor.poll_json_lint(start, true);
+        editor.poll_json_lint(start + LINT_DELAY, true);
+        assert_eq!(editor.json_lint_suffix().as_deref(), Some(" · ✓"));
+        editor.json_tools.jsonc_read = false;
+        assert!(editor.json_lint_suffix().is_none());
+        editor.poll_json_lint(start + Duration::from_secs(1), true);
+        editor.poll_json_lint(start + Duration::from_secs(2), true);
+        assert!(matches!(
+            editor.json_tools.lint.completed,
+            Some((_, LintResult::Invalid { .. }))
+        ));
+        let len = editor.doc().text().len();
+        editor
+            .doc_mut()
+            .replace_range(0..len, &" ".repeat(LINT_BYTES + 1))
+            .unwrap();
+        assert!(
+            editor
+                .poll_json_lint(start + Duration::from_secs(3), true)
+                .is_none()
+        );
+        assert!(editor.json_lint_suffix().is_none());
     }
     #[test]
     fn persisted_settings_reject_oversized() {

@@ -1231,11 +1231,21 @@ impl Editor {
         }
     }
     fn status_language_label(&self) -> String {
-        if self.tab().lang(&self.plugins) == "text" {
+        let mut label = if self.tab().lang(&self.plugins) == "text" {
             self.tr("普通文本文件", "Normal text file").to_owned()
         } else {
             self.tab_language_label(self.tab())
+        };
+        if let Some(suffix) = self.json_lint_suffix() {
+            if self
+                .plugins
+                .commands()
+                .any(|c| c.host_tool && c.id == "cpnotepad-json-tools.settings")
+            {
+                label.push_str(&suffix);
+            }
         }
+        label
     }
 
     pub fn paint_status(&mut self, f: &mut Frame<'_>, area: Rect) {

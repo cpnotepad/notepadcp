@@ -840,6 +840,15 @@ impl App for Editor {
         } else {
             self.editor_surface(ui);
         }
+        if self.json_lint_needs_gate() {
+            let enabled = self
+                .plugins
+                .commands()
+                .any(|c| c.host_tool && c.id == "cpnotepad-json-tools.settings");
+            if let Some(delay) = self.poll_json_lint(now, enabled) {
+                ui.request_repaint_after(delay);
+            }
+        }
         if let Some(delay) = self.poll_file_status(now) {
             ui.request_repaint_after(delay);
         }
