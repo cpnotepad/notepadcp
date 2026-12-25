@@ -4826,7 +4826,7 @@ fn exit_draft_survives_a_fresh_editor_process_and_no_session_does_not_consume_it
                 assert!(!editor.closing);
             }
             "recover" => {
-                let mut editor = Editor::open(profile, false, vec![]);
+                let editor = Editor::open(profile, false, vec![]);
                 assert_eq!(
                     editor.doc().path(),
                     Some(path.canonicalize().unwrap().as_path())
@@ -5559,6 +5559,14 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
         .unwrap()
         .retain(|c| c["action"]["op"] != "host_tool");
     let local_path = s.root.path().join("local.json");
+    // A byte-modified package cannot take over the first-party toolbar.
+    fs::write(&local_path, serde_json::to_vec(&local).unwrap()).unwrap();
+    assert!(s.app.plugins.prepare_install(&local_path).is_err());
+    // The original 1.0 format has no native host operations or toolbar;
+    // installing a selection-only local lookalike must not gain a badge.
+    for command in local["commands"].as_array_mut().unwrap() {
+        command.as_object_mut().unwrap().remove("toolbar");
+    }
     fs::write(&local_path, serde_json::to_vec(&local).unwrap()).unwrap();
     s.app
         .plugins
@@ -5770,7 +5778,11 @@ fn json_tools_selection_document_and_non_destructive_errors_through_editor() {
     s.open("invalid.json", "{\n  \"x\": ]\n}");
     let rev = s.app.doc().revision();
     s.app.plugin_command(format);
-    assert!(s.app.message.contains("line 2 column"));
+    assert!(
+        s.app.message.contains("line 2, column 8"),
+        "{}",
+        s.app.message
+    );
     assert_eq!(s.app.doc().text(), "{\n  \"x\": ]\n}");
     assert_eq!(s.app.doc().revision(), rev);
     s.open("blank.json", " \r\n\t ");
@@ -5788,6 +5800,43 @@ fn json_tools_selection_document_and_non_destructive_errors_through_editor() {
         .unwrap();
     s.app.plugin_command(minify);
     assert_eq!(s.app.doc().text(), "text:\u{feff}[1]");
+}
+
+#[test]
+fn plugin_about_shows_the_installed_version_not_an_upstream_release() {
+    let mut s = Desktop::new(920., 640.);
+    s.app.prefs.english = true;
+    s.app
+        .plugins
+        .install(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("official-plugins/packages/cpnotepad-json-tools.json"),
+            &s.app.dir.join("plugins"),
+        )
+        .unwrap();
+    for id in [
+        "cpnotepad-json-tools",
+        "cpnotepad-converter",
+        "cpnotepad-mime-tools",
+    ] {
+        let wanted = format!(
+            "Plugin version {}",
+            s.app.plugins.installed_version(id).unwrap()
+        );
+        s.app.plugin_command(&format!("{id}.about"));
+        s.settle();
+        assert!(
+            s.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(wanted.as_str())
+                    || n.value() == Some(wanted.as_str())),
+            "missing {wanted} for {id}"
+        );
+        s.app.modal = Modal::None;
+        s.settle();
+    }
 }
 
 #[test]
@@ -6091,3 +6140,215 @@ fn plugin_context_selection_uses_real_right_click_and_one_undo() {
     context(&mut s);
     assert!(menu(&mut s, "Plugin actions").is_none());
 }
+
+#[test]
+fn declarative_plugin_panels_dock_invoke_undo_switch_close_and_revoke() {
+    let mut s = Desktop::new(920., 600.);
+    s.app.prefs.english = true;
+    let path = s.root.path().join("sample-panels.json");
+    fs::write(
+        &path,
+        include_str!("../crates/plugin-sdk/examples/sample-panels.json"),
+    )
+    .unwrap();
+    s.app.inspect_plugin(&path).unwrap();
+    s.settle();
+    assert!(s.app.plugin_review.as_ref().unwrap().info().needs_approval);
+    assert_eq!(s.app.plugins.panels().count(), 0);
+    click_accessible_button(&mut s, "Approve and install");
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(s.app.plugins.panels().count(), 2);
+    assert_eq!(
+        Editor::open(s.app.dir.clone(), true, vec![])
+            .plugins
+            .panels()
+            .count(),
+        2
+    );
+    s.open("selection.txt", "abc");
+    s.shortcut("mod-a");
+    select_editor_menu_item(&mut s, "Plugins", "Sample Panel Tools");
+    let panel_menu = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| {
+            n.label() == Some("Show panel: Letter case")
+                && n.role() == cpui::accesskit::Role::MenuItem
+        })
+        .expect("plugin panel menu item")
+        .0;
+    assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+        action: cpui::accesskit::Action::Click,
+        target_tree: cpui::accesskit::TreeId::ROOT,
+        target_node: panel_menu,
+        data: None,
+    }));
+    s.settle();
+    assert_eq!(s.app.side, Side::Plugin);
+    assert!(s.app.tab().view.rect.x >= 150.);
+    click_accessible_button(&mut s, "Uppercase selection");
+    assert_eq!(s.app.doc().text(), "ABC");
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), "abc");
+    s.snapshot("declarative-plugin-panel");
+    s.app.show_plugin_panel("sample-panels", "lines");
+    s.settle();
+    assert!(
+        s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Number selected lines"))
+    );
+    assert!(
+        !s.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Uppercase selection"))
+    );
+    // No plugin panel remains after a disable, even when the app is already editing.
+    assert!(s.app.plugins.set_enabled("sample-panels", false));
+    s.app.apply_settings();
+    s.settle();
+    assert_eq!(s.app.side, Side::None);
+    assert!(s.app.active_plugin_panel.is_none());
+    assert!(s.app.plugins.set_enabled("sample-panels", true));
+    s.app.show_plugin_panel("sample-panels", "case");
+    s.settle();
+    click_accessible_button(&mut s, "Close plugin panel");
+    assert_eq!(s.app.side, Side::None);
+    s.app.show_plugin_panel("sample-panels", "case");
+    s.app.remove_plugin("sample-panels").unwrap();
+    assert_eq!(s.app.side, Side::None);
+}
+
+#[test]
+fn revoke_external_plugin_in_actual_manager_requires_review_again_without_deleting_files() {
+    let mut s = Desktop::new(1100., 730.);
+    s.app.prefs.english = true;
+    s.app
+        .inspect_plugin(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("crates/plugin-sdk/examples/sample-panels.json"),
+        )
+        .unwrap();
+    s.app.finish_plugin_review().unwrap();
+    let id = "sample-panels";
+    let p = s.app.plugins.plugins().find(|p| p.id == id).unwrap();
+    assert!(!p.needs_approval && p.enabled);
+    assert!(!s.app.plugins.revoke_approval(id, "stale"));
+    s.app.market.select_installed(id.to_owned());
+    s.app.prompt(Modal::Plugins);
+    s.settle();
+    click_accessible_button(&mut s, "Revoke permissions and disable");
+    let p = s.app.plugins.plugins().find(|p| p.id == id).unwrap();
+    assert!(p.needs_approval && !p.enabled);
+    assert!(s.app.plugins.panels().all(|p| p.plugin_id != id));
+    assert!(!s.app.plugins.set_enabled(id, true));
+    assert!(!s.app.prefs.plugin_approvals.contains_key(id));
+    let restored = Editor::open(s.app.dir.clone(), true, vec![]);
+    let p = restored.plugins.plugins().find(|p| p.id == id).unwrap();
+    assert!(p.needs_approval && !p.enabled);
+}
+
+#[test]
+fn real_picker_installs_exact_json_preview_and_preserves_published_version_until_removal() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    const ID: &str = "cpnotepad-json-tools";
+    fn choose(s: &mut Desktop, path: &Path) {
+        s.app.prompt(Modal::Plugins);
+        s.settle();
+        let (node, _) = s
+            .ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, v)| {
+                v.role() == cpui::accesskit::Role::Button
+                    && v.label() == Some("Install JSON manifest…")
+            })
+            .unwrap();
+        assert!(s.ctx.accessibility_action(cpui::accesskit::ActionRequest {
+            action: cpui::accesskit::Action::Click,
+            target_tree: cpui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None
+        }));
+        let (request, dialog) = (0..8)
+            .find_map(|_| s.frame().file_dialog)
+            .expect("native local-manifest picker");
+        assert_eq!(dialog.kind, FileDialogKind::OpenFile);
+        s.ctx.input.file_dialog = Some((request, vec![path.to_owned()]));
+        s.settle();
+    }
+    let mut s = Desktop::new(980., 670.);
+    s.app.prefs.english = true;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let published = root.join("crates/plugins/tests/fixtures/cpnotepad-json-tools-v1.0.0.json");
+    let preview = root.join("official-plugins/packages/cpnotepad-json-tools.json");
+    let original = fs::read(&published).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&original)),
+        "2f3da17cef18871379998889494e9308542aae31b657f4344c488038208d69ee"
+    );
+    for id in [
+        "cpnotepad-mime-tools",
+        "cpnotepad-converter",
+        "cpnotepad-export-tools",
+    ] {
+        assert!(
+            s.app
+                .plugins
+                .plugins()
+                .any(|p| p.id == id && p.builtin && p.enabled)
+        );
+    }
+    assert!(!s.app.plugins.plugins().any(|p| p.id == ID));
+    s.open("manual-test.json", r#"{"array":[2,1]}"#);
+    let source = s.app.doc().text().to_owned();
+    choose(&mut s, &published);
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    click_accessible_button(&mut s, "Approve and install");
+    let installed = s.app.dir.join("plugins/plugin-cpnotepad-json-tools.json");
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    choose(&mut s, &preview);
+    assert_eq!(s.app.modal, Modal::Plugins);
+    assert!(s.app.message.contains("will not overwrite") && s.app.message.contains("1.0.0"));
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    s.app.market.select_installed(ID.to_owned());
+    s.settle();
+    click_accessible_button(&mut s, "Uninstall");
+    assert_eq!(s.app.modal, Modal::ConfirmPlugin);
+    click_accessible_button(&mut s, "Uninstall");
+    assert!(!installed.exists());
+    choose(&mut s, &preview);
+    assert_eq!(s.app.modal, Modal::ReviewPlugin);
+    click_accessible_button(&mut s, "Approve and install");
+    assert_eq!(fs::read(&installed).unwrap(), fs::read(&preview).unwrap());
+    assert!(
+        s.app
+            .plugins
+            .plugins()
+            .any(|p| p.id == ID && p.version == "1.1.0" && p.reviewed_first_party && !p.builtin)
+    );
+    assert_eq!(s.app.doc().text(), source);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("manual-test.json")).unwrap(),
+        source
+    );
+    let reopened = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(
+        reopened
+            .plugins
+            .commands()
+            .any(|c| c.id == "cpnotepad-json-tools.tree" && c.host_tool)
+    );
+}
+
+#[path = "first_party_command_dispatch_tests.rs"]
+pub(crate) mod first_party_command_dispatch_tests;

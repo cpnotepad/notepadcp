@@ -44,7 +44,18 @@ impl Editor {
         let ready = self
             .plugins
             .prepare_install(path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let message=e.to_string();
+                if let Some(id)=message.strip_prefix("duplicate plugin id: ") {
+                    if let Some(installed)=self.plugins.plugins().find(|p|p.id==id) {
+                        if installed.builtin {
+                            return self.tr("内置插件不能被本地文件替换。","A local file cannot replace a built-in plugin.").to_owned();
+                        }
+                        return format!("{}: {} ({})",self.tr("本地安装不会覆盖已有插件。请从市场更新，或在「已安装」中只卸载该插件，再安装新清单。无需删除文档或配置目录","Local install will not overwrite an installed plugin. Use a marketplace update, or remove just this plugin under Installed and install the new manifest. Do not delete your documents or profile"), installed.name,installed.version);
+                    }
+                }
+                message
+            })?;
         self.plugin_review = Some(Review::Install(Box::new(ready)));
         self.prompt(Modal::ReviewPlugin);
         Ok(())
@@ -85,7 +96,7 @@ impl Editor {
         if !updating {
             self.prefs.disabled.retain(|id| id != &info.id);
         }
-        if info.executes_wasm {
+        if info.requires_approval() {
             self.prefs
                 .plugin_approvals
                 .insert(info.id.clone(), info.fingerprint);
@@ -103,6 +114,8 @@ impl Editor {
         if installed {
             self.market.select_installed(info.id);
         }
+        self.plugins
+            .prune_plugin_settings(&mut self.prefs.plugin_settings);
         self.apply_settings();
         self.save_settings();
         self.notify(if updating {
@@ -114,9 +127,32 @@ impl Editor {
         });
         Ok(())
     }
+    pub fn revoke_plugin_approval(&mut self, id: &str, fingerprint: &str) {
+        if !self.plugins.revoke_approval(id, fingerprint) {
+            self.notify(self.tr(
+                "插件已变化，未撤销其他版本的授权。",
+                "The plugin changed; no different version was revoked.",
+            ));
+            return;
+        }
+        self.prefs.plugin_approvals.remove(id);
+        if !self.prefs.disabled.iter().any(|p| p == id) {
+            self.prefs.disabled.push(id.to_owned());
+        }
+        self.apply_settings();
+        if self.save_settings() {
+            self.notify(self.tr(
+                "已撤销授权并停用插件。",
+                "Approval revoked and plugin disabled.",
+            ));
+        } else {
+            self.notify(self.tr("已在本次运行撤销。未能保存设置，重启前请检查配置目录。","Revoked for this session; settings could not be saved. Check the profile before restarting."));
+        }
+    }
     pub fn remove_plugin(&mut self, id: &str) -> Result<(), notepadcp_plugins::PluginError> {
         let commands = self.plugins.command_ids_for(id);
         self.plugins.uninstall(id)?;
+        self.prefs.plugin_settings.remove_plugin(id);
         self.prefs.disabled.retain(|p| p != id);
         self.prefs.plugin_approvals.remove(id);
         for command in commands {
@@ -137,18 +173,44 @@ impl Editor {
                     command.id.to_owned(),
                     command.name.to_owned(),
                     self.plugin_binding(command.id),
-                    command.host_tool
-                        || command.output == notepadcp_plugins::CommandOutput::NewDocument,
+                    command.host_tool || command.output.nonmutating(),
                 ));
         }
+        let panels: Vec<_> = self.plugins.panels().collect();
         for ((id, name), commands) in groups {
-            ui.key(id, |ui| {
+            ui.key(&id, |ui| {
                 ui.submenu(name).children(|ui| {
+                    for panel in panels.iter().filter(|p| p.plugin_id == id) {
+                        ui.key(format!("panel:{}", panel.spec.id), |ui| {
+                            let prefix = self.tr("显示面板", "Show panel");
+                            if ui
+                                .menu_item(format!("{prefix}: {}", panel.spec.label))
+                                .clicked()
+                            {
+                                self.show_plugin_panel(&id, &panel.spec.id);
+                            }
+                        });
+                    }
                     for (command, label, key, nonmutating_dispatch) in commands {
                         ui.key(&command, |ui| {
+                            let converter_panel = id == "cpnotepad-converter"
+                                && command == "cpnotepad-converter.panel";
                             let item = ui
-                                .menu_item(label)
+                                .menu_item(if converter_panel {
+                                    self.tr("转换面板", "Conversion panel").to_owned()
+                                } else {
+                                    label
+                                })
                                 .disabled(self.tab().read_only && !nonmutating_dispatch);
+                            let item = if converter_panel {
+                                item.checked(self.side == crate::app::Side::Converter)
+                            } else if id == "cpnotepad-json-tools"
+                                && command == "cpnotepad-json-tools.tree"
+                            {
+                                item.checked(self.side == crate::app::Side::JsonTree)
+                            } else {
+                                item
+                            };
                             let item = if let Some(key) = key {
                                 item.shortcut(key)
                             } else {
@@ -176,9 +238,7 @@ impl Editor {
                     c.id.to_owned(),
                     format!("{} · {}", c.plugin_name, c.name),
                     self.plugin_binding(c.id),
-                    self.tab().read_only
-                        && !c.host_tool
-                        && c.output != notepadcp_plugins::CommandOutput::NewDocument,
+                    self.tab().read_only && !c.host_tool && !c.output.nonmutating(),
                 )
             })
             .collect();
@@ -216,9 +276,7 @@ impl Editor {
         self.plugins
             .commands()
             .find(|c| {
-                (!self.tab().read_only
-                    || c.host_tool
-                    || c.output == notepadcp_plugins::CommandOutput::NewDocument)
+                (!self.tab().read_only || c.host_tool || c.output.nonmutating())
                     && self
                         .plugin_binding(c.id)
                         .is_some_and(|s| ui.shortcut_pressed(s))

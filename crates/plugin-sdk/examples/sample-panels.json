@@ -1,0 +1,16 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "sample-panels",
+  "name": "Sample Panel Tools",
+  "version": "1.0.0",
+  "permissions": ["commands", "panels"],
+  "commands": [
+    {"id": "sample-panels.upper", "name": "Uppercase selection", "action": {"op": "uppercase"}},
+    {"id": "sample-panels.lower", "name": "Lowercase selection", "action": {"op": "lowercase"}},
+    {"id": "sample-panels.number", "name": "Number selected lines", "action": {"op": "number_lines"}}
+  ],
+  "panels": [
+    {"id": "case", "label": "Letter case", "description": "Select text in the editor, then click a command.", "buttons": ["sample-panels.upper", "sample-panels.lower"]},
+    {"id": "lines", "label": "Line tools", "buttons": ["sample-panels.number"]}
+  ]
+}

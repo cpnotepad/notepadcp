@@ -3,7 +3,7 @@
 //! only a bitmap and command reference, never an executable widget or a path.
 use crate::{app::Editor, chrome::Skin, chrome_preferences::readable_tab_text, menu::Cmd};
 use cpui::{Bitmap, Ui};
-use notepadcp_plugins::{CommandOutput, PluginToolbarButton};
+use notepadcp_plugins::PluginToolbarButton;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Fixed host commands have priority over every plugin action. When host
@@ -86,10 +86,7 @@ impl PluginBitmaps {
 impl Editor {
     fn plugin_toolbar_enabled(&self, id: &str) -> bool {
         self.plugins.commands().any(|cmd| {
-            cmd.id == id
-                && (!self.tab().read_only
-                    || cmd.host_tool
-                    || cmd.output == CommandOutput::NewDocument)
+            cmd.id == id && (!self.tab().read_only || cmd.host_tool || cmd.output.nonmutating())
         })
     }
 
@@ -429,9 +426,74 @@ mod tests {
         let (item, _) = s
             .node(UPPER_LABEL, Role::MenuItem)
             .expect("plugin remains reachable through original native overflow");
+        s.action(item, Action::Focus);
+        assert_eq!(s.ctx.accessibility().focus, item);
+        // The existing overflow is a real scroll area. Reach the hidden
+        // tail by wheel, as users can at narrow widths and short heights.
+        s.ctx.input.pointer = Some((350., 200.));
+        s.ctx.input.scroll = 1_000_000.;
+        s.settle();
+        s.ctx.input.pointer = None;
+        s.settle();
+        let bounds = s
+            .node(UPPER_LABEL, Role::MenuItem)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(
+            bounds.y0 >= 0. && bounds.y1 <= 420.,
+            "overflow plugin row is visible: {bounds:?}"
+        );
         s.snapshot("plugin-toolbar-narrow-overflow");
         s.action(item, Action::Click);
         assert_eq!(s.editor.doc().text(), "HELLO");
+    }
+
+    #[test]
+    fn installed_first_party_json_actions_and_bundled_toolbar_are_live() {
+        let mut s = Harness::new(1920.);
+        let json_id = "cpnotepad-json-tools.format";
+        assert!(
+            !s.editor
+                .plugins
+                .toolbar_buttons()
+                .iter()
+                .any(|p| p.command_id == json_id)
+        );
+        let builtins = s.editor.plugins.toolbar_buttons();
+        for id in [
+            "cpnotepad-converter.panel",
+            "cpnotepad-export-tools.save-html",
+            "cpnotepad-mime-tools.base64-encode",
+        ] {
+            let button = builtins
+                .iter()
+                .find(|p| p.command_id == id)
+                .expect("embedded toolbar contribution");
+            assert!(s.node(&button.label, Role::Button).is_some());
+        }
+        let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("official-plugins/packages/cpnotepad-json-tools.json");
+        s.editor
+            .plugins
+            .install(&candidate, &s.editor.dir.join("plugins"))
+            .unwrap();
+        s.settle();
+        let button = s
+            .editor
+            .plugins
+            .toolbar_buttons()
+            .into_iter()
+            .find(|p| p.command_id == json_id)
+            .unwrap();
+        s.set_selection("{\"z\":1}");
+        s.click_button(&button.label);
+        assert!(s.editor.doc().text().contains("\n  \"z\": 1"));
+        s.snapshot("plugin-toolbar-first-party-json");
+        s.editor.remove_plugin("cpnotepad-json-tools").unwrap();
+        s.settle();
+        assert!(s.node(&button.label, Role::Button).is_none());
     }
 
     #[test]

@@ -107,6 +107,7 @@ impl Editor {
             self.tabs[other].present_on(1 - focused_side);
         }
         if self.current != index || usize::from(self.right) != focused_side {
+            self.clear_plugin_clipboard_preview();
             self.completion = None;
         }
         self.current = index;

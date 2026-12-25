@@ -915,6 +915,24 @@ impl Editor {
             }
         }
         for &c in Cmd::ALL {
+            // A focused dock field is not the editor. Keep app/document navigation
+            // available without routing document transformations to the hidden caret.
+            if (self.converter_input_focused() || self.json_tree_dock_input_focused())
+                && !matches!(
+                    c,
+                    New | Open
+                        | Save
+                        | SaveAs
+                        | SaveAll
+                        | Close
+                        | Next
+                        | Previous
+                        | Reopen
+                        | Settings
+                )
+            {
+                continue;
+            }
             if matches!(
                 c,
                 Cut | Copy | Paste | Delete | Undo | Redo | SelectAll | Unindent | Exit

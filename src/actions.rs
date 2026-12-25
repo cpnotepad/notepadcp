@@ -334,6 +334,27 @@ impl Editor {
         self.changed_settings = true;
     }
     pub fn plugin_command(&mut self, id: &str) {
+        if self.try_plugin_text_import(id) {
+            return;
+        }
+        if self.try_plugin_clipboard(id) {
+            return;
+        }
+        if self.try_plugin_settings_command(id) {
+            return;
+        }
+        if self.try_document_replace(id) {
+            return;
+        }
+        if self.try_document_search(id) {
+            return;
+        }
+        if self.try_plugin_text_export(id) {
+            return;
+        }
+        if self.try_context_command(id) {
+            return;
+        }
         if self.try_event_report(id) {
             return;
         }
@@ -359,6 +380,9 @@ impl Editor {
             return;
         }
         if host {
+            if id == "cpnotepad-json-tools.tree" && self.toggle_json_tree_dock() {
+                return;
+            }
             if !self.try_json_tool(id) && !self.try_converter_tool(id) && !self.try_export_tool(id)
             {
                 self.notify(self.tr(

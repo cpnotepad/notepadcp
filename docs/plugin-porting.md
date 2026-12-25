@@ -11,11 +11,15 @@ the HWND, Scintilla and Win32 glue.
 |---|---|
 | DLL name / getName | Manifest id and name. Use a stable lowercase prefix. |
 | getFuncsArray / FuncItem | commands array: stable command id, display name and guest export. |
-| GetCurrentScintilla / SCI_GETSELTEXT | The current selection is passed as UTF-8 bytes when the user invokes a command. No window handle is granted. |
+| GetCurrentScintilla / SCI_GETSELTEXT | The current selection is passed as UTF-8 on explicit invocation. Request [document_context](plugin-document-context.md) for a bounded current line or path-free caret metadata; no window handle is granted. |
 | SCI_REPLACESEL | Return UTF-8 replacement bytes. Application applies them as one undoable edit. |
 | ShortcutKey | Declare default suggestions and keep command IDs stable; the host lets users override, clear and restore them. A guest cannot claim or intercept system hotkeys. |
 | setInfo, beNotified, messageProc, NPPN_READY | Explicit session grants allow on-demand [metadata-only counts](plugin-events.md), not callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
-| Docking windows, settings, COM / Win32, file and network APIs | No portable equivalent. Port the pure transformation first. |
+| Docking windows and general native APIs | Use [bounded declarative sidebars](plugin-panels.md). Arbitrary child windows, COM / Win32, global preferences, background file/network access are not portable SDK APIs. |
+| Plugin configuration | [plugin_settings](plugin-settings.md) is reviewed, bounded and package-specific; settings are not shared arbitrary files. |
+| SCI replacement tasks | [document_replace](plugin-document-replace.md) previews reviewed literal replacements against bounded source matches and requires a separate confirmation. No guest-defined editing offsets or implicit file writes. |
+| SCI search/selection tasks | [document_search](plugin-document-search.md) lets a host-executed, explicitly requested literal or regex scan set safe next/all selections. It does not return editor buffers or selection offsets to guests. |
+| Explicit export of selected text | Request [file_export](plugin-file-export.md). Only a user-chosen new local TXT file is allowed; the plugin cannot choose the path or replace a file. |
 | Lexilla lexer provider | Use declarative lexical rules for supported keywords, comments and strings. Native lexers are not loaded. |
 | Plugins Admin | Reviewed JSON marketplace plus local install, enable, disable, explicit updates and uninstall. No DLL loading or automatic install/update. |
 

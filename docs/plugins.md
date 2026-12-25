@@ -21,10 +21,9 @@ reference files, not additional installed plugins.
 ## Install and manage
 
 Open **Plugins → Plugins Admin → Install JSON manifest** and review its
-capabilities. A package containing Wasm, including its data contributions,
-stays inactive until approval of the exact BLAKE3 digest. Copying a file into
+capabilities. A package containing Wasm, document context, document search, docked panels or text-file export stays inactive until approval of the exact BLAKE3 digest, including its data contributions. **Revoke permissions and disable** stops it immediately, clears stored approval and leaves its files and the user’s documents alone. Copying a file into
 the profile does not grant approval. Changes to any byte require review.
-Only explicit command invocation passes the current UTF-8 selection to Wasm.
+Only explicit command invocation supplies the declared active input to Wasm.
 It has no access to other documents, system APIs, files, network, processes or
 background callbacks.
 
@@ -63,6 +62,14 @@ UTF-8 bytes and have no control characters. IDs follow
 | `languages` | `syntax` | 64 |
 | `commands` | `commands` | 32 |
 | Optional [lifecycle categories](plugin-events.md) | `events` | 6 |
+| [Docked panels](plugin-panels.md) | `panels` | 2 panels, 6 own command buttons each |
+| [Pick one text input](plugin-file-import.md) | `file_import` | User-selected local UTF-8 TXT (≤256 KiB), no path for the plugin and no save/write; status/new tab |
+| [Typed settings](plugin-settings.md) | `plugin_settings` | Eight booleans/enums/bounded integers; native per-plugin configuration |
+| [Preview replacements](plugin-document-replace.md) | `document_replace` | Explicit before/after preview, then Apply; fresh source and approval required, one undo operation |
+| [Find or select matches](plugin-document-search.md) | `document_search` | One foreground bounded scan, up to 2,048 matches; no file access or document edits |
+| [Write clipboard text](plugin-clipboard-write.md) | `clipboard_write` | A selection-only transform previews the output. Only a separate confirmation submits text to the system clipboard; never reads clipboard contents. |
+| [Create-only text file export](plugin-file-export.md) | `file_export` | Selected text → one new, explicitly chosen local TXT; no overwrite, wider context, or guest filesystem access |
+| [Scoped active-document inputs](plugin-document-context.md) | `document_context` | 256 KiB input, status/new tab output only |
 
 **Themes.** Each theme has `id`, `name`, `light` and `dark`. Both palettes require
 `background`, `foreground`, `selection`, `gutter_background`, `gutter_foreground`,
@@ -85,7 +92,7 @@ Ranges are sorted, nonoverlapping UTF-8 byte ranges.
 - `number_lines`: optional `start` (0–999999, default 1).
 - `sort_lines`: lexical sorting with optional `descending` (default false).
 - `dedupe_lines`: retain the first occurrence of each identical line.
-- `json_pretty`, `json_compact`, `json_sort_keys`: preserve duplicates, string escapes and number spellings; sort stably by decoded object keys when requested. With one selection, process only that fragment. With just a caret, process the whole current document. Empty or malformed input is not changed. JSON operations preserve the document encoding, BOM, and line-ending convention; Wasm and snippet commands do not acquire this full-document fallback.
+- `json_pretty`, `json_compact`, `json_sort_keys`: preserve duplicates, string escapes and number spellings; sort stably by decoded object keys when requested. With one selection, process only that fragment. With just a caret, process the whole current document. Empty or malformed input is not changed. JSON operations preserve the document encoding, BOM, and line-ending convention; Normal in-place Wasm and snippet commands do not gain this fallback. The existing explicit export-to-new-tab action reads the current document when no text is selected, as explained in the install review.
 
 Optional `context_menu: "editor"` adds a command under the editor's **Plugin actions** context submenu. Use `"selection"` to offer it only when the active pane has a selection; omit it to keep the command in the main Plugins menu only. This is a presentation hint, not a permission or a change to input: the same reviewed command runs through the normal dispatcher. The host preserves its own context actions and read-only restrictions. At most four context commands per package and twelve visible in the context submenu, with all commands available in the main menu. See the [runnable selection example](../crates/plugin-sdk/examples/context-selection.json).
 
@@ -160,9 +167,7 @@ with decoded `[u16; 16]` masks. It is an enumeration only, never an execution AP
 分享给其他 NotepadCP 用户时可另制 JSON 语法插件。
 
 一个插件交付一份本地 UTF-8 JSON 清单，固定写
-`format: "notepadcp-plugin"`。`version` 是插件自己的版本。主题、高亮、固定命令
-和受限 Wasm 命令能同包提供；只声明与贡献对应、无重复的 `themes`、`syntax`、
-`commands` 权限。每个主题必须有同一 ID 下的完整浅色和深色配色。请从
+`format: "notepadcp-plugin"`。`version` 是插件自己的版本。主题、高亮、固定命令和受限 Wasm 可同包提供。只声明实际贡献并使用对应权限。可选[常驻面板](plugin-panels.md)、[文档上下文](plugin-document-context.md)、[会话事件计数](plugin-events.md)有独立授权边界。每个主题必须有同一 ID 下的完整浅色和深色配色。请从
 [当前模板](https://github.com/cpnotepad/plugin-template) 创建独立插件仓库。
 正式发布前不维护旧预览插件清单兼容；遇到旧格式请用模板重建，程序不删不改原文件。
 

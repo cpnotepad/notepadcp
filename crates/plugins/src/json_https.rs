@@ -113,7 +113,7 @@ pub(crate) fn endpoint(url: &str) -> Result<Uri, String> {
     }
     Ok(uri)
 }
-pub fn fetch(url: &str) -> Result<Value, String> {
+pub(crate) fn fetch_raw(url: &str) -> Result<Vec<u8>, String> {
     const LIMIT: usize = 1024 * 1024;
     let uri = endpoint(url)?;
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -150,7 +150,11 @@ pub fn fetch(url: &str) -> Result<Value, String> {
     if data.len() > LIMIT {
         return Err("JSON response exceeds 1 MiB".into());
     }
-    parse_response(&data)
+    Ok(data)
+}
+/// Semantic compatibility API; document import uses fetch_raw + strict lexical emitter.
+pub fn fetch(url: &str) -> Result<Value, String> {
+    parse_response(&fetch_raw(url)?)
 }
 fn response_headers(status: u16, headers: &ureq::http::HeaderMap) -> Result<(), String> {
     const LIMIT: u64 = 1024 * 1024;
@@ -177,34 +181,14 @@ fn response_headers(status: u16, headers: &ureq::http::HeaderMap) -> Result<(), 
     Ok(())
 }
 fn parse_response(data: &[u8]) -> Result<Value, String> {
-    if data.len() > 1024 * 1024 {
-        return Err("JSON response exceeds 1 MiB".into());
-    }
-    let value: Value =
-        serde_json::from_slice(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data))
-            .map_err(|e| format!("Invalid JSON at line {}, column {}", e.line(), e.column()))?;
-    fn check(v: &Value, depth: usize, left: &mut usize) -> Result<(), String> {
-        if depth > 64 || *left == 0 {
-            return Err("JSON response has too many values or is nested too deeply".into());
-        }
-        *left -= 1;
-        match v {
-            Value::Object(m) => {
-                for x in m.values() {
-                    check(x, depth + 1, left)?
-                }
-            }
-            Value::Array(a) => {
-                for x in a {
-                    check(x, depth + 1, left)?
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    check(&value, 0, &mut 100_000)?;
-    Ok(value)
+    let text = crate::json_import::format_single_response(data)?;
+    serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "JSON value cannot be represented at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
 }
 #[cfg(test)]
 mod tests {

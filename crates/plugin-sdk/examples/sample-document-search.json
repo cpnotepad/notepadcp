@@ -1,0 +1,28 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "document-search-demo",
+  "name": "Document Search Demo",
+  "version": "1.0.0",
+  "permissions": ["commands", "document_search"],
+  "commands": [
+    {
+      "id": "document-search-demo.next-todo",
+      "name": "Find next TODO",
+      "output": "select_matches",
+      "default_shortcut": "mod-shift-j",
+      "action": {"op":"find_matches","pattern":"TODO","mode":"literal","scope":"document","select":"next"}
+    },
+    {
+      "id": "document-search-demo.all-todo",
+      "name": "Select all TODO",
+      "output": "select_matches",
+      "action": {"op":"find_matches","pattern":"TODO","mode":"literal","scope":"document","select":"all"}
+    },
+    {
+      "id": "document-search-demo.numbers",
+      "name": "Select numbers in selection",
+      "output": "select_matches",
+      "action": {"op":"find_matches","pattern":"[0-9]+","mode":"regex","scope":"selection","select":"all"}
+    }
+  ]
+}

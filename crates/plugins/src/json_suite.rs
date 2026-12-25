@@ -27,7 +27,7 @@ pub fn pretty(v: &Value) -> Result<String> {
 /// Format by changing only whitespace outside strings: preserves object ordering,
 /// duplicate keys, exact number spellings, and string escape spellings.
 pub fn format_lexemes(s: &str, indent: Option<&str>, compact_spaces: bool) -> Result<String> {
-    parse(s)?;
+    validate_strict(s)?;
     if indent.is_some_and(|i| i.len() > 8 || !i.bytes().all(|b| matches!(b, b' ' | b'\t'))) {
         return Err("Invalid indentation".into());
     }
@@ -122,30 +122,17 @@ pub fn format_lexemes(s: &str, indent: Option<&str>, compact_spaces: bool) -> Re
     }
     Ok(out)
 }
-/// Return strict JSON parser error with a UTF-8 byte position relative to input.
+/// Validate a strict JSON source without constructing a machine number or map.
+pub fn validate_strict(source: &str) -> Result<()> {
+    limit(source)?;
+    crate::json_import::lexical::validate_source(source, 128, MAX_NODES).map_err(|e| e.detail)
+}
+/// Strict grammar error relative to original UTF-8 bytes, including starting BOM.
 pub fn syntax_location(s: &str) -> Result<Option<(String, usize, usize, usize)>> {
     limit(s)?;
-    let bom = if s.starts_with('\u{feff}') { 3 } else { 0 };
-    let body = &s[bom..];
-    match serde_json::from_str::<Value>(body) {
-        Ok(_) => Ok(None),
-        Err(e) => {
-            let line = e.line().max(1);
-            let column = e.column().max(1);
-            let mut start = 0usize;
-            for _ in 1..line {
-                if let Some(n) = body[start..].find('\n') {
-                    start += n + 1
-                } else {
-                    break;
-                }
-            }
-            let mut offset = (start + column.saturating_sub(1)).min(body.len());
-            while !body.is_char_boundary(offset) {
-                offset -= 1
-            }
-            Ok(Some((e.to_string(), line, column, bom + offset)))
-        }
+    match crate::json_import::lexical::validate_source(s, 128, MAX_NODES) {
+        Ok(()) => Ok(None),
+        Err(e) => Ok(Some((e.detail, e.line, e.column, e.offset))),
     }
 }
 #[derive(Debug, Clone)]
@@ -161,7 +148,9 @@ struct Scanner<'a> {
     s: &'a str,
     at: usize,
     nodes: Vec<Node>,
+    text_cost: usize,
 }
+const MAX_TREE_TEXT: usize = 8 * MAX_INPUT;
 impl<'a> Scanner<'a> {
     fn ws(&mut self) {
         while self
@@ -187,7 +176,8 @@ impl<'a> Scanner<'a> {
             match b {
                 b'\\' => self.at += 1,
                 b'"' => {
-                    return serde_json::from_str(&self.s[start..self.at]).map_err(|e| e.to_string())
+                    return serde_json::from_str(&self.s[start..self.at])
+                        .map_err(|e| e.to_string());
                 }
                 _ => {}
             }
@@ -204,6 +194,16 @@ impl<'a> Scanner<'a> {
         if depth > 128 || self.nodes.len() >= MAX_NODES || path.len() > 8192 {
             return Err("Tree size or depth limit exceeded".into());
         }
+        // Bound repeated prefixes (e.g. thousands of children under a long object key).
+        // Label previews and numeric lexemes are further charged after construction.
+        self.text_cost = self
+            .text_cost
+            .saturating_add(path.len())
+            .saturating_add(label.len());
+        if self.text_cost > MAX_TREE_TEXT {
+            return Err("Expanded tree path/label budget exceeded (8 MiB)".into());
+        }
+        let original_label_bytes = label.len();
         self.ws();
         let start = self.at;
         let expandable = matches!(self.byte(), Some(b'{' | b'['));
@@ -273,19 +273,60 @@ impl<'a> Scanner<'a> {
             }
             None => return Err("Expected value".into()),
         }
+        self.text_cost = self
+            .text_cost
+            .saturating_add(self.nodes[index].label.len() - original_label_bytes);
+        if self.text_cost > MAX_TREE_TEXT {
+            return Err("Expanded tree path/label budget exceeded (8 MiB)".into());
+        }
         self.nodes[index].range.end = self.at;
         Ok(())
     }
 }
 pub fn tree(s: &str) -> Result<Vec<Node>> {
-    parse(s)?;
+    validate_strict(s)?;
     let mut p = Scanner {
         s,
         at: if s.starts_with('\u{feff}') { 3 } else { 0 },
         nodes: vec![],
+        text_cost: 0,
     };
     p.value(String::new(), "$".into(), 0, None)?;
     Ok(p.nodes)
+}
+/// Schema operations use a semantic Value, unlike token-preserving formatting.
+/// Refuse duplicate object names and numeric round-trip changes before validating,
+/// inferring or generating from a schema that cannot faithfully represent the input.
+pub fn semantic_value(source: &str) -> Result<Value> {
+    let data = parse(source)?;
+    let nodes = tree(source)?;
+    let mut paths = std::collections::BTreeSet::new();
+    for n in &nodes {
+        if !paths.insert(n.path.as_str()) {
+            return Err(
+                "Duplicate object member: the schema engine cannot represent both values".into(),
+            );
+        }
+    }
+    for n in &nodes {
+        let original = &source[n.range.clone()];
+        if original
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'-')
+        {
+            let number = data
+                .pointer(&n.path)
+                .and_then(Value::as_number)
+                .ok_or("Cannot match schema number to original source")?;
+            let written = query::Decimal::parse(original)?;
+            let represented = query::Decimal::parse(&number.to_string())?;
+            if written.cmp(&represented) != std::cmp::Ordering::Equal {
+                return Err("Numeric precision exceeds the schema engine; source was not rounded or modified".into());
+            }
+        }
+    }
+    Ok(data)
 }
 pub fn path_at(nodes: &[Node], at: usize) -> Option<&str> {
     nodes
@@ -305,10 +346,11 @@ pub fn fragments(s: &str) -> Result<Vec<Range<usize>>> {
         let c = s[at..].chars().next().unwrap();
         if !matches!(c, '{' | '[' | '"' | 't' | 'f' | 'n' | '-' | '0'..='9')
             || (at > 0
-                && s[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|p| p.is_alphanumeric() || p == '_'))
+                && s[..at].chars().next_back().is_some_and(|p| {
+                    p.is_alphanumeric()
+                        || p == '_'
+                        || (p == '.' && (c.is_ascii_digit() || c == '-'))
+                }))
         {
             at += c.len_utf8();
             continue;
@@ -317,16 +359,15 @@ pub fn fragments(s: &str) -> Result<Vec<Range<usize>>> {
         if attempts > 16_384 {
             return Err("Fragment search work limit exceeded".into());
         }
-        let mut stream = serde_json::Deserializer::from_str(&s[at..]).into_iter::<Value>();
-        if let Some(Ok(_)) = stream.next() {
-            let end = at + stream.byte_offset();
+        if let Ok(consumed) = crate::json_import::lexical::validate_prefix(&s[at..], 128, MAX_NODES)
+        {
+            let end = at + consumed;
             budget = budget
                 .checked_sub(end - at)
                 .ok_or("Fragment search work limit exceeded")?;
-            let end_ok = s[end..]
-                .chars()
-                .next()
-                .is_none_or(|x| !x.is_alphanumeric() && x != '_');
+            let end_ok = s[end..].chars().next().is_none_or(|x| {
+                !x.is_alphanumeric() && x != '_' && !(x == '.' && (c.is_ascii_digit() || c == '-'))
+            });
             if end_ok {
                 if out.len() == MAX_FRAGMENTS {
                     return Err("More than 2048 fragments".into());
@@ -344,6 +385,9 @@ pub fn fragments(s: &str) -> Result<Vec<Range<usize>>> {
     }
     Ok(out)
 }
+
+mod lexical_sort;
+pub use lexical_sort::sort_array_source;
 
 pub fn sort_arrays(v: &mut Value, descending: bool, recursive: bool, key: &str) -> Result<()> {
     fn visit(v: &mut Value, descending: bool, recursive: bool, key: &str) {
@@ -412,81 +456,62 @@ pub fn sort_arrays(v: &mut Value, descending: bool, recursive: bool, key: &str) 
     visit(v, descending, recursive, key);
     Ok(())
 }
+/// Transform the original value tokens, not a `Value` map: JSON allows duplicate
+/// member spellings and significant long numeric tokens must not be rounded.
 pub fn json_to_lines(s: &str) -> Result<String> {
-    let a = parse(s)?
-        .as_array()
-        .cloned()
-        .ok_or("JSON Lines export requires a root array")?;
-    let output = a
-        .iter()
-        .map(Value::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    limit(&output)?;
-    Ok(output)
+    let nodes = tree(s)?;
+    let root = nodes.first().ok_or("Expected JSON array")?;
+    if s.as_bytes().get(root.range.start) != Some(&b'[') {
+        return Err("JSON Lines export requires a root array".into());
+    }
+    let mut out = String::new();
+    for n in nodes.iter().filter(|n| n.parent == Some(0)) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format_lexemes(&s[n.range.clone()], None, false)?);
+        limit(&out)?;
+    }
+    Ok(out)
 }
 pub fn lines_to_json(s: &str) -> Result<String> {
     limit(s)?;
-    let mut a = vec![];
-    for (i, l) in s.lines().enumerate() {
-        if l.trim().is_empty() {
+    let normalized = s
+        .strip_prefix('\u{feff}')
+        .unwrap_or(s)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut out = String::from("[");
+    let mut count = 0;
+    for (idx, line) in normalized.split('\n').enumerate() {
+        let line = line.trim_matches([' ', '\t']);
+        if line.is_empty() {
             continue;
         }
-        a.push(parse(l).map_err(|e| format!("Line {}: {e}", i + 1))?);
+        if count >= MAX_NODES {
+            return Err("JSON Lines record limit exceeded".into());
+        }
+        if line.starts_with('\u{feff}') {
+            return Err(format!("Line {}: unexpected BOM", idx + 1));
+        }
+        let compact =
+            format_lexemes(line, None, false).map_err(|e| format!("Line {}: {e}", idx + 1))?;
+        if count != 0 {
+            out.push(',');
+        }
+        out.push_str(&compact);
+        limit(&out)?;
+        count += 1;
     }
-    pretty(&Value::Array(a))
+    out.push(']');
+    format_lexemes(&out, Some("  "), false)
 }
-/// JSON flow syntax is valid YAML 1.2; emit conventional block style with quoted keys/strings.
+mod tabular_export;
+pub use tabular_export::{csv_source, yaml_source};
+/// Convenience for already materialized values. Source editor exports use
+/// yaml_source so source numeric spellings and duplicate keys are never lost.
 pub fn yaml(v: &Value) -> Result<String> {
-    fn emit(v: &Value, d: usize, out: &mut String) -> Result<()> {
-        match v {
-            Value::Object(o) if !o.is_empty() => {
-                for (k, x) in o {
-                    out.push_str(&" ".repeat(d));
-                    out.push_str(&json!(k).to_string());
-                    out.push(':');
-                    if matches!(x, Value::Array(a) if !a.is_empty())
-                        || matches!(x, Value::Object(a) if !a.is_empty())
-                    {
-                        out.push('\n');
-                        emit(x, d + 2, out)?;
-                    } else {
-                        out.push(' ');
-                        out.push_str(&x.to_string());
-                        out.push('\n')
-                    }
-                    limit(out)?;
-                }
-            }
-            Value::Array(a) if !a.is_empty() => {
-                for x in a {
-                    out.push_str(&" ".repeat(d));
-                    out.push('-');
-                    if matches!(x, Value::Array(a) if !a.is_empty())
-                        || matches!(x, Value::Object(a) if !a.is_empty())
-                    {
-                        out.push('\n');
-                        emit(x, d + 2, out)?;
-                    } else {
-                        out.push(' ');
-                        out.push_str(&x.to_string());
-                        out.push('\n')
-                    }
-                    limit(out)?;
-                }
-            }
-            _ => {
-                out.push_str(&" ".repeat(d));
-                out.push_str(&v.to_string());
-                out.push('\n')
-            }
-        };
-        Ok(())
-    }
-    let mut s = String::new();
-    emit(v, 0, &mut s)?;
-    limit(&s)?;
-    Ok(s)
+    yaml_source(&v.to_string())
 }
 pub fn quote(s: &str) -> Result<String> {
     limit(s)?;
@@ -499,6 +524,71 @@ pub fn unquote(s: &str) -> Result<String> {
     v.as_str()
         .map(str::to_owned)
         .ok_or("Expected a JSON string".into())
+}
+/// The upstream dump command accepts two-digit hexadecimal string escapes.
+/// Keep this extension local to the explicit dump; normal JSON parsing remains strict.
+pub fn unquote_dump(s: &str) -> Result<String> {
+    limit(s)?;
+    let source = s
+        .strip_prefix('\u{feff}')
+        .unwrap_or(s)
+        .trim_matches([' ', '\t', '\r', '\n']);
+    if !source.starts_with('"') {
+        return Err("Expected a double-quoted JSON string".into());
+    }
+    let mut chars = source.chars();
+    let mut strict = String::with_capacity(source.len());
+    strict.push(chars.next().unwrap());
+    while let Some(c) = chars.next() {
+        strict.push(c);
+        if c == '"' {
+            strict.extend(chars);
+            break;
+        }
+        if c == '\\' {
+            let escape = chars.next().ok_or("Incomplete string escape")?;
+            if escape == 'x' {
+                let a = chars
+                    .next()
+                    .filter(char::is_ascii_hexdigit)
+                    .ok_or("Expected two hexadecimal digits after \\x")?;
+                let b = chars
+                    .next()
+                    .filter(char::is_ascii_hexdigit)
+                    .ok_or("Expected two hexadecimal digits after \\x")?;
+                strict.push_str("u00");
+                strict.push(a);
+                strict.push(b);
+            } else {
+                strict.push(escape);
+            }
+        }
+    }
+    // At most 3/2 expansion per hexadecimal escape; original input was bounded.
+    let value: String = serde_json::from_str(&strict).map_err(|e| e.to_string())?;
+    limit(&value)?;
+    Ok(value)
+}
+#[cfg(test)]
+#[test]
+fn explicit_string_dump_hex_escape_only() {
+    assert_eq!(
+        unquote_dump(r#""f\x20fw\xFF\uD83D\uDE00\r\n""#).unwrap(),
+        "f fwÿ😀\r\n"
+    );
+    assert_eq!(unquote_dump(r#""\\x20""#).unwrap(), r"\x20");
+    assert!(unquote(r#""\x20""#).is_err());
+    assert!(format_lexemes(r#""\x20""#, None, false).is_err());
+    for bad in [
+        r#""\x2""#,
+        r#""\xZZ""#,
+        r#""\uD800""#,
+        r#""\x20" "another""#,
+        "'a'",
+        "[\"a\"]",
+    ] {
+        assert!(unquote_dump(bad).is_err(), "{bad}");
+    }
 }
 pub fn ini(s: &str) -> Result<Value> {
     parse_ini(s).map(|r| r.0)
@@ -649,10 +739,8 @@ pub fn regex_matches(s: &str, pattern: &str) -> Result<Value> {
     Ok(Value::Array(out))
 }
 pub fn read_json_file(p: &Path) -> Result<Value> {
-    crate::json_import::from_paths(&[p.to_path_buf()])?
-        .as_array_mut()
-        .and_then(|v| v.pop())
-        .ok_or_else(|| "No JSON file selected".into())
+    let raw = crate::json_import::read_one_lexical(p)?;
+    semantic_value(&raw)
 }
 
 #[cfg(test)]
@@ -788,308 +876,58 @@ pub fn self_test_report() -> Result<Vec<String>> {
     Ok(passed)
 }
 
-/// Strict, read-only subset of RemesPath: @, .field, .`quoted field`, [index],
-/// [:], and [@ comparison JSON-literal] / [@.field comparison JSON-literal].
-/// No function calls, assignments, evaluation of code, or network/file access.
-pub fn query_nodes(source: &str, nodes: &[Node], query: &str) -> Result<Vec<usize>> {
-    limit(source)?;
-    let query = query.trim();
-    if query.len() > 4096 || !query.starts_with('@') || nodes.is_empty() {
-        return Err("Query must begin with @ and be at most 4096 bytes".into());
-    }
-    enum Step {
-        Key(String),
-        Index(usize),
-        All,
-        Filter(Option<String>, String, Value),
-    }
-    fn field(q: &str) -> Result<(String, usize)> {
-        if q.starts_with('`') {
-            let mut key = String::new();
-            let mut escaping = false;
-            for (i, c) in q[1..].char_indices() {
-                if escaping {
-                    if !matches!(c, '`' | '\\') {
-                        return Err("Only escaped backticks and backslashes are supported in quoted field names".into());
-                    }
-                    key.push(c);
-                    escaping = false;
-                } else if c == '\\' {
-                    escaping = true;
-                } else if c == '`' {
-                    return Ok((key, i + 2));
-                } else {
-                    key.push(c)
-                }
-            }
-            Err("Unterminated quoted field".into())
-        } else {
-            let n = q
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            if n == 0 || !q.as_bytes()[0].is_ascii_alphabetic() && q.as_bytes()[0] != b'_' {
-                return Err("Expected field identifier".into());
-            }
-            Ok((q[..n].into(), n))
-        }
-    }
-    let mut rest = &query[1..];
-    let mut steps = vec![];
-    while !rest.is_empty() {
-        if steps.len() >= 16 {
-            return Err("Query supports up to 16 path steps".into());
-        }
-        if let Some(q) = rest.strip_prefix('.') {
-            let (k, n) = field(q)?;
-            steps.push(Step::Key(k));
-            rest = &q[n..];
-        } else if let Some(q) = rest.strip_prefix('[') {
-            // Locate this bracket's close, respecting JSON string/literal nesting.
-            let mut depth = 0usize;
-            let mut quote = false;
-            let mut escaped = false;
-            let mut end = None;
-            for (i, c) in q.char_indices() {
-                if quote {
-                    if escaped {
-                        escaped = false
-                    } else if c == '\\' {
-                        escaped = true
-                    } else if c == '"' {
-                        quote = false
-                    }
-                    continue;
-                }
-                match c {
-                    '"' => quote = true,
-                    '[' | '{' => depth += 1,
-                    ']' if depth == 0 => {
-                        end = Some(i);
-                        break;
-                    }
-                    ']' | '}' => depth = depth.checked_sub(1).ok_or("Malformed query bracket")?,
-                    _ => {}
-                }
-            }
-            let end = end.ok_or("Unterminated query bracket")?;
-            let arg = q[..end].trim();
-            rest = &q[end + 1..];
-            if arg == ":" {
-                steps.push(Step::All)
-            } else if let Ok(i) = arg.parse::<usize>() {
-                steps.push(Step::Index(i))
-            } else if let Some(expr) = arg.strip_prefix('@') {
-                let (key, tail) = if let Some(f) = expr.strip_prefix('.') {
-                    let (k, n) = field(f)?;
-                    (Some(k), f[n..].trim_start())
-                } else {
-                    (None, expr.trim_start())
-                };
-                let (op, arg) = ["==", "!=", "<=", ">=", "<", ">"]
-                    .into_iter()
-                    .find_map(|op| tail.strip_prefix(op).map(|arg| (op, arg.trim())))
-                    .ok_or("Supported comparisons are ==, !=, <, <=, >, >=")?;
-                let literal = parse(arg)?;
-                if literal.is_array() || literal.is_object() {
-                    return Err("Filter requires a scalar JSON literal".into());
-                }
-                steps.push(Step::Filter(key, op.into(), literal));
-            } else {
-                return Err("Supported indexers: [index], [:], [@ comparison literal]".into());
-            }
-        } else {
-            return Err(
-                "Unsupported query syntax (only read-only fields, indexes, slices and comparisons)"
-                    .into(),
-            );
-        }
-    }
-    let mut children = vec![vec![]; nodes.len()];
-    for (i, n) in nodes.iter().enumerate() {
-        if let Some(parent) = n.parent {
-            children
-                .get_mut(parent)
-                .ok_or("Invalid tree parent")?
-                .push(i);
-        }
-    }
-    fn equivalent(left: &Value, right: &Value, op: &str) -> bool {
-        let order = match (left, right) {
-            (Value::Number(a), Value::Number(b)) => {
-                let int = |n: &serde_json::Number| {
-                    n.as_i64()
-                        .map(i128::from)
-                        .or_else(|| n.as_u64().map(i128::from))
-                };
-                match (int(a), int(b)) {
-                    (Some(a), Some(b)) => Some(a.cmp(&b)),
-                    _ => a
-                        .as_f64()
-                        .zip(b.as_f64())
-                        .and_then(|(a, b)| a.partial_cmp(&b)),
-                }
-            }
-            (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
-            (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
-            (Value::Null, Value::Null) => Some(std::cmp::Ordering::Equal),
-            _ => None,
-        };
-        use std::cmp::Ordering::*;
-        match op {
-            "==" => order == Some(Equal),
-            "!=" => order != Some(Equal),
-            "<" => order == Some(Less),
-            "<=" => matches!(order, Some(Less | Equal)),
-            ">" => order == Some(Greater),
-            ">=" => matches!(order, Some(Greater | Equal)),
-            _ => false,
-        }
-    }
-    let mut active = vec![0];
-    for step in steps {
-        let mut result = vec![];
-        for i in active {
-            let n = &nodes[i];
-            let raw = source
-                .get(n.range.clone())
-                .ok_or("Invalid tree source range")?;
-            match &step {
-                Step::Key(key) if raw.starts_with('{') => {
-                    let wanted =
-                        format!("{}/{}", n.path, key.replace('~', "~0").replace('/', "~1"));
-                    result.extend(
-                        children[i]
-                            .iter()
-                            .copied()
-                            .filter(|&j| nodes[j].path == wanted),
-                    );
-                }
-                Step::Index(index) if raw.starts_with('[') => {
-                    if let Some(&j) = children[i].get(*index) {
-                        result.push(j)
-                    }
-                }
-                Step::All => result.extend(children[i].iter().copied()),
-                Step::Filter(key, op, literal) => {
-                    for &j in &children[i] {
-                        let src = source
-                            .get(nodes[j].range.clone())
-                            .ok_or("Invalid tree source range")?;
-                        let value = parse(src)?;
-                        let selected = if let Some(k) = key {
-                            value.get(k)
-                        } else {
-                            Some(&value)
-                        };
-                        if selected.is_some_and(|v| equivalent(v, literal, op)) {
-                            result.push(j)
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if result.len() > MAX_FRAGMENTS {
-                return Err("Query returned more than 2048 nodes".into());
-            }
-        }
-        active = result;
-    }
-    Ok(active)
-}
+// Read-only source-selector implementation lives separately from formatting and
+// document mutation logic. It never executes a script or constructs values.
+mod computed;
+mod json5;
+mod query;
+pub use computed::query_result_json;
+pub use json5::{
+    json5_query_nodes, json5_query_view, json5_syntax_location, json5_tree, parse_json5,
+};
+pub use query::query_nodes;
 
-/// Export tabular JSON (objects, arrays of objects, rectangular/ragged arrays,
-/// or scalar lists). Deterministic columns, RFC 4180 style quote escaping.
+/// Convenience for already materialized values; use csv_source for editor source.
 pub fn csv(value: &Value, delimiter: char) -> Result<String> {
-    if !matches!(delimiter, ',' | '\t' | ';') {
-        return Err("Unsupported CSV delimiter".into());
-    }
-    let mut out = String::new();
-    fn append_row(
-        out: &mut String,
-        cells: impl IntoIterator<Item = String>,
-        delimiter: char,
-    ) -> Result<()> {
-        let mut first = true;
-        for cell in cells {
-            if !first {
-                out.push(delimiter);
-            }
-            first = false;
-            if cell.contains([delimiter, '"', '\n', '\r']) {
-                out.push('"');
-                out.push_str(&cell.replace('"', "\"\""));
-                out.push('"');
-            } else {
-                out.push_str(&cell)
-            }
-            limit(out)?;
-        }
-        out.push_str("\r\n");
-        limit(out)
-    }
-    fn cell(v: Option<&Value>) -> String {
-        match v {
-            None => String::new(),
-            Some(Value::String(s)) => s.clone(),
-            Some(v) => v.to_string(),
-        }
-    }
-    let rows = match value {
-        Value::Array(a) => a.iter().collect::<Vec<_>>(),
-        v => vec![v],
-    };
-    if rows.len() > MAX_NODES {
-        return Err("CSV row limit exceeded".into());
-    }
-    if rows.is_empty() {
-        return Ok(String::new());
-    }
-    if rows.iter().all(|r| r.is_object()) {
-        let headers = rows
-            .iter()
-            .flat_map(|r| r.as_object().unwrap().keys().cloned())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        if headers.len() > 2048 {
-            return Err("CSV column limit exceeded".into());
-        }
-        append_row(&mut out, headers.iter().cloned(), delimiter)?;
-        for row in rows {
-            append_row(
-                &mut out,
-                headers.iter().map(|k| cell(row.get(k))),
-                delimiter,
-            )?;
-        }
-    } else if rows.iter().all(|r| r.is_array()) {
-        let columns = rows
-            .iter()
-            .filter_map(|r| r.as_array().map(Vec::len))
-            .max()
-            .unwrap_or(0);
-        if columns > 2048 {
-            return Err("CSV column limit exceeded".into());
-        }
-        append_row(&mut out, (1..=columns).map(|n| n.to_string()), delimiter)?;
-        for row in rows {
-            append_row(&mut out, (0..columns).map(|c| cell(row.get(c))), delimiter)?;
-        }
-    } else if rows.iter().all(|r| !r.is_array() && !r.is_object()) {
-        append_row(&mut out, ["value".into()], delimiter)?;
-        for row in rows {
-            append_row(&mut out, [cell(Some(row))], delimiter)?;
-        }
-    } else {
-        return Err("CSV export requires uniform object rows, array rows, or scalar values".into());
-    }
-    Ok(out)
+    csv_source(&value.to_string(), delimiter)
 }
 
 #[cfg(test)]
 mod query_export_tests {
     use super::*;
+    #[test]
+    fn selected_schema_file_refuses_silent_semantic_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("example.json");
+        std::fs::write(&p, r#"{"minimum":90071992547409930000000000001}"#).unwrap();
+        assert!(read_json_file(&p).unwrap_err().contains("precision"));
+        std::fs::write(&p, r#"{"type":"object","\u0074ype":"string"}"#).unwrap();
+        assert!(read_json_file(&p).unwrap_err().contains("Duplicate"));
+        std::fs::write(&p, r#"{"type":"integer"}"#).unwrap();
+        assert_eq!(read_json_file(&p).unwrap(), json!({"type":"integer"}));
+    }
+    #[test]
+    fn semantic_schema_inputs_refuse_duplicate_keys_and_rounded_numbers() {
+        assert!(semantic_value(r#"{"n":1,"\u006e":2}"#)
+            .unwrap_err()
+            .contains("Duplicate"));
+        assert!(semantic_value(r#"{"x":[12345678901234567890123456789]}"#)
+            .unwrap_err()
+            .contains("precision"));
+        assert!(semantic_value("1e-1025").unwrap_err().contains("precision"));
+        assert!(semantic_value(r#"{"0/ε~x":[5.00e1,9007199254740993,0.1]}"#).is_ok());
+    }
+    #[test]
+    fn repeated_long_parent_paths_are_bounded_in_aggregate() {
+        let input = format!(
+            r#"{{"{}":[{}]}}"#,
+            "x".repeat(6000),
+            vec!["0"; 1800].join(",")
+        );
+        assert!(input.len() < 12_000);
+        assert!(tree(&input).unwrap_err().contains("path/label budget"));
+        assert_eq!(tree(r#"{"a":[1,2]}"#).unwrap().len(), 4);
+    }
     #[test]
     fn bounded_query_selects_source_nodes() {
         let s = r#"[{"name":"Ab","n":7},{"name":"Cd","n":2},{"name":"Ef","n":1}]"#;
@@ -1258,5 +1096,192 @@ mod jsonc_tests {
         assert_eq!(&ambiguous[n.range.clone()], "42");
         assert!(parse(&jsonc_view(r#"["unclosed // comment]"#).unwrap()).is_err());
         assert!(parse(&jsonc_view("[/*foo*/,]").unwrap()).is_err());
+    }
+}
+
+/// Validate a single editor node replacement without interpreting/re-serializing
+/// its value. Existing JSONC comments/trailing commas inside a selected node
+/// must not be silently removed. Strict JSON strings containing comment-like
+/// text are of course valid. The returned draft preserves lexical spellings,
+/// strips only exterior JSON whitespace and normalizes actual line breaks to
+/// the document's chosen EOL; escaped string sequences remain untouched.
+pub fn node_replacement(old: &str, draft: &str, eol: &str) -> Result<String> {
+    limit(old)?;
+    limit(draft)?;
+    if old.starts_with('\u{feff}') || validate_strict(old).is_err() {
+        return Err("Selected node contains comments, a trailing comma, or non-strict JSON; edit it in the text editor to preserve the original text".into());
+    }
+    let value = draft.trim_matches([' ', '\t', '\r', '\n']);
+    if value.starts_with('\u{feff}') || validate_strict(value).is_err() {
+        return Err("Replacement must be one valid strict JSON value".into());
+    }
+    if !matches!(eol, "\n" | "\r\n" | "\r") {
+        return Err("Invalid document line ending".into());
+    }
+    // A visually unchanged draft must not rewrite mixed line endings.
+    let canonical = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    if canonical(old) == canonical(value) {
+        return Ok(old.to_owned());
+    }
+    let value = canonical(value).replace('\n', eol);
+    limit(&value)?;
+    Ok(value)
+}
+#[cfg(test)]
+mod node_edit_tests {
+    use super::*;
+    #[test]
+    fn strict_node_edit_retains_lexical_precision_and_refuses_comment_loss() {
+        let old = r#"{"a":1,"a":"/*literal*/"}"#;
+        let draft = r#"{"a":1e+003,"a":"\u0061","x":-0}"#;
+        assert_eq!(node_replacement(old, draft, "\n").unwrap(), draft);
+        assert_eq!(
+            node_replacement("0", "\n [1,\n2] \n", "\r\n").unwrap(),
+            "[1,\r\n2]"
+        );
+        assert_eq!(
+            node_replacement("[1,\r\n2,\n3]", "[1,\n2,\n3]", "\r").unwrap(),
+            "[1,\r\n2,\n3]"
+        );
+        assert!(node_replacement("[1,/*comment*/2]", "[0]", "\n").is_err());
+        assert!(node_replacement("[1,]", "[0]", "\n").is_err());
+        assert!(node_replacement("1", "true false", "\n").is_err());
+        assert!(node_replacement("1", "\u{feff}0", "\n").is_err());
+        assert!(node_replacement("1", "", "\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod lexical_line_tests {
+    use super::*;
+    #[test]
+    fn json_lines_preserve_duplicate_keys_number_and_escape_lexemes_and_logical_line_errors() {
+        let items = r#"{"a":904719925474099312345,"a":"\u0061","b":1e+03}"#;
+        let raw = format!("\u{feff}[ \n {items} , -0, [1, 2] ]");
+        let lines = json_to_lines(&raw).unwrap();
+        assert_eq!(lines, format!("{items}\n-0\n[1,2]"));
+        let back = lines_to_json(&format!("\u{feff}{}\r", lines.replace('\n', "\r"))).unwrap();
+        assert_eq!(
+            format_lexemes(&back, None, false).unwrap(),
+            format!("[{items},-0,[1,2]]")
+        );
+        assert!(lines_to_json("0\r\n \t\r\n{bad}")
+            .unwrap_err()
+            .contains("Line 3"));
+        assert!(lines_to_json("0\r\u{feff}1")
+            .unwrap_err()
+            .contains("Line 2"));
+        assert!(json_to_lines("{}").is_err());
+        assert_eq!(lines_to_json(" \r\n\t").unwrap(), "[]");
+    }
+}
+
+#[cfg(test)]
+mod strict_lexical_boundary_tests {
+    use super::*;
+    #[test]
+    fn huge_numbers_format_tree_node_edit_and_jsonl_remain_source_tokens() {
+        let source = "\u{feff}{\r\n \"β\":1.00E+99999,\"β\":-0,\"s\":\"\\uD83D\\uDE00\"}";
+        validate_strict(source).unwrap();
+        assert!(syntax_location(source).unwrap().is_none());
+        let compact = format_lexemes(source, None, false).unwrap();
+        assert_eq!(compact, r#"{"β":1.00E+99999,"β":-0,"s":"\uD83D\uDE00"}"#);
+        let pretty = format_lexemes(source, Some("  "), false).unwrap();
+        assert!(pretty.contains("1.00E+99999"));
+        let nodes = tree(source).unwrap();
+        let huge = nodes.iter().find(|n| n.path == "/β").unwrap();
+        assert_eq!(&source[huge.range.clone()], "1.00E+99999");
+        assert_eq!(nodes.iter().filter(|n| n.path == "/β").count(), 2);
+        assert_eq!(
+            node_replacement("1e999", "2.300E-99999", "\r\n").unwrap(),
+            "2.300E-99999"
+        );
+        assert!(node_replacement("1e999", "1e+", "\n").is_err());
+        assert!(node_replacement("1e999", "01", "\n").is_err());
+        let lines =
+            json_to_lines("[1e999,{\"n\":-1.00e+99999},9007199254740993123456789]").unwrap();
+        assert_eq!(
+            lines,
+            "1e999\n{\"n\":-1.00e+99999}\n9007199254740993123456789"
+        );
+        assert_eq!(
+            format_lexemes(&lines_to_json(&lines).unwrap(), None, false).unwrap(),
+            "[1e999,{\"n\":-1.00e+99999},9007199254740993123456789]"
+        );
+        let embedded = "prefix [1e999] middle -2.0E+999 end";
+        assert_eq!(
+            fragments(embedded)
+                .unwrap()
+                .iter()
+                .map(|r| &embedded[r.clone()])
+                .collect::<Vec<_>>(),
+            vec!["[1e999]", "-2.0E+999"]
+        );
+        assert_eq!(
+            format_lexemes(
+                &sort_array_source("[1e999, 2, 1e-999]", false, false, "").unwrap(),
+                None,
+                false
+            )
+            .unwrap(),
+            "[1e-999,2,1e999]"
+        );
+        assert!(semantic_value("1e999").is_err());
+    }
+    #[test]
+    fn strict_diagnostics_original_bom_crlf_utf8_and_resource_limits() {
+        let malformed = "\u{feff}{\r\n  \"β\": 1e+,\r\n}";
+        let (_, line, column, offset) = syntax_location(malformed).unwrap().unwrap();
+        assert_eq!(line, 2);
+        assert_eq!(offset, malformed.find(',').unwrap());
+        assert_eq!(
+            column,
+            malformed[malformed.find('\n').unwrap() + 1..offset].len() + 1
+        );
+        assert!(malformed.is_char_boundary(offset));
+        let bare = "{\r \"β\": ]}";
+        let (_, line, _, offset) = syntax_location(bare).unwrap().unwrap();
+        assert_eq!(line, 2);
+        assert_eq!(offset, bare.find(']').unwrap());
+        for invalid in [
+            "1e+",
+            "-01",
+            "01",
+            "1.",
+            "1e-",
+            "[1,]",
+            "{\"x\":1,}",
+            "[NaN]",
+            "\u{feff}\u{feff}1",
+            r#""\uD800""#,
+            r#""\x01""#,
+            "[1\u{000b}]",
+        ] {
+            assert!(validate_strict(invalid).is_err(), "{invalid:?}");
+            assert!(tree(invalid).is_err());
+            assert!(format_lexemes(invalid, None, false).is_err());
+            let (_, _, _, off) = syntax_location(invalid).unwrap().unwrap();
+            assert!(invalid.is_char_boundary(off));
+        }
+        assert!(validate_strict(r#""\uD83D\uDE00\u0061""#).is_ok());
+        let exactly = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+        assert!(validate_strict(&exactly).is_ok());
+        assert!(tree(&exactly).is_ok());
+        let deep = format!("[{exactly}]");
+        assert!(validate_strict(&deep).is_err());
+        let many = format!("[{}0]", "0,".repeat(MAX_NODES));
+        assert!(validate_strict(&many).is_err());
+        assert!(validate_strict(&" ".repeat(MAX_INPUT + 1)).is_err());
+        let jsonc = "{/*keep*/\"n\":1e999,}";
+        assert!(validate_strict(jsonc).is_err());
+        let view = jsonc_view(jsonc).unwrap();
+        assert!(validate_strict(&view).is_ok());
+        let n = tree(&view).unwrap();
+        assert_eq!(
+            &jsonc[n.iter().find(|n| n.path == "/n").unwrap().range.clone()],
+            "1e999"
+        );
+        assert!(validate_strict("{n:Infinity}").is_err());
+        assert!(json5_tree("{n:Infinity}").is_ok());
     }
 }

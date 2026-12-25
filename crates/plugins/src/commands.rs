@@ -14,6 +14,7 @@ pub struct CommandInfo<'a> {
     pub plugin_id: &'a str,
     pub plugin_name: &'a str,
     pub output: CommandOutput,
+    pub input: CommandInput,
     /// A built-in, pure JSON operation, not arbitrary Wasm or a plugin-ID allowlist.
     pub json_transform: bool,
     pub context_menu: ContextMenu,
@@ -30,6 +31,36 @@ pub enum CommandOutput {
     #[default]
     ReplaceSelection,
     NewDocument,
+    Status,
+    SaveTextFile,
+    CopyText,
+    SelectMatches,
+    PreviewReplace,
+}
+
+impl CommandOutput {
+    pub fn nonmutating(self) -> bool {
+        !matches!(self, Self::ReplaceSelection | Self::PreviewReplace)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandInput {
+    #[default]
+    Selection,
+    CurrentLine,
+    SelectionOrDocument,
+    DocumentMetadata,
+    PluginSettings,
+    PickedText,
+}
+impl CommandInput {
+    pub fn is_document_context(self) -> bool {
+        matches!(
+            self,
+            Self::CurrentLine | Self::SelectionOrDocument | Self::DocumentMetadata
+        )
+    }
 }
 
 /// Optional contribution in the editor surface's menu. It never changes input
@@ -119,6 +150,8 @@ pub(super) struct TextCommand {
     pub default_shortcut: Option<String>,
     #[serde(default)]
     pub output: CommandOutput,
+    #[serde(default)]
+    pub input: CommandInput,
     #[serde(default, deserialize_with = "present")]
     toolbar: Option<ToolbarSpec>,
     action: Action,
@@ -149,6 +182,22 @@ enum Action {
     JsonPretty,
     JsonCompact,
     JsonSortKeys,
+    FindMatches {
+        pattern: String,
+        mode: super::document_search::SearchMode,
+        scope: super::document_search::SearchScope,
+        select: super::document_search::SearchSelection,
+        #[serde(default = "true_value")]
+        case_sensitive: bool,
+    },
+    ReplaceMatches {
+        pattern: String,
+        replacement: String,
+        mode: super::document_search::SearchMode,
+        scope: super::document_search::SearchScope,
+        #[serde(default = "true_value")]
+        case_sensitive: bool,
+    },
     ReportEventSummary,
     HostTool,
     BuiltinTransform,
@@ -156,11 +205,53 @@ enum Action {
         export: String,
     },
 }
+const fn true_value() -> bool {
+    true
+}
 const fn one() -> u32 {
     1
 }
 
 impl TextCommand {
+    pub(super) fn replace_spec(&self) -> Option<super::document_replace::ReplaceSpec<'_>> {
+        match &self.action {
+            Action::ReplaceMatches {
+                pattern,
+                replacement,
+                mode,
+                scope,
+                case_sensitive,
+            } => Some(super::document_replace::ReplaceSpec {
+                search: super::document_search::SearchSpec {
+                    pattern,
+                    mode: *mode,
+                    scope: *scope,
+                    select: super::document_search::SearchSelection::All,
+                    case_sensitive: *case_sensitive,
+                },
+                replacement,
+            }),
+            _ => None,
+        }
+    }
+    pub(super) fn search_spec(&self) -> Option<super::document_search::SearchSpec<'_>> {
+        match &self.action {
+            Action::FindMatches {
+                pattern,
+                mode,
+                scope,
+                select,
+                case_sensitive,
+            } => Some(super::document_search::SearchSpec {
+                pattern,
+                mode: *mode,
+                scope: *scope,
+                select: *select,
+                case_sensitive: *case_sensitive,
+            }),
+            _ => None,
+        }
+    }
     pub(super) fn has_toolbar(&self) -> bool {
         self.toolbar.is_some()
     }
@@ -197,6 +288,51 @@ impl TextCommand {
         }
     }
     pub(super) fn validate(&self) -> Result<(), PluginError> {
+        if let Some(replace) = self.replace_spec() {
+            if self.output != CommandOutput::PreviewReplace || self.input != CommandInput::Selection
+            {
+                return Err(error(
+                    "replace_matches requires preview_replace output and default selection input",
+                ));
+            }
+            replace.validate()?;
+        } else if self.output == CommandOutput::PreviewReplace {
+            return Err(error(
+                "preview_replace output is reserved for replace_matches",
+            ));
+        }
+        if let Some(search) = self.search_spec() {
+            if self.output != CommandOutput::SelectMatches || self.input != CommandInput::Selection
+            {
+                return Err(error(
+                    "find_matches requires select_matches output and default selection input",
+                ));
+            }
+            search.validate()?;
+        } else if self.output == CommandOutput::SelectMatches {
+            return Err(error("select_matches output is reserved for find_matches"));
+        }
+        if self.input != CommandInput::Selection
+            && !matches!(
+                self.output,
+                CommandOutput::Status | CommandOutput::NewDocument
+            )
+        {
+            return Err(error(
+                "document context, picked text and plugin settings require status or new_document output",
+            ));
+        }
+        if (self.input != CommandInput::Selection
+            || matches!(
+                self.output,
+                CommandOutput::Status | CommandOutput::SaveTextFile | CommandOutput::CopyText
+            ))
+            && (self.host_tool() || self.builtin_transform() || self.event_report())
+        {
+            return Err(error(
+                "context, status, clipboard and text file output require pure command actions",
+            ));
+        }
         if let Some(spec) = &self.toolbar {
             if spec.light.is_none() && spec.dark.is_none() {
                 return Err(error("toolbar declaration requires a light or dark bitmap"));
@@ -245,6 +381,14 @@ impl TextCommand {
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
             Action::JsonSortKeys => sort_json(input)?,
+            Action::ReplaceMatches { .. } => {
+                return Err(error(
+                    "replacement requires host preview and explicit apply",
+                ))
+            }
+            Action::FindMatches { .. } => {
+                return Err(error("search requires host selection dispatch"))
+            }
             Action::ReportEventSummary => {
                 return Err(error("Event report needs granted host metadata"))
             }

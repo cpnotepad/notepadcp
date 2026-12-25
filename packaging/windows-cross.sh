@@ -9,7 +9,9 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="${CARGO_TARGET_X86_64_PC_WINDO
 export CC_x86_64_pc_windows_gnu="${CC_x86_64_pc_windows_gnu:-$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER}"
 export MAKENSIS="${MAKENSIS:-makensis}"
 target=x86_64-pc-windows-gnu
-cargo test --workspace --locked
+# A separate host test cache avoids accidental reuse of local crates from other
+# worktrees sharing a cross target directory. The default remains unchanged.
+CARGO_TARGET_DIR="${NOTEPADCP_TEST_TARGET_DIR:-$CARGO_TARGET_DIR}" cargo test --workspace --locked
 cargo build --release --locked --bin NotepadCP --target "$target"
 # A matching source archive is required. Never label a dirty build as a particular revision.
 if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then

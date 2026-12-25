@@ -1,0 +1,22 @@
+{
+  "format":"notepadcp-plugin",
+  "id":"document-replace-demo",
+  "name":"Document Replace Demo",
+  "version":"1.0.0",
+  "permissions":["commands","document_replace"],
+  "commands":[
+    {
+      "id":"document-replace-demo.todo",
+      "name":"Preview TODO to DONE",
+      "default_shortcut":"mod-shift-j",
+      "output":"preview_replace",
+      "action":{"op":"replace_matches","pattern":"TODO","replacement":"DONE","mode":"literal","scope":"document"}
+    },
+    {
+      "id":"document-replace-demo.numbers",
+      "name":"Preview selected numbers to literal $1",
+      "output":"preview_replace",
+      "action":{"op":"replace_matches","pattern":"[0-9]+","replacement":"$1","mode":"regex","scope":"selection"}
+    }
+  ]
+}

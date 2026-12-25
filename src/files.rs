@@ -34,6 +34,7 @@ pub enum Picker {
     SaveAs,
     SaveCopy,
     Export,
+    PluginTextImport,
     JsonFiles,
     JsonFolder,
     JsonSchema,
@@ -52,7 +53,21 @@ impl Editor {
         // after a later invocation has prepared a different source snapshot.
         let export_key = format!("{DIALOG}-export-{}", self.export_tools.generation());
         let json_key = format!("{DIALOG}-json-{}", self.json_tools.picker_generation);
-        let dialog_key = if matches!(
+        let import_key = format!(
+            "{DIALOG}-plugin-import-{}",
+            self.plugin_text_import.generation()
+        );
+        if picker == Picker::PluginTextImport && !self.plugin_text_import_valid() {
+            self.cancel_flow();
+            self.notify(self.tr(
+                "文本导入授权已变化，未读取文件",
+                "Text import approval changed; no file read",
+            ));
+            return;
+        }
+        let dialog_key = if picker == Picker::PluginTextImport {
+            import_key.as_str()
+        } else if matches!(
             picker,
             Picker::JsonFolder | Picker::JsonFiles | Picker::JsonSchema
         ) {
@@ -72,6 +87,7 @@ impl Editor {
                 Picker::SearchRoot => FileDialog::open_folder()
                     .title(self.tr("选择查找目录", "Choose search directory")),
                 Picker::Export => self.export_dialog(),
+                Picker::PluginTextImport => self.plugin_text_import_dialog(),
                 Picker::JsonFiles => FileDialog::open_files()
                     .title(self.tr("选择 JSON 文件", "Choose JSON files"))
                     .filter("JSON", &["json"]),
@@ -133,7 +149,9 @@ impl Editor {
         match ui.file_dialog_outcome(dialog_key) {
             Some(FileDialogOutcome::Chosen(paths)) => {
                 let paths = paths.to_vec();
-                if picker == Picker::Open {
+                if picker == Picker::PluginTextImport {
+                    self.finish_plugin_text_import(paths);
+                } else if picker == Picker::Open {
                     self.picker = None;
                     for p in paths {
                         if self.open_path(&p) {
@@ -144,6 +162,12 @@ impl Editor {
                     self.picker = None;
                     self.pending_picker = false;
                     self.finish_json_picker(picker, paths);
+                } else if picker == Picker::Export
+                    && self.export_tools.is_plugin_text()
+                    && paths.len() != 1
+                {
+                    // A text export requires exactly one explicit native choice.
+                    self.cancel_flow();
                 } else if let Some(path) = paths.into_iter().next() {
                     self.picked(ui, path);
                 } else {
@@ -152,6 +176,22 @@ impl Editor {
             }
             Some(FileDialogOutcome::Cancelled) => self.cancel_flow(),
             Some(FileDialogOutcome::Unavailable) => {
+                if picker == Picker::PluginTextImport {
+                    self.cancel_flow();
+                    self.notify(self.tr(
+                        "系统打开对话框不可用，未读取文件",
+                        "Native open dialog unavailable; no file read",
+                    ));
+                    return;
+                }
+                if picker == Picker::Export && self.export_tools.is_plugin_text() {
+                    self.cancel_flow();
+                    self.notify(self.tr(
+                        "系统保存对话框不可用，未导出文件",
+                        "Native save dialog unavailable; no file was exported",
+                    ));
+                    return;
+                }
                 self.path_field = if matches!(picker, Picker::SaveAs | Picker::Rename) {
                     self.doc()
                         .path()
@@ -556,6 +596,7 @@ impl Editor {
                 self.finish_json_picker(picker, vec![path])
             }
             Picker::Export => self.finish_export_save(path),
+            Picker::PluginTextImport => self.cancel_flow(),
             Picker::SaveAs => self.save_destination(ui, path, false),
             Picker::SaveCopy => self.copy_destination(path, None),
             Picker::Rename => self.rename_destination(path),
@@ -1062,6 +1103,7 @@ impl Editor {
 
     pub fn cancel_flow(&mut self) {
         self.export_tools.cancel();
+        self.plugin_text_import.cancel();
         self.updates.cancel_install();
         self.exit_draft_failed = false;
         let reopen = match self.picker {

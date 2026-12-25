@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Explicit host actions for the built-in source export tool.
+use crate::plugin_text_export::{TextExportAuthorization, text_export_target};
+#[cfg(test)]
+use crate::tests::first_party_command_dispatch_tests::matrix_clipboard as rich_clipboard;
 use crate::{
     app::{Editor, Modal},
     files::{Flow, Picker},
 };
 use cpui::{Color, FileDialog};
-use notepadcp_core::{CopyOverwrite, Document, same_file};
+use notepadcp_core::{CopyOverwrite, Document, ProtectedExportFile};
+#[cfg(not(test))]
 use notepadcp_platform::rich_clipboard;
 use notepadcp_plugins::{Highlight, TokenKind};
 use std::{
@@ -21,12 +25,14 @@ const MAX_RENDERED: usize = 64 * 1024 * 1024;
 enum Format {
     Html,
     Rtf,
+    Text,
 }
 impl Format {
     fn extension(self) -> &'static str {
         match self {
             Self::Html => "html",
             Self::Rtf => "rtf",
+            Self::Text => "txt",
         }
     }
 }
@@ -34,7 +40,8 @@ struct Pending {
     format: Format,
     name: String,
     bytes: String,
-    source: Option<PathBuf>,
+    protected: Vec<ProtectedExportFile>,
+    authorization: Option<TextExportAuthorization>,
 }
 #[derive(Default)]
 pub struct ExportToolsState {
@@ -52,6 +59,14 @@ impl ExportToolsState {
     }
     pub fn has_overwrite(&self) -> bool {
         self.overwrite.is_some()
+    }
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(crate) fn is_plugin_text(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.format == Format::Text)
     }
 }
 
@@ -279,6 +294,7 @@ impl Editor {
                 let bytes = match format {
                     Format::Html => html_document(&html.unwrap()),
                     Format::Rtf => rtf.unwrap(),
+                    Format::Text => unreachable!("pure text uses its own explicit command"),
                 };
                 if save {
                     let name = self.tab().name.clone();
@@ -288,7 +304,8 @@ impl Editor {
                         name,
                         format,
                         bytes,
-                        source: self.doc().path().map(Path::to_path_buf),
+                        protected: self.export_guards(),
+                        authorization: None,
                     });
                     self.export_tools.generation = self.export_tools.generation.wrapping_add(1);
                     self.pick(Picker::Export);
@@ -372,6 +389,28 @@ impl Editor {
         }
         Ok((text[range].to_owned(), html, rtf))
     }
+    fn export_guards(&self) -> Vec<ProtectedExportFile> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.doc.export_file_guard())
+            .collect()
+    }
+
+    pub(crate) fn begin_plugin_text_export(
+        &mut self,
+        bytes: String,
+        authorization: TextExportAuthorization,
+    ) {
+        self.export_tools.pending = Some(Pending {
+            format: Format::Text,
+            name: "plugin-output.txt".into(),
+            bytes,
+            protected: self.export_guards(),
+            authorization: Some(authorization),
+        });
+        self.export_tools.generation = self.export_tools.generation.wrapping_add(1);
+        self.pick(Picker::Export);
+    }
     pub fn export_dialog(&self) -> FileDialog {
         let pending = self
             .export_tools
@@ -379,44 +418,67 @@ impl Editor {
             .as_ref()
             .expect("export picker requires snapshot");
         let ext = pending.format.extension();
+        let title = match pending.format {
+            Format::Text => self.tr(
+                "另存新文本文件（不覆盖）",
+                "Save new text file (no overwrite)",
+            ),
+            _ => self.tr("导出源代码", "Export source code"),
+        };
+        let label = match pending.format {
+            Format::Text => "UTF-8 text",
+            Format::Html => "HTML",
+            Format::Rtf => "RTF",
+        };
         FileDialog::save_file()
-            .title(self.tr("导出源代码", "Export source code"))
+            .title(title)
             .file_name(pending.name.clone())
-            .filter(if ext == "html" { "HTML" } else { "RTF" }, &[ext])
+            .filter(label, &[ext])
     }
     fn export_destination(&self, pending: &Pending, mut path: PathBuf) -> Result<PathBuf, String> {
+        if let Some(authorization) = pending.authorization.as_ref()
+            && !authorization.valid(self)
+        {
+            return Err(self
+                .tr(
+                    "插件授权已变化，请重新执行导出命令",
+                    "Plugin authorization changed; run the export command again",
+                )
+                .into());
+        }
         if path.extension().is_none() {
             path.set_extension(pending.format.extension());
         }
-        let name = path
-            .file_name()
-            .ok_or_else(|| self.tr("请选择文件路径", "Choose a file path").to_owned())?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let path = std::fs::canonicalize(parent)
-            .map_err(|e| e.to_string())?
-            .join(name);
-        // The exported snapshot might outlive a selection/tab change. Reject
-        // the original source independently of which tabs are now open.
-        if let Some(source) = pending.source.as_ref() {
-            if same_file(source, &path).map_err(|e| e.to_string())? {
-                return Err(self
-                    .tr("目标与原文件相同", "The destination is the original file")
-                    .into());
+        let path = if pending.format == Format::Text {
+            text_export_target(&path)?
+        } else {
+            let name = path
+                .file_name()
+                .ok_or_else(|| self.tr("请选择文件路径", "Choose a file path").to_owned())?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::canonicalize(parent)
+                .map_err(|e| e.to_string())?
+                .join(name)
+        };
+        // Keep both the pre-picker identities and the current open set.
+        // In particular, closing or renaming the source cannot release
+        // the frozen original or a hard-link alias from this export guard.
+        for protected in pending.protected.iter() {
+            if protected.conflicts(&path).map_err(|e| e.to_string())? {
+                return Err(self.tr("目标与原文件或已打开文档相同，或无法验证其身份", "Destination is the source/open document, or its identity cannot be verified").into());
             }
         }
-        for tab in &self.tabs {
-            if let Some(open) = tab.doc.path() {
-                if same_file(open, &path).map_err(|e| e.to_string())? {
-                    return Err(self
-                        .tr(
-                            "目标文件已在标签页打开",
-                            "The destination is open in an editor tab",
-                        )
-                        .into());
-                }
+        for protected in self.export_guards() {
+            if protected.conflicts(&path).map_err(|e| e.to_string())? {
+                return Err(self
+                    .tr(
+                        "目标与已打开文档相同，或无法验证其身份",
+                        "Destination is open in an editor tab, or its identity cannot be verified",
+                    )
+                    .into());
             }
         }
         Ok(path)
@@ -428,6 +490,12 @@ impl Editor {
         let result = (|| -> Result<Option<PathBuf>, String> {
             let path = self.export_destination(&pending, path)?;
             match std::fs::symlink_metadata(&path) {
+                Ok(_) if pending.format == Format::Text => {
+                    // A third-party command may only create a new .txt file.
+                    // Even an OS-native overwrite prompt does not authorize
+                    // replacement of existing bytes for this capability.
+                    return Err(self.tr("文本导出只能另存新文件，不能覆盖已有目标", "Text export can only save a new file, not overwrite an existing destination").into());
+                }
                 Ok(meta) if meta.is_file() && meta.len() <= MAX_RENDERED as u64 => {
                     // Native Save dialogs and manual fallback are equivalent.
                     // Independently review identity + bytes before prompting; a
@@ -474,6 +542,11 @@ impl Editor {
             return;
         };
         let result = (|| -> Result<PathBuf, String> {
+            if pending.format == Format::Text {
+                return Err(self
+                    .tr("文本导出不能覆盖", "Text export cannot overwrite")
+                    .into());
+            }
             // Recheck aliases (including links/open tabs) immediately before use.
             let path = self.export_destination(&pending, path)?;
             let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
@@ -685,6 +758,119 @@ mod tests {
         assert!(s.app.tab().read_only);
         assert!(!s.app.doc().is_dirty());
         assert_eq!(std::fs::read_to_string(source).unwrap(), original);
+    }
+
+    /// A separate installed offline reader, not the editor's string assertions.
+    /// Pandoc 3.1 may render non-BMP RTF surrogates independently, so that
+    /// variant checks BMP mixed-script fidelity; HTML also exercises emoji.
+    #[test]
+    #[ignore = "optional native Pandoc must be installed"]
+    fn exported_files_round_trip_in_independent_pandoc_reader() {
+        let mut s = TestDesktop::new();
+        let original = s.app.doc().text().to_owned();
+        let start = original.find("let ").unwrap();
+        for (cmd, ext, end) in [
+            (
+                "cpnotepad-export-tools.save-html",
+                "html",
+                original.find(';').unwrap() + 1,
+            ),
+            (
+                "cpnotepad-export-tools.save-rtf",
+                "rtf",
+                original.find('😀').unwrap(),
+            ),
+        ] {
+            s.app.doc_mut().set_selection(start, end).unwrap();
+            let id = s.start(cmd);
+            let path = s.root.path().join(format!("interop.{ext}"));
+            s.choose(id, vec![path.clone()]);
+            let read = std::process::Command::new("pandoc")
+                .args(["--sandbox", "--from", ext, "--to", "plain", "--wrap=none"])
+                .arg(&path)
+                .output()
+                .expect("Pandoc executable required");
+            assert!(
+                read.status.success(),
+                "{ext} reader failed: {}",
+                String::from_utf8_lossy(&read.stderr)
+            );
+            // Plain-text writer indents HTML preformatted blocks; only the
+            // outer indentation/newline is ignored, not intra-document text.
+            assert_eq!(
+                String::from_utf8(read.stdout).unwrap().trim(),
+                &original[start..end],
+                "{ext}"
+            );
+            assert_eq!(s.app.doc().text(), original);
+            assert!(!s.app.doc().is_dirty());
+        }
+    }
+
+    /// Optional end-to-end file compatibility check; never contacts an office
+    /// service or opens a user's profile, file, clipboard, or desktop.
+    #[test]
+    #[ignore = "optional local LibreOffice Writer must be installed"]
+    fn actual_rtf_export_picker_round_trips_supplementary_text_in_writer() {
+        let mut s = TestDesktop::new();
+        let source = s.app.doc().text().to_owned();
+        let selected = s.app.doc().selected_text().to_owned();
+        assert!(selected.contains("中文😀"));
+        let id = s.start("cpnotepad-export-tools.save-rtf");
+        let rtf = s.root.path().join("writer-sample.rtf");
+        s.choose(id, vec![rtf.clone()]);
+        let profile = s.root.path().join("office-test-profile");
+        let output = s.root.path().join("out");
+        std::fs::create_dir(&output).unwrap();
+        // TestDesktop uses a generated local, ASCII-safe temporary directory.
+        let profile_uri = format!("-env:UserInstallation=file://{}", profile.display());
+        let status = std::process::Command::new("soffice")
+            .arg(profile_uri)
+            .args([
+                "--headless",
+                "--nologo",
+                "--norestore",
+                "--nodefault",
+                "--nolockcheck",
+                "--convert-to",
+                "txt:Text (encoded):UTF8",
+                "--outdir",
+            ])
+            .arg(&output)
+            .arg(&rtf)
+            .output()
+            .expect("local Writer required");
+        assert!(
+            status.status.success(),
+            "conversion failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let text = std::fs::read_to_string(output.join("writer-sample.txt")).unwrap();
+        assert_eq!(
+            text.strip_prefix('\u{feff}')
+                .unwrap_or(&text)
+                .trim_end_matches(['\r', '\n']),
+            selected
+        );
+        assert_eq!(s.app.doc().text(), source);
+        assert!(!s.app.doc().is_dirty());
+    }
+
+    #[test]
+    fn rich_export_frozen_identity_blocks_source_renamed_during_picker() {
+        let mut s = TestDesktop::new();
+        let source = s.app.doc().path().unwrap().to_owned();
+        let original = std::fs::read(&source).unwrap();
+        let current = s.start("cpnotepad-export-tools.save-html");
+        let moved = s.root.path().join("renamed.rs");
+        let alias = s.root.path().join("alias.html");
+        std::fs::rename(&source, &moved).unwrap();
+        std::fs::hard_link(&moved, &alias).unwrap();
+        s.choose(current, vec![alias.clone()]);
+        assert_eq!(s.app.modal, Modal::None);
+        assert!(!s.app.export_tools.has_overwrite());
+        assert_eq!(std::fs::read(&alias).unwrap(), original);
+        assert_eq!(std::fs::read(&moved).unwrap(), original);
     }
 
     #[test]

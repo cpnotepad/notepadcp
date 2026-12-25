@@ -760,3 +760,97 @@ mod legacy_import_tests {
         }
     }
 }
+
+/// Validate the opened handle before a plugin text import reads its contents.
+/// Unix descriptor-relative opens already reject symlinks. macOS also checks
+/// the opened mount; Windows compares the normalized handle path to the exact
+/// selected local path, preventing an ancestor reparse substitution.
+pub fn safe_opened_plugin_file(path: &Path, file: &std::fs::File) -> bool {
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        file.metadata().is_ok_and(|meta| meta.nlink() == 1)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{
+            mem::MaybeUninit,
+            os::{fd::AsRawFd, unix::fs::MetadataExt},
+        };
+        if !file.metadata().is_ok_and(|meta| meta.nlink() == 1) {
+            return false;
+        }
+        let _ = path;
+        let mut stat = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: valid open descriptor, struct initialized only on success.
+        unsafe {
+            libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) == 0
+                && (stat.assume_init().f_flags & libc::MNT_LOCAL as u32) != 0
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::{
+            ffi::OsString,
+            os::windows::{
+                ffi::{OsStrExt, OsStringExt},
+                io::AsRawHandle,
+            },
+            path::{Component, Prefix},
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+            BY_HANDLE_FILE_INFORMATION, FILE_TYPE_DISK,
+        };
+        let handle = file.as_raw_handle();
+        if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+            return false;
+        }
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) } == 0 {
+            return false;
+        }
+        let info = unsafe { info.assume_init() };
+        if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 {
+            return false;
+        }
+        let mut buf = vec![0u16; 32768];
+        let n = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, 0) }
+            as usize;
+        if n == 0 || n >= buf.len() {
+            return false;
+        }
+        let actual = std::path::PathBuf::from(OsString::from_wide(&buf[..n]));
+        let normalize = |p: &Path| -> Option<Vec<Vec<u16>>> {
+            let mut out = Vec::new();
+            for c in p.components() {
+                match c {
+                    Component::Prefix(prefix) => match prefix.kind() {
+                        Prefix::Disk(ch) | Prefix::VerbatimDisk(ch) => {
+                            out.push(vec![u16::from(ch.to_ascii_lowercase())])
+                        }
+                        _ => return None,
+                    },
+                    Component::RootDir => {}
+                    Component::Normal(s) => out.push(
+                        s.encode_wide()
+                            .map(|u| if (65..=90).contains(&u) { u + 32 } else { u })
+                            .collect(),
+                    ),
+                    _ => return None,
+                }
+            }
+            Some(out)
+        };
+        normalize(path).is_some_and(|expected| normalize(&actual).as_ref() == Some(&expected))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = path;
+        false
+    }
+}

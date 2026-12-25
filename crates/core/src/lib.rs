@@ -5,7 +5,7 @@ mod disk;
 pub use disk::{local_watch_volume, DiskMarker};
 mod search;
 
-pub use disk::{decode, encode, same_file, CopyOverwrite, Encoding};
+pub use disk::{decode, encode, same_file, CopyOverwrite, Encoding, ProtectedExportFile};
 pub use search::SearchOptions;
 
 use std::{

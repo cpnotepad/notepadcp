@@ -290,25 +290,27 @@ impl Editor {
                     }
                     let remaining = &plugins[plugin_count..];
                     if !overflow.is_empty() || !remaining.is_empty() {
-                        let label = self.tr("更多命令", "More commands");
-                        let r = ui
-                            .button(label)
-                            .icon(IconName::ChevronsRight)
-                            .icon_only()
-                            .small()
-                            .w(h)
-                            .ghost()
-                            .aria_label(label)
-                            .tooltip(label)
-                            .response();
-                        ui.dropdown_menu(&r).children(|ui| {
-                            self.items(ui, &overflow);
-                            if !overflow.is_empty() && !remaining.is_empty() {
-                                ui.menu_separator();
-                            }
-                            for plugin in remaining {
-                                self.plugin_toolbar_menu_item(ui, plugin, skin);
-                            }
+                        ui.key("toolbar-overflow", |ui| {
+                            let label = self.tr("更多命令", "More commands");
+                            let r = ui
+                                .button(label)
+                                .icon(IconName::ChevronsRight)
+                                .icon_only()
+                                .small()
+                                .w(h)
+                                .ghost()
+                                .aria_label(label)
+                                .tooltip(label)
+                                .response();
+                            ui.dropdown_menu(&r).children(|ui| {
+                                self.items(ui, &overflow);
+                                if !overflow.is_empty() && !remaining.is_empty() {
+                                    ui.menu_separator();
+                                }
+                                for plugin in remaining {
+                                    self.plugin_toolbar_menu_item(ui, plugin, skin);
+                                }
+                            });
                         });
                     }
                 });
@@ -917,6 +919,9 @@ impl Editor {
     }
 
     pub fn panes(&mut self, ui: &mut Ui<'_>) {
+        self.sync_plugin_panel();
+        self.sync_converter_panel();
+        self.sync_json_tree_dock();
         let w = ui.window_size().0;
         let has_side = self.side != Side::None && w >= 620.;
         self.side_width = self.side_width.clamp(152., (w * 0.48).max(155.));
@@ -1003,6 +1008,9 @@ impl Editor {
             Side::Folder => self.tr("文件夹工作区", "Workspace"),
             Side::Documents => self.tr("文档列表", "Documents"),
             Side::Symbols => self.tr("函数列表", "Functions"),
+            Side::Plugin => self.tr("插件面板", "Plugin panel"),
+            Side::Converter => self.tr("转换面板", "Converter"),
+            Side::JsonTree => self.tr("JSON 树", "JSON tree"),
             Side::None => "",
         };
         ui.column()
@@ -1040,10 +1048,17 @@ impl Editor {
                         .button("×")
                         .small()
                         .ghost()
+                        .aria_label(match self.side {
+                            Side::Plugin => self.tr("关闭插件面板", "Close plugin panel"),
+                            Side::Converter => self.tr("关闭转换面板", "Close converter panel"),
+                            Side::JsonTree => self.tr("关闭 JSON 树", "Close JSON tree"),
+                            _ => self.tr("关闭侧栏", "Close sidebar"),
+                        })
                         .tooltip(self.tr("关闭", "Close"))
                         .clicked()
                     {
                         self.side = Side::None;
+                        self.editor_focus();
                     }
                 });
                 ui.separator();
@@ -1145,6 +1160,9 @@ impl Editor {
                             }
                         });
                     }
+                    Side::Plugin => self.plugin_panel_content(ui),
+                    Side::Converter => self.render_converter_panel(ui),
+                    Side::JsonTree => self.render_json_tree_dock(ui),
                     Side::None => {}
                 }
             });

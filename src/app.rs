@@ -26,6 +26,9 @@ pub enum Side {
     Folder,
     Documents,
     Symbols,
+    Plugin,
+    Converter,
+    JsonTree,
 }
 #[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Modal {
@@ -36,6 +39,8 @@ pub enum Modal {
     OpenDocuments,
     UntitledName,
     ConfirmReplaceOpen,
+    PluginReplacePreview,
+    PluginClipboardPreview,
     ConfirmSaveAs,
     ConfirmRevert,
     ConfirmExternalReload,
@@ -184,8 +189,12 @@ impl Tab {
 }
 
 pub struct Editor {
+    pub(crate) plugin_text_import: crate::plugin_text_import::TextImportState,
+    pub(crate) plugin_replace: Option<crate::plugin_document_replace::PendingReplace>,
+    pub(crate) plugin_clipboard: Option<crate::plugin_clipboard::PendingClipboard>,
     pub plugin_events: crate::plugin_events::PluginEvents,
     pub json_tools: crate::json_tools_ui::JsonToolsState,
+    pub(crate) json_tree_dock: crate::json_tools_ui::JsonTreeDock,
     pub converter_tools: crate::converter_tools_ui::ConverterState,
     pub export_tools: crate::export_tools_ui::ExportToolsState,
     pub tabs: Vec<Tab>,
@@ -217,6 +226,7 @@ pub struct Editor {
     pub search: Search,
     pub workspace: Workspace,
     pub side: Side,
+    pub(crate) active_plugin_panel: Option<crate::plugin_panels::PanelKey>,
     pub side_width: f32,
     pub drag_side: bool,
     pub flow_targets: std::collections::VecDeque<u64>,
@@ -285,7 +295,7 @@ pub struct Editor {
 impl Editor {
     pub fn open(dir: PathBuf, no_session: bool, paths: Vec<PathBuf>) -> Self {
         let mut plugins = PluginManager::new();
-        let prefs = Preferences::read(&dir);
+        let mut prefs = Preferences::read(&dir);
         let failures = if dir.is_absolute() && dir.join("plugins").exists() {
             plugins.load_dir(&dir.join("plugins"))
         } else {
@@ -299,6 +309,7 @@ impl Editor {
         for id in &prefs.disabled {
             plugins.set_enabled(id, false);
         }
+        let settings_pruned = plugins.prune_plugin_settings(&mut prefs.plugin_settings);
         let mut user_languages = crate::user_languages::UserLanguages::default();
         let language_error = user_languages.load(&dir, &mut plugins).err();
         let dark_now = prefs.theme_choices.mode == crate::theme::Mode::Dark;
@@ -340,7 +351,7 @@ impl Editor {
             dir,
             no_session,
             next_backup: now + Duration::from_secs(4),
-            changed_settings: false,
+            changed_settings: settings_pruned,
             session_key: format!(
                 "{}-{}-{}",
                 std::process::id(),
@@ -360,6 +371,7 @@ impl Editor {
             search,
             workspace: Workspace::default(),
             side: Side::None,
+            active_plugin_panel: None,
             side_width: 225.,
             drag_side: false,
             flow_targets: Default::default(),
@@ -394,7 +406,11 @@ impl Editor {
             args: String::new(),
             print_selection: false,
             json_tools: Default::default(),
+            json_tree_dock: Default::default(),
             plugin_events: Default::default(),
+            plugin_text_import: Default::default(),
+            plugin_replace: None,
+            plugin_clipboard: None,
             converter_tools: Default::default(),
             export_tools: Default::default(),
             plugin_remove: String::new(),
@@ -480,6 +496,9 @@ impl Editor {
         if index >= self.tabs.len() {
             return;
         }
+        if index != self.current {
+            self.clear_plugin_clipboard_preview();
+        }
         if let Some(groups) = &self.pane_groups {
             let id = self.tabs[index].id;
             let current = usize::from(self.right);
@@ -538,6 +557,7 @@ impl Editor {
         self.set_tab_language(language);
     }
     pub fn add_tab(&mut self, doc: Document, name: String) {
+        self.clear_plugin_clipboard_preview();
         self.next_id += 1;
         if self.pane_groups.is_none() && self.clone_visible() {
             self.secondary = None;
@@ -584,6 +604,9 @@ impl Editor {
         self.tabs[index].apply_indentation(&self.prefs, &self.plugins);
     }
     pub fn apply_settings(&mut self) {
+        self.sync_plugin_panel();
+        self.sync_converter_panel();
+        self.sync_json_tree_dock();
         for t in &mut self.tabs {
             t.apply_indentation(&self.prefs, &self.plugins);
             t.view.invalidate();

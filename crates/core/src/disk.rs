@@ -173,6 +173,23 @@ fn atomic_write(
     bytes: &[u8],
     expected: Option<blake3::Hash>,
 ) -> Result<(), CoreError> {
+    atomic_write_with_identity(path, bytes, expected, None)
+}
+fn atomic_write_with_identity(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<blake3::Hash>,
+    identity: Option<FileId>,
+) -> Result<(), CoreError> {
+    let check_identity = || {
+        if let Some(expected_id) = identity {
+            if file_id(path)? != expected_id {
+                return Err(CoreError::FileConflict(path.into()));
+            }
+        }
+        Ok(())
+    };
+    check_identity()?;
     check(path, expected)?;
     let parent = path.parent().ok_or(CoreError::NoPath)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -183,6 +200,11 @@ fn atomic_write(
     }
     tmp.as_file().sync_all()?;
     check(path, expected)?;
+    // A reviewed overwrite must still refer to the same filesystem
+    // identity after the potentially slow temporary write and hash check.
+    // No portable OS API atomically combines this check with rename; a
+    // concurrently hostile external replacement remains a limitation.
+    check_identity()?;
     let result = if expected.is_some() {
         tmp.persist(path)
     } else {
@@ -219,6 +241,60 @@ impl CopyOverwrite {
             path,
             hash,
             identity,
+        })
+    }
+}
+
+/// Host-only identity guard for an export snapshot. A later save dialog
+/// must not overwrite the original/open document via a renamed hard link,
+/// even when the corresponding editor tab has already been closed.
+#[derive(Debug)]
+pub struct ProtectedExportFile {
+    path: PathBuf,
+    original: Option<FileId>,
+    observed: Option<FileId>,
+}
+impl ProtectedExportFile {
+    pub fn conflicts(&self, target: &Path) -> Result<bool, CoreError> {
+        // A recovered path may have disappeared. Exact (and, on typically
+        // case-insensitive platforms, conservatively case-folded) equality
+        // still protects the original filename before recreating it.
+        if self.path == target {
+            return Ok(true);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.path.to_string_lossy().to_lowercase() == target.to_string_lossy().to_lowercase() {
+            return Ok(true);
+        }
+        let identity = match file_id(target) {
+            Ok(identity) => identity,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        // A recovered or unsupported file may not have a verified identity.
+        // Refuse an existing-target overwrite rather than assuming it is
+        // unrelated. This doesn't block creating a new file at a new path.
+        Ok(self.original.is_none() && self.observed.is_none()
+            || self.original == Some(identity)
+            || self.observed == Some(identity))
+    }
+}
+
+impl Document {
+    pub fn export_file_guard(&self) -> Option<ProtectedExportFile> {
+        let path = self.path.as_ref().or(self.recovery_source.as_ref())?;
+        // Attached document paths are known from an explicit Open/Save.
+        // A detached recovery path is unverified: do not probe it, let
+        // the conservative unresolved-identity guard reject overwrites.
+        let observed = if self.path.is_some() {
+            file_id(path).ok()
+        } else {
+            None
+        };
+        Some(ProtectedExportFile {
+            path: path.clone(),
+            original: self.disk_identity,
+            observed,
         })
     }
 }
@@ -688,7 +764,12 @@ impl Document {
             None => None,
         };
         let bytes = encode(self.text(), self.encoding())?;
-        atomic_write(&target, &bytes, expected)
+        atomic_write_with_identity(
+            &target,
+            &bytes,
+            expected,
+            overwrite.map(|review| review.identity),
+        )
     }
 
     /// Moves the saved file without overwriting a destination or writing dirty
@@ -710,5 +791,28 @@ impl Document {
     /// Creates a UTF-8 recovery copy without clobbering any file or changing this document's state.
     pub fn save_recovery_copy(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         atomic_write(&normalized(path.as_ref())?, self.text().as_bytes(), None)
+    }
+}
+
+#[cfg(test)]
+mod export_guard_tests {
+    use super::*;
+    #[test]
+    fn protected_export_file_remembers_renamed_source_and_hardlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.txt");
+        fs::write(&source, "private").unwrap();
+        let doc = Document::open(&source).unwrap();
+        let guard = doc.export_file_guard().unwrap();
+        drop(doc);
+        let moved = dir.path().join("moved.txt");
+        fs::rename(&source, &moved).unwrap();
+        let alias = dir.path().join("alias.txt");
+        fs::hard_link(&moved, &alias).unwrap();
+        assert!(guard.conflicts(&source).unwrap());
+        assert!(guard.conflicts(&alias).unwrap());
+        assert!(guard.conflicts(&moved).unwrap());
+        assert!(!guard.conflicts(&dir.path().join("brand-new.txt")).unwrap());
+        assert_eq!(fs::read_to_string(alias).unwrap(), "private");
     }
 }

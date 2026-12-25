@@ -2,10 +2,11 @@
 //! Explicit local JSON imports and explicitly entered HTTPS batches.
 //! Paths are native PathBufs rather than tokenized text. Imported values retain
 //! source order and are collected as a JSON array (no implicit array flattening).
+pub(super) mod lexical;
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::Read,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -25,7 +26,7 @@ fn plain_absolute(path: &Path) -> bool {
         && !path.components().any(|c| c == Component::ParentDir)
         && path.components().count() <= 128
 }
-fn regular_file(path: &Path) -> Result<File, String> {
+pub(super) fn regular_file(path: &Path) -> Result<File, String> {
     if !plain_absolute(path) || !notepadcp_platform::safe_plugin_file(path) {
         return Err(
             "Only local regular files without symbolic links or special paths are allowed".into(),
@@ -156,66 +157,43 @@ fn open_unix(path: &Path, directory: bool) -> Result<File, String> {
     Ok(file)
 }
 
-fn structure(v: &Value, depth: usize, left: &mut usize) -> Result<(), String> {
-    if depth > 64 || *left == 0 {
-        return Err("JSON structure exceeds import limits".into());
-    }
-    *left -= 1;
-    match v {
-        Value::Array(a) => {
-            for x in a {
-                structure(x, depth + 1, left)?
-            }
-        }
-        Value::Object(m) => {
-            for x in m.values() {
-                structure(x, depth + 1, left)?
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-struct CountWriter {
-    left: usize,
-}
-impl Write for CountWriter {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.left = self
-            .left
-            .checked_sub(b.len())
-            .ok_or_else(|| io::Error::other("JSON output exceeds import limit"))?;
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 struct Batch {
-    values: Vec<Value>,
+    output: String,
+    count: usize,
+    wrap: bool,
     bytes_left: usize,
     nodes_left: usize,
-    output_left: usize,
 }
 impl Batch {
-    fn new() -> Self {
+    fn new(wrap: bool) -> Self {
         Self {
-            values: vec![],
+            output: if wrap { "[".into() } else { String::new() },
+            count: 0,
+            wrap,
             bytes_left: MAX_BYTES,
             nodes_left: MAX_NODES,
-            output_left: MAX_BYTES - 2,
         }
     }
-    fn push(&mut self, v: Value) -> Result<(), String> {
-        structure(&v, 1, &mut self.nodes_left)?;
-        let mut writer = CountWriter {
-            left: self
-                .output_left
-                .saturating_sub(usize::from(!self.values.is_empty())),
-        };
-        serde_json::to_writer(&mut writer, &v).map_err(|_| "Combined JSON output exceeds 1 MiB")?;
-        self.output_left = writer.left;
-        self.values.push(v);
+    fn push(&mut self, data: &[u8]) -> Result<(), String> {
+        self.bytes_left = self
+            .bytes_left
+            .checked_sub(data.len())
+            .ok_or("Combined input exceeds 1 MiB")?;
+        if self.wrap {
+            lexical::append(
+                &mut self.output,
+                if self.count == 0 { "\n  " } else { ",\n  " },
+            )?;
+        } else if self.count != 0 {
+            return Err("Expected a single JSON response".into());
+        }
+        lexical::format_into(
+            data,
+            &mut self.output,
+            usize::from(self.wrap),
+            &mut self.nodes_left,
+        )?;
+        self.count += 1;
         Ok(())
     }
     fn read_path(&mut self, path: &Path) -> Result<(), String> {
@@ -232,30 +210,52 @@ impl Batch {
         file.take(self.bytes_left as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "Could not read local file")?;
-        self.bytes_left = self
-            .bytes_left
-            .checked_sub(bytes.len())
-            .ok_or("Combined input exceeds 1 MiB")?;
-        let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-        let v = serde_json::from_slice(data)
-            .map_err(|e| format!("Invalid JSON at line {}, column {}", e.line(), e.column()))?;
-        self.push(v)
+        self.push(&bytes)
     }
-    fn finish(self) -> Value {
-        Value::Array(self.values)
+    fn finish(mut self) -> Result<String, String> {
+        if self.wrap {
+            lexical::append(&mut self.output, if self.count == 0 { "]" } else { "\n]" })?;
+        }
+        Ok(self.output)
     }
 }
-pub fn from_paths(paths: &[PathBuf]) -> Result<Value, String> {
+/// Import selected files into a lexically faithful array of original JSON values.
+pub fn from_paths_lexical(paths: &[PathBuf]) -> Result<String, String> {
     if paths.is_empty() || paths.len() > MAX_FILES {
         return Err("Select 1 to 32 local JSON files".into());
     }
-    let mut batch = Batch::new();
+    let mut batch = Batch::new(true);
     for (i, path) in paths.iter().enumerate() {
         batch
             .read_path(path)
             .map_err(|e| format!("File {}: {e}", i + 1))?;
     }
-    Ok(batch.finish())
+    batch.finish()
+}
+/// Read one safe local file as its original root value for lexical consumers
+/// such as schema validation. No unbounded read or alternate filesystem route.
+pub fn read_one_lexical(path: &Path) -> Result<String, String> {
+    let mut batch = Batch::new(false);
+    batch.read_path(path)?;
+    batch.finish()
+}
+/// Semantic compatibility API for callers which explicitly need serde Value.
+/// Do not use for document output, since Value cannot retain duplicate members.
+pub fn from_paths(paths: &[PathBuf]) -> Result<Value, String> {
+    semantic(&from_paths_lexical(paths)?)
+}
+fn semantic(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| {
+        format!(
+            "JSON value cannot be represented at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
+}
+/// Validate and format a strict JSON response as one value (no array wrapper).
+pub(crate) fn format_single_response(data: &[u8]) -> Result<String, String> {
+    lexical::format_single(data)
 }
 
 fn scan_directory(
@@ -359,7 +359,7 @@ fn scan_directory(
     }
     Ok(())
 }
-pub fn from_folder(path: &Path, glob: &str, recursive: bool) -> Result<Value, String> {
+pub fn from_folder_lexical(path: &Path, glob: &str, recursive: bool) -> Result<String, String> {
     // Validate even if the directory has no files.
     crate::json_schema_tools::filename_matches(glob, "sample.json")?;
     let mut expression = String::from(r"\A");
@@ -383,19 +383,23 @@ pub fn from_folder(path: &Path, glob: &str, recursive: bool) -> Result<Value, St
     if paths.is_empty() {
         return Err("No matching local JSON files found".into());
     }
-    from_paths(&paths)
+    from_paths_lexical(&paths)
+}
+pub fn from_folder(path: &Path, glob: &str, recursive: bool) -> Result<Value, String> {
+    semantic(&from_folder_lexical(path, glob, recursive)?)
 }
 
 fn urls_with(
     urls: &[String],
     cancelled: &AtomicBool,
-    mut fetch: impl FnMut(&str) -> Result<Value, String>,
+    wrap: bool,
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
     mut elapsed: impl FnMut() -> Duration,
-) -> Result<Value, String> {
+) -> Result<String, String> {
     if urls.is_empty() || urls.len() > MAX_URLS {
         return Err("Enter 1 to 8 public HTTPS JSON URLs".into());
     }
-    let mut batch = Batch::new();
+    let mut batch = Batch::new(wrap);
     for (i, url) in urls.iter().enumerate() {
         if cancelled.load(Ordering::Acquire) {
             return Err("JSON import cancelled".into());
@@ -405,8 +409,18 @@ fn urls_with(
         if elapsed().saturating_add(REQUEST_TIME) > BATCH_TIME {
             return Err("JSON import exceeded its batch time limit".into());
         }
-        let value =
-            fetch(url).map_err(|_| format!("URL {}: Could not fetch public JSON", i + 1))?;
+        let value = fetch(url).map_err(|error| {
+            // Preserve explicit fixed limit/format failures without exposing
+            // arbitrary connector messages, endpoint URLs or response data.
+            match error.as_str() {
+                "JSON response exceeds 1 MiB"
+                | "Invalid or oversized JSON response"
+                | "Only uncompressed HTTP 200 JSON responses are supported" => {
+                    format!("URL {}: {error}", i + 1)
+                }
+                _ => format!("URL {}: Could not fetch public JSON", i + 1),
+            }
+        })?;
         if cancelled.load(Ordering::Acquire) {
             return Err("JSON import cancelled".into());
         }
@@ -414,12 +428,19 @@ fn urls_with(
             return Err("JSON import exceeded its batch time limit".into());
         }
         batch
-            .push(value)
+            .push(&value)
             .map_err(|e| format!("URL {}: {e}", i + 1))?;
     }
-    Ok(batch.finish())
+    let result = batch.finish()?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("JSON import cancelled".into());
+    }
+    if elapsed() > BATCH_TIME {
+        return Err("JSON import exceeded its batch time limit".into());
+    }
+    Ok(result)
 }
-pub fn from_urls(urls: &[String], cancelled: &AtomicBool) -> Result<Value, String> {
+fn from_urls_inner(urls: &[String], cancelled: &AtomicBool, wrap: bool) -> Result<String, String> {
     if urls.is_empty() || urls.len() > MAX_URLS {
         return Err("Enter 1 to 8 public HTTPS JSON URLs".into());
     }
@@ -428,9 +449,18 @@ pub fn from_urls(urls: &[String], cancelled: &AtomicBool) -> Result<Value, Strin
             .map_err(|_| format!("URL {}: Invalid public HTTPS URL", i + 1))?;
     }
     let start = Instant::now();
-    urls_with(urls, cancelled, crate::json_https::fetch, || {
+    urls_with(urls, cancelled, wrap, crate::json_https::fetch_raw, || {
         start.elapsed()
     })
+}
+/// UI import: one endpoint yields its original root value, multiple endpoints
+/// yield an ordered array. Files always use an array.
+pub fn from_urls_lexical(urls: &[String], cancelled: &AtomicBool) -> Result<String, String> {
+    from_urls_inner(urls, cancelled, urls.len() != 1)
+}
+/// Legacy semantic API retaining the historical array wrapper for one endpoint.
+pub fn from_urls(urls: &[String], cancelled: &AtomicBool) -> Result<Value, String> {
+    semantic(&from_urls_inner(urls, cancelled, true)?)
 }
 
 #[cfg(test)]
@@ -515,22 +545,24 @@ mod tests {
         let result = urls_with(
             &urls,
             &cancelled,
+            true,
             |_| {
                 calls.set(calls.get() + 1);
-                Ok(json!(calls.get()))
+                Ok(calls.get().to_string().into_bytes())
             },
             || Duration::ZERO,
         )
         .unwrap();
-        assert_eq!(result, json!([1, 2]));
+        assert_eq!(semantic(&result).unwrap(), json!([1, 2]));
         calls.set(0);
         assert!(urls_with(
             &urls,
             &cancelled,
+            true,
             |_| {
                 calls.set(calls.get() + 1);
                 cancelled.store(true, Ordering::Release);
-                Ok(json!(1))
+                Ok(b"1".to_vec())
             },
             || Duration::ZERO
         )
@@ -541,9 +573,10 @@ mod tests {
         let error = urls_with(
             &urls,
             &cancelled,
+            true,
             |_| {
                 calls.set(calls.get() + 1);
-                Ok(json!(1))
+                Ok(b"1".to_vec())
             },
             || Duration::from_secs(19),
         )
@@ -552,10 +585,127 @@ mod tests {
         let err = urls_with(
             &urls,
             &cancelled,
+            true,
             |_| Err("sensitive URL".into()),
             || Duration::ZERO,
         )
         .unwrap_err();
         assert_eq!(err, "URL 1: Could not fetch public JSON");
+        let limit = urls_with(
+            &urls,
+            &cancelled,
+            true,
+            |_| Err("JSON response exceeds 1 MiB".into()),
+            || Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(limit, "URL 1: JSON response exceeds 1 MiB");
+    }
+}
+
+#[cfg(test)]
+mod lexical_acceptance {
+    use super::*;
+    #[test]
+    fn lexical_files_and_folder_keep_duplicates_number_and_escape_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let a = root.join("中 文; a.json");
+        let b = root.join("b.json");
+        let one = r#"{"z":-0,"a":123456789012345678901234567890,"z":1.0e+999,"s":"\u0061\/"}"#;
+        let two = r#"[0.00E-0003,{"a":"first","a":"second"}]"#;
+        std::fs::write(&a, format!("\u{feff}{one}")).unwrap();
+        std::fs::write(&b, two).unwrap();
+        assert_eq!(
+            read_one_lexical(&a).unwrap(),
+            lexical::format_single(one.as_bytes()).unwrap()
+        );
+        let result = from_paths_lexical(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(
+            result,
+            r#"[
+  {
+    "z": -0,
+    "a": 123456789012345678901234567890,
+    "z": 1.0e+999,
+    "s": "\u0061\/"
+  },
+  [
+    0.00E-0003,
+    {
+      "a": "first",
+      "a": "second"
+    }
+  ]
+]"#
+        );
+        let folder = from_folder_lexical(&root, "*.json", false).unwrap();
+        let mut sorted = vec![a.clone(), b.clone()];
+        sorted.sort();
+        assert_eq!(folder, from_paths_lexical(&sorted).unwrap());
+        std::fs::write(&b, br#"[1,]"#).unwrap();
+        assert!(from_paths_lexical(&[a, b]).unwrap_err().contains("File 2"));
+    }
+    #[test]
+    fn canned_url_bodies_keep_single_and_batch_shapes_and_reject_partial_results() {
+        let one = r#"{"x":-0,"x":99999999999999999999999999,"q":"\u0061","n":1e1000}"#;
+        let two = r#"[0.000E-2,true]"#;
+        let urls = ["https://example.org/a", "https://example.org/b"].map(str::to_owned);
+        let cancel = AtomicBool::new(false);
+        let single = urls_with(
+            &urls[..1],
+            &cancel,
+            false,
+            |_| Ok(one.as_bytes().to_vec()),
+            || Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(single, lexical::format_single(one.as_bytes()).unwrap());
+        assert!(single.starts_with('{'));
+        let list = urls_with(
+            &urls,
+            &cancel,
+            true,
+            |url| {
+                Ok(if url.ends_with("/a") { one } else { two }
+                    .as_bytes()
+                    .to_vec())
+            },
+            || Duration::ZERO,
+        )
+        .unwrap();
+        assert!(list.starts_with("[\n  {") && list.ends_with("  ]\n]"));
+        assert_eq!(list.matches("\"x\":").count(), 2);
+        assert!(
+            list.contains("1e1000") && list.contains(r#""\u0061""#) && list.contains("0.000E-2")
+        );
+        let error = urls_with(
+            &urls,
+            &cancel,
+            true,
+            |url| {
+                if url.ends_with("/a") {
+                    Ok(one.as_bytes().to_vec())
+                } else {
+                    Ok(b"{secret-invalid".to_vec())
+                }
+            },
+            || Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("URL 2") && !error.contains("secret") && !error.contains("example.org")
+        );
+        // Per-response caps are not sufficient: aggregate source bytes include
+        // whitespace and BOM, even though formatting can shrink them.
+        let oversized = urls_with(
+            &urls,
+            &cancel,
+            true,
+            |_| Ok(format!("1{}", " ".repeat(MAX_BYTES / 2)).into_bytes()),
+            || Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(oversized.contains("Combined input"));
     }
 }

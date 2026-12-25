@@ -104,6 +104,8 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::UntitledName => ("重命名标签", "Rename Tab"),
         Modal::OpenDocuments => ("已打开的文档", "Open Documents"),
         Modal::ConfirmReplaceOpen => ("替换已打开的文档？", "Replace in open documents?"),
+        Modal::PluginReplacePreview => ("预览插件替换", "Preview plugin replacement"),
+        Modal::PluginClipboardPreview => ("预览插件剪贴板内容", "Preview plugin clipboard text"),
         Modal::ConfirmSaveAs => ("覆盖文件？", "Replace existing file?"),
         Modal::ConfirmRevert => ("重新载入文件？", "Reload from disk?"),
         Modal::ConfirmExternalReload => ("磁盘文件已变化", "File changed on disk"),
@@ -138,6 +140,12 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
 impl Editor {
     pub fn dialogs(&mut self, ui: &mut Ui<'_>) {
         let mode = self.modal;
+        if mode != Modal::PluginClipboardPreview || !self.plugin_clipboard_valid() {
+            self.clear_plugin_clipboard_preview();
+        }
+        if mode != Modal::PluginReplacePreview {
+            self.plugin_replace = None;
+        }
         if mode == Modal::None {
             if ui.is_dialog_open(DIALOG) {
                 ui.close_dialog(DIALOG);
@@ -174,6 +182,8 @@ impl Editor {
                 | Modal::Plugins
                 | Modal::JsonTools
                 | Modal::ConverterTools
+                | Modal::PluginReplacePreview
+                | Modal::PluginClipboardPreview
         );
         let dialog_width = (ui.window_size().0 - 48.).clamp(250., 660.);
         let dialog = if mode == Modal::About {
@@ -189,6 +199,19 @@ impl Editor {
         let result = dialog.children(|ui| {
             ui.column().gap(gap).w_fill().children(|ui| match mode {
                 Modal::None => Action::Wait,
+                Modal::PluginClipboardPreview => {
+                    if self.plugin_clipboard.is_none(){
+                        ui.text(tr("选区、文档或授权已变化；请重新调用插件。未请求写入剪贴板。","Selection, document or approval changed; invoke the plugin again. No clipboard write requested.")).w_fill();
+                        return dismiss_button(ui,cancel);
+                    }
+                    self.plugin_clipboard_preview(ui);
+                    footer(ui,cancel,tr("复制到系统剪贴板","Copy to system clipboard"),self.plugin_clipboard_valid(),false)
+                }
+                Modal::PluginReplacePreview => {
+                    if self.plugin_replace.is_none(){return Action::Cancel;}
+                    self.plugin_replace_preview(ui);
+                    footer(ui,cancel,tr("应用", "Apply"),self.plugin_replace_valid(),true)
+                }
                 Modal::ConfirmReplaceOpen => {
                     let Some(plan) = &self.pending_replace_open else { return Action::Cancel; };
                     ui.text(if english {
@@ -254,17 +277,50 @@ impl Editor {
                         "themes"=>tr("主题配色","Theme palettes"),
                         "syntax"=>tr("词法高亮","Syntax highlighting"),
                         "commands"=>tr("显式调用的选区命令","Explicit selection commands"),
+                        "events"=>tr("需另行同意的事件计数","Event counts (separate consent)"),
+                        "document_replace"=>tr("预览确认的当前文档替换","Preview-confirmed active document replacement"),
+                        "document_search"=>tr("当前文档有界查找与选区","Bounded active document search and selection"),
+                        "document_context"=>tr("当前文档只读上下文","Read-only active document context"),
+                        "panels"=>tr("宿主渲染的停靠面板","Host-rendered docked panels"),
+                        "file_import"=>tr("主动选择 UTF-8 文本","Explicit native-picked UTF-8 text"),
+                        "file_export"=>tr("主动另存 UTF-8 文本","Explicit UTF-8 text export"),
+                        "clipboard_write"=>tr("预览确认后写入系统剪贴板","Preview-confirmed system clipboard write"),
+                        "plugin_settings"=>tr("本插件的本地配置","This plugin's local settings"),
                         _=>tr("不支持的能力","Unsupported"),
                     }).collect::<Vec<_>>().join(" · ");
                     stat(ui,tr("能力","Capabilities"),roles);
                     if info.command_count>0 {stat(ui,tr("命令","Commands"),info.command_count);}
                     if info.exports_document {ui.text(tr("导出命令读取选区，未选中时读取当前文档；结果打开独立未保存标签，不修改原文档。","Export commands read the selection or current document when none is selected. Results open in a new unsaved tab; the original is unchanged.")).text_sm().muted();}
+                    if info.permissions.contains("document_replace") {
+                        ui.text(tr("仅主动调用时预览当前文档固定文字替换；必须另行点击应用，最多 256 KiB 范围、2048 处匹配、1 MiB 输出；不会保存文件。","Explicit invocation previews fixed literal replacement in the current document. Apply must be clicked separately; max 256 KiB scope, 2048 matches and 1 MiB output. Never saves files.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("document_search") {
+                        ui.text(tr("仅主动调用时在当前文档或声明选区中查找，最多 256 KiB、2048 个匹配；只改变选区，不编辑正文。","Only explicit invocation searches the active document or declared selection, at most 256 KiB and 2048 matches. Changes selections only, never edits content.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("document_context") {
+                        ui.text(tr("仅主动调用时提供清单声明的当前行、选区或全文（最多 256 KiB），或不含文件名/路径/正文的文档元数据。结果只显示状态或新标签。","Explicit invocation alone supplies the declared current line, selection or document (up to 256 KiB), or metadata without filename, path or contents. Results appear only in status or a new tab.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("panels") {
+                        ui.text(tr("面板仅显示静态内容和显式命令按钮，不会自动执行、读取文档或打开网页。","Panels show static content and explicit command buttons; they do not execute, read documents or open web pages automatically.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("file_import") {
+                        ui.text(tr("仅主动执行并通过系统打开对话框选择单个本地 UTF-8 .txt（最多 256 KiB）时，内容才交给此本地插件转换。不会提供路径，不保存、不上传、不修改原文档。","Only after explicit invocation and selecting one local UTF-8 .txt in the native open dialog (up to 256 KiB) are its contents supplied to this local plugin. No path disclosure, save, upload, or source modification.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("clipboard_write") {
+                        ui.text(tr("仅主动调用一个非空连续选区（最多 256 KiB），结果最多 1 MiB，另行预览并确认才请求复制。插件不能读取或监听剪贴板；系统剪贴板历史可能跨设备同步。","Explicit invocation transforms one nonempty selection (up to 256 KiB); result up to 1 MiB, with separate preview and confirmation before copying. Plugin cannot read or monitor the clipboard; system clipboard history may sync across devices.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("file_export") {
+                        ui.text(tr("仅主动执行时转换一个明确选区（最多 256 KiB），另存新 .txt 文件（最多 1 MiB）。由系统保存对话框选路径，不允许覆盖；插件不能读取文件或获知保存路径。","Explicit invocation converts one selected range (up to 256 KiB) and saves a new .txt file (up to 1 MiB) through the system picker. Never overwrites. The plugin cannot read files or learn the destination.")).text_sm().muted();
+                    }
+                    if info.permissions.contains("plugin_settings") {
+                        ui.text(tr("设置仅含布尔值、有限枚举和小整数，由你在插件管理中修改或重置。只有主动调用声明设置输入的命令时，才提供本插件设置的 JSON；不含正文、路径或其他插件设置，不会自动运行。","Settings are booleans, bounded enums and small integers you edit or reset in Plugins Admin. Only an explicit settings-input command receives its own settings JSON; no document text, path or other plugin settings, and no automatic execution.")).text_sm().muted();
+                    }
                     if info.executes_wasm {
-                        ui.text(tr("选区内容仅在你主动调用该命令时交给隔离的 WebAssembly。无文件、网络、进程权限，不会自动执行。","Only explicit invocation sends selected text to isolated WebAssembly. No file, network, or process access; never runs automatically.")).muted().text_sm();
-                        ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();
+                        ui.text(tr("仅当你主动调用命令时，隔离的 WebAssembly 才会收到该命令声明的输入。它不能直接访问文件、网络或进程，也不会自动执行。","Only explicit invocation sends the command’s declared input to isolated WebAssembly. No direct file, network, or process access; never runs automatically.")).muted().text_sm();
                     }else{
                         ui.text(tr("这是数据清单，不包含可执行插件代码。","This is a data manifest and includes no executable plugin code.")).muted().text_sm();
                     }
+                    if info.requires_approval() {ui.text(format!("BLAKE3  {}",info.fingerprint)).mono().text_sm().truncate().w_fill();}
                     footer(ui,cancel,if review.updating(){tr("允许并更新","Approve and update")}else if review.installing(){tr("允许并安装","Approve and install")}else{tr("允许并启用","Approve and enable")},true,false)
                 }
                 Modal::ConfirmPlugin => {
@@ -546,6 +602,12 @@ impl Editor {
             self.untitled_name_target = None;
             self.untitled_name_input.clear();
         }
+        if mode == Modal::PluginReplacePreview {
+            self.plugin_replace = None;
+        }
+        if mode == Modal::PluginClipboardPreview {
+            self.clear_plugin_clipboard_preview();
+        }
         if mode == Modal::ConfirmReplaceOpen {
             self.pending_replace_open = None;
         }
@@ -734,6 +796,14 @@ impl Editor {
                             "Column limit exceeded. Document unchanged.",
                         ));
                     }
+                }
+                Modal::PluginClipboardPreview => {
+                    self.confirm_plugin_clipboard(ui);
+                    close(self, ui);
+                }
+                Modal::PluginReplacePreview => {
+                    self.apply_plugin_replace();
+                    close(self, ui);
                 }
                 Modal::ConfirmReplaceOpen => {
                     close(self, ui);
@@ -1317,6 +1387,20 @@ impl Editor {
                 ))
                 .text_sm()
                 .muted();
+                if !info.builtin
+                    && info.requires_approval()
+                    && !info.needs_approval
+                    && ui
+                        .button(tr("撤销权限并停用", "Revoke permissions and disable"))
+                        .outline()
+                        .small()
+                        .clicked()
+                {
+                    self.revoke_plugin_approval(&info.id, &info.fingerprint);
+                }
+                if info.permissions.contains("plugin_settings") {
+                    self.plugin_settings_ui(ui, &info.id);
+                }
                 if info.builtin {
                     ui.text(tr(
                         "随软件内置，不可卸载",

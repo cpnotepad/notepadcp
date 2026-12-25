@@ -1,0 +1,31 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "sample-settings",
+  "name": "Sample Plugin Settings",
+  "version": "1.0.0",
+  "permissions": ["commands", "plugin_settings"],
+  "settings": [
+    {"id": "enabled", "label": "Enable sample option", "type": "boolean", "default": true},
+    {"id": "mode", "label": "Output mode", "type": "enum", "options": [
+      {"id": "brief", "label": "Brief"},
+      {"id": "detailed", "label": "Detailed"}
+    ], "default": "brief"},
+    {"id": "count", "label": "Repeat count", "type": "integer", "min": 1, "max": 8, "default": 2}
+  ],
+  "commands": [
+    {
+      "id": "sample-settings.report",
+      "name": "Show my settings",
+      "input": "plugin_settings",
+      "output": "new_document",
+      "action": {"op": "wrap", "before": "", "after": ""}
+    },
+    {
+      "id": "sample-settings.status",
+      "name": "Status from my settings",
+      "input": "plugin_settings",
+      "output": "status",
+      "action": {"op": "json_compact"}
+    }
+  ]
+}

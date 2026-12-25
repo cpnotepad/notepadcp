@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
+mod clipboard_write;
 mod commands;
+pub use clipboard_write::ClipboardAuthorization;
+mod document_replace;
+mod document_search;
+pub use document_replace::{ReplaceAuthorization, ReplacePlan};
+pub use document_search::{SearchScope, MAX_DOCUMENT_MATCHES};
 mod events;
+mod file_import;
 pub use events::DocumentEvent;
+pub use file_import::{read_picked_text, PickedTextAuthorization};
 pub mod json_https;
 pub mod json_import;
 pub mod json_schema_tools;
@@ -12,12 +20,20 @@ pub mod market;
 pub mod mime_converter;
 mod theme;
 pub use theme::{Palette, Theme};
+mod panels;
 mod portable;
+mod settings;
 use commands::TextCommand;
 pub use commands::{
-    CommandInfo, CommandOutput, ContextMenu, PluginToolbarButton, MAX_COMMAND_OUTPUT,
+    CommandInfo, CommandInput, CommandOutput, ContextMenu, PluginToolbarButton, MAX_COMMAND_INPUT,
+    MAX_COMMAND_OUTPUT,
 };
+pub use panels::{PanelSpec, PluginPanel};
 use serde::{Deserialize, Serialize};
+pub use settings::{
+    PluginSettingOption, PluginSettingSpec, PluginSettingValue, PluginSettingsStore,
+    PluginSettingsView, MAX_SETTINGS,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -26,6 +42,15 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
+
+// Delayed foreground UI actions carry this generation in addition to their
+// command ID and exact reviewed bytes. Recreating a manager or reapproving
+// identical bytes cannot resurrect an old picker, preview, or dock action.
+fn next_approval_epoch() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 pub const MAX_HIGHLIGHT_BYTES: usize = 2 * 1024 * 1024;
@@ -180,6 +205,10 @@ struct Manifest {
     languages: Vec<Language>,
     #[serde(default)]
     commands: Vec<TextCommand>,
+    #[serde(default)]
+    panels: Vec<PanelSpec>,
+    #[serde(default)]
+    settings: Vec<PluginSettingSpec>,
     #[serde(default, deserialize_with = "string_when_present")]
     wasm_hex: Option<String>,
     #[serde(skip)]
@@ -275,6 +304,26 @@ impl Manifest {
             (!m.languages.is_empty()).then_some("syntax"),
             (!m.commands.is_empty()).then_some("commands"),
             (!m.events.is_empty()).then_some("events"),
+            m.commands
+                .iter()
+                .any(|c| c.input.is_document_context())
+                .then_some("document_context"),
+            (m.commands.iter().any(|c| c.search_spec().is_some())).then_some("document_search"),
+            (m.commands.iter().any(|c| c.replace_spec().is_some())).then_some("document_replace"),
+            (!m.panels.is_empty()).then_some("panels"),
+            (!m.settings.is_empty()).then_some("plugin_settings"),
+            m.commands
+                .iter()
+                .any(|c| c.input == CommandInput::PickedText)
+                .then_some("file_import"),
+            m.commands
+                .iter()
+                .any(|c| c.output == CommandOutput::SaveTextFile)
+                .then_some("file_export"),
+            m.commands
+                .iter()
+                .any(|c| c.output == CommandOutput::CopyText)
+                .then_some("clipboard_write"),
         ]
         .into_iter()
         .flatten()
@@ -283,7 +332,62 @@ impl Manifest {
         let declared: BTreeSet<_> = m.permissions.iter().cloned().collect();
         if required.is_empty() || required != declared || declared.len() != m.permissions.len() {
             return Err(error(
-                "permissions must exactly match contributions, without duplicates: themes, syntax, commands, events",
+                "permissions must exactly match contributions, without duplicates: themes, syntax, commands, events, panels, document_context, file_export, document_search, document_replace, plugin_settings, file_import, clipboard_write",
+            ));
+        }
+        if required.contains("file_export") && required.contains("document_context") {
+            return Err(error(
+                "file_export cannot be combined with document_context",
+            ));
+        }
+
+        if required.contains("file_export") && required.contains("plugin_settings") {
+            return Err(error("file_export cannot be combined with plugin_settings"));
+        }
+        if required.contains("file_import")
+            && file_import::INCOMPATIBLE_IMPORT_PERMISSIONS
+                .iter()
+                .any(|p| required.contains(*p))
+        {
+            return Err(error("file_import cannot be combined with file_export, clipboard_write, document context, settings, search or replacement"));
+        }
+        // Clipboard output must never be combined with an input or capability
+        // able to obtain other documents, files, settings or background events.
+        // Only inert palettes/lexers alongside explicit selection commands remain.
+        if required.contains("clipboard_write")
+            && required.iter().any(|p| {
+                !matches!(
+                    p.as_str(),
+                    "clipboard_write" | "commands" | "themes" | "syntax"
+                )
+            })
+        {
+            return Err(error("clipboard_write cannot be combined with file/context/settings/events/panel/search/replace permissions"));
+        }
+        if required.contains("clipboard_write")
+            && m.commands
+                .iter()
+                .any(|c| c.output != CommandOutput::CopyText || c.input != CommandInput::Selection)
+        {
+            return Err(error(
+                "clipboard_write packages require selection-only copy_text commands",
+            ));
+        }
+        settings::validate(&m.settings)?;
+        if m.settings.is_empty()
+            && m.commands
+                .iter()
+                .any(|c| c.input == CommandInput::PluginSettings)
+        {
+            return Err(error("settings command requires declared plugin settings"));
+        }
+        // The optional first-party JSON package may only gain capabilities
+        // through its own exact reviewed bytes, not a local lookalike with
+        // the same ID. Bundled plugin IDs are already protected by check_add.
+        if !m.settings.is_empty() && m.id == "cpnotepad-json-tools" && bytes != REVIEWED_JSON_TOOLS
+        {
+            return Err(error(
+                "the reviewed JSON Tools package owns its settings namespace",
             ));
         }
         if m.themes.len() > 32 || m.languages.len() > 64 || m.commands.len() > 32 {
@@ -361,6 +465,7 @@ impl Manifest {
             }
             command.validate()?;
         }
+        panels::validate(&m.id, &m.name, &m.panels, &m.commands)?;
         let exports = || m.commands.iter().filter_map(TextCommand::wasm_export);
         match (m.wasm_hex.take(), exports().next().is_some()) {
             (Some(hex), true) => m.portable = Some(portable::Portable::new(&hex, exports())?),
@@ -371,6 +476,22 @@ impl Manifest {
         Ok(m)
     }
 
+    fn requires_approval(&self) -> bool {
+        self.executes_wasm()
+            || !self.panels.is_empty()
+            || !self.settings.is_empty()
+            || self.permissions.iter().any(|p| {
+                matches!(
+                    p.as_str(),
+                    "document_context"
+                        | "file_export"
+                        | "document_search"
+                        | "document_replace"
+                        | "file_import"
+                        | "clipboard_write"
+                )
+            })
+    }
     fn executes_wasm(&self) -> bool {
         self.portable.is_some()
     }
@@ -416,6 +537,17 @@ impl PluginInstall {
     }
 }
 impl PluginInfo {
+    pub fn requires_approval(&self) -> bool {
+        self.executes_wasm
+            || self.permissions.contains("document_context")
+            || self.permissions.contains("panels")
+            || self.permissions.contains("file_export")
+            || self.permissions.contains("file_import")
+            || self.permissions.contains("clipboard_write")
+            || self.permissions.contains("plugin_settings")
+            || self.permissions.contains("document_search")
+            || self.permissions.contains("document_replace")
+    }
     fn from_manifest(
         manifest: &Manifest,
         fingerprint: String,
@@ -443,7 +575,7 @@ impl PluginInfo {
                 .commands
                 .iter()
                 .any(|c| c.output == CommandOutput::NewDocument),
-            needs_approval: manifest.executes_wasm() && !approved,
+            needs_approval: manifest.requires_approval() && !approved,
         }
     }
 }
@@ -460,6 +592,7 @@ pub struct LanguageInfo<'a> {
 }
 pub struct PluginManager {
     event_grants: events::EventGrants,
+    approval_epoch: u64,
     plugins: BTreeMap<String, Entry>,
     user_languages: Vec<UserLanguageEntry>,
 }
@@ -470,6 +603,12 @@ impl Default for PluginManager {
 }
 
 impl PluginManager {
+    /// Foreground authorization identity; invalidated by any package losing
+    /// authority, including replacement or removal. It is not persisted.
+    pub fn approval_epoch(&self) -> u64 {
+        self.approval_epoch
+    }
+
     pub fn new() -> Self {
         let mut plugins = BTreeMap::new();
         for text in OFFICIAL {
@@ -490,8 +629,15 @@ impl PluginManager {
         Self {
             plugins,
             event_grants: Default::default(),
+            approval_epoch: next_approval_epoch(),
             user_languages: Vec::new(),
         }
+    }
+    /// Version of the locally loaded package, never an available catalog update.
+    pub fn installed_version(&self, id: &str) -> Option<&str> {
+        self.plugins
+            .get(id)
+            .map(|entry| entry.manifest.version.as_str())
     }
     pub fn plugins(&self) -> impl Iterator<Item = PluginInfo> + '_ {
         self.plugins.values().map(|e| {
@@ -505,16 +651,35 @@ impl PluginManager {
             )
         })
     }
-    /// Mark an existing Wasm plugin approved only if its loaded bytes match the
+    /// Mark an existing review-required plugin approved only if its loaded bytes match the
     /// caller's trusted stored review record. This does not enable the plugin.
     pub fn approve_existing(&mut self, id: &str, fingerprint: &str) -> bool {
         let Some(e) = self.plugins.get_mut(id) else {
             return false;
         };
-        if !e.manifest.executes_wasm() || e.fingerprint != fingerprint {
+        if !e.manifest.requires_approval() || e.fingerprint != fingerprint {
             return false;
         }
         e.approved = true;
+        true
+    }
+    /// Revoke the exact, external package reviewed by the user. Do not allow a
+    /// stale details dialog to revoke a replacement, or disable a protected built-in.
+    pub fn revoke_approval(&mut self, id: &str, fingerprint: &str) -> bool {
+        let Some(entry) = self.plugins.get_mut(id) else {
+            return false;
+        };
+        if entry.file.is_none()
+            || !entry.approved
+            || !entry.manifest.requires_approval()
+            || entry.fingerprint != fingerprint
+        {
+            return false;
+        }
+        entry.enabled = false;
+        entry.approved = false;
+        self.approval_epoch = next_approval_epoch();
+        self.revoke_events(id);
         true
     }
     pub fn themes(&self) -> impl Iterator<Item = &Theme> {
@@ -535,6 +700,7 @@ impl PluginManager {
                     plugin_id: &e.manifest.id,
                     plugin_name: &e.manifest.name,
                     output: cmd.output,
+                    input: cmd.input,
                     json_transform: cmd.json_transform(),
                     context_menu: cmd.context_menu,
                     host_tool: cmd.host_tool(),
@@ -560,6 +726,19 @@ impl PluginManager {
             })
             .collect()
     }
+    /// No panel is exposed unless the exact manifest is approved and enabled.
+    pub fn panels(&self) -> impl Iterator<Item = PluginPanel> + '_ {
+        self.plugins
+            .values()
+            .filter(|entry| entry.enabled && entry.approved)
+            .flat_map(|entry| {
+                entry.manifest.panels.iter().map(|spec| PluginPanel {
+                    plugin_id: entry.manifest.id.clone(),
+                    plugin_name: entry.manifest.name.clone(),
+                    spec: spec.clone(),
+                })
+            })
+    }
     pub fn command_ids_for(&self, id: &str) -> Vec<String> {
         self.plugins.get(id).map_or_else(Vec::new, |e| {
             e.manifest
@@ -584,12 +763,68 @@ impl PluginManager {
                     .map(|c| (&p.manifest, c))
             })
             .ok_or_else(|| error("unknown or disabled plugin command"))?;
+        if command.input != CommandInput::Selection {
+            return Err(error(
+                "command requires explicitly declared document context",
+            ));
+        }
+        if command.output == CommandOutput::CopyText {
+            return Err(error(
+                "clipboard output requires its reviewed preview command API",
+            ));
+        }
+
         if command.event_report() {
             return self.event_report(&manifest.id);
         }
         match (&manifest.portable, command.wasm_export()) {
             (Some(module), Some(export)) => module.run(export, selection),
             _ => command.run(selection),
+        }
+    }
+    /// Called only by the foreground editor command dispatcher. The manager has
+    /// no access to editor buffers or files; the host supplies one bounded input.
+    pub fn run_context_command(
+        &self,
+        id: &str,
+        kind: CommandInput,
+        input: &str,
+    ) -> Result<String, PluginError> {
+        if !kind.is_document_context() {
+            return Err(error(
+                "use the explicitly matching selection or plugin settings command API",
+            ));
+        }
+        if input.len() > MAX_COMMAND_INPUT {
+            return Err(error("command context exceeds 256 KiB"));
+        }
+        let (manifest, command) = self
+            .plugins
+            .values()
+            .filter(|p| p.enabled && p.approved)
+            .find_map(|p| {
+                p.manifest
+                    .commands
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| (&p.manifest, c))
+            })
+            .ok_or_else(|| error("unknown or disabled plugin command"))?;
+        if command.input != kind
+            || !manifest.permissions.iter().any(|p| p == "document_context")
+            || !matches!(
+                command.output,
+                CommandOutput::Status | CommandOutput::NewDocument
+            )
+            || command.host_tool()
+            || command.builtin_transform()
+            || command.event_report()
+        {
+            return Err(error("command context does not match reviewed declaration"));
+        }
+        match (&manifest.portable, command.wasm_export()) {
+            (Some(module), Some(export)) => module.run(export, input),
+            _ => command.run(input),
         }
     }
     pub fn theme(&self, id: &str) -> Option<&Theme> {
@@ -605,6 +840,7 @@ impl PluginManager {
             }
             e.enabled = enabled;
             if !enabled {
+                self.approval_epoch = next_approval_epoch();
                 self.revoke_events(id);
             }
             true
@@ -810,7 +1046,7 @@ impl PluginManager {
                 }
                 let manifest = Manifest::parse(&bytes)?;
                 self.check_add(&manifest)?;
-                let approved = !manifest.executes_wasm();
+                let approved = !manifest.requires_approval();
                 self.plugins.insert(
                     manifest.id.clone(),
                     Entry {
@@ -835,7 +1071,7 @@ impl PluginManager {
         let bytes = read_manifest(source)?;
         let manifest = Manifest::parse(&bytes)?;
         self.check_add(&manifest)?;
-        let approved = !manifest.executes_wasm();
+        let approved = !manifest.requires_approval();
         let info = PluginInfo::from_manifest(
             &manifest,
             fingerprint(&bytes),
@@ -883,7 +1119,7 @@ impl PluginManager {
             Some(_) => {
                 return Err(error(
                     "built-in, newer or same-version plugin cannot be replaced",
-                ))
+                ));
             }
             None => None,
         };
@@ -895,7 +1131,7 @@ impl PluginManager {
             artifact_sha256(&bytes),
             false,
             false,
-            !manifest.executes_wasm(),
+            !manifest.requires_approval(),
         );
         Ok(PluginInstall {
             manifest,
@@ -948,6 +1184,7 @@ impl PluginManager {
             staged
                 .persist(&path)
                 .map_err(|e| PluginError(e.error.to_string()))?;
+            self.approval_epoch = next_approval_epoch();
             self.revoke_events(&name);
             self.plugins.insert(
                 name.clone(),
@@ -1011,6 +1248,7 @@ impl PluginManager {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        self.approval_epoch = next_approval_epoch();
         self.revoke_events(id);
         self.plugins.remove(id);
         Ok(())

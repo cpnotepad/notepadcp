@@ -1,0 +1,11 @@
+{
+  "format":"notepadcp-plugin",
+  "id":"text-import-demo",
+  "name":"Text Import Demo",
+  "version":"1.0.0",
+  "permissions":["commands","file_import"],
+  "commands":[
+    {"id":"text-import-demo.upper","name":"Open text and uppercase","input":"picked_text","output":"new_document","action":{"op":"uppercase"}},
+    {"id":"text-import-demo.status","name":"Open text for status","input":"picked_text","output":"status","action":{"op":"wrap","before":"Text: ","after":""}}
+  ]
+}

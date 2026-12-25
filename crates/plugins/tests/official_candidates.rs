@@ -97,7 +97,7 @@ fn converter_operations_and_overflow() {
     let enc = m
         .run_command(&format!("{p}.hex-encode"), "abc中文")
         .unwrap();
-    assert_eq!(enc, "61 62 63 E4 B8 AD E6 96 87");
+    assert_eq!(enc, "616263E4B8ADE69687");
     assert_eq!(
         m.run_command(&format!("{p}.hex-decode"), &enc).unwrap(),
         "abc中文"

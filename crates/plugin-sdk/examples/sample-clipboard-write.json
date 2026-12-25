@@ -1,0 +1,13 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "clipboard-example",
+  "name": "Clipboard example",
+  "version": "1.0.0",
+  "permissions": ["commands", "clipboard_write"],
+  "commands": [{
+    "id": "clipboard-example.copy",
+    "name": "Copy uppercase selection",
+    "output": "copy_text",
+    "action": {"op": "uppercase"}
+  }]
+}
