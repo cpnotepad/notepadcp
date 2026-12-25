@@ -2,11 +2,12 @@
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
 mod markdown;
+pub mod market;
 mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
-pub use commands::CommandInfo;
 use commands::TextCommand;
+pub use commands::{CommandInfo, CommandOutput};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -301,6 +302,7 @@ struct Entry {
     enabled: bool,
     approved: bool,
     fingerprint: String,
+    sha256: String,
     file: Option<PathBuf>,
 }
 #[derive(Clone, Debug)]
@@ -313,7 +315,9 @@ pub struct PluginInfo {
     pub builtin: bool,
     pub executes_wasm: bool,
     pub fingerprint: String,
+    pub sha256: String,
     pub command_count: usize,
+    pub exports_document: bool,
     pub needs_approval: bool,
 }
 /// Opaque snapshot of a validated manifest and the exact bytes shown for review.
@@ -321,16 +325,21 @@ pub struct PluginInstall {
     manifest: Manifest,
     bytes: Vec<u8>,
     info: PluginInfo,
+    replace_fingerprint: Option<String>,
 }
 impl PluginInstall {
     pub fn info(&self) -> &PluginInfo {
         &self.info
+    }
+    pub fn updating(&self) -> bool {
+        self.replace_fingerprint.is_some()
     }
 }
 impl PluginInfo {
     fn from_manifest(
         manifest: &Manifest,
         fingerprint: String,
+        sha256: String,
         enabled: bool,
         builtin: bool,
         approved: bool,
@@ -344,13 +353,22 @@ impl PluginInfo {
             builtin,
             executes_wasm: manifest.executes_wasm(),
             fingerprint,
+            sha256,
             command_count: manifest.commands.len(),
+            exports_document: manifest
+                .commands
+                .iter()
+                .any(|c| c.output == CommandOutput::NewDocument),
             needs_approval: manifest.executes_wasm() && !approved,
         }
     }
 }
 fn fingerprint(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+fn artifact_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 pub struct LanguageInfo<'a> {
     pub id: &'a str,
@@ -379,6 +397,7 @@ impl PluginManager {
                     enabled: true,
                     approved: true,
                     fingerprint: fingerprint(text.as_bytes()),
+                    sha256: artifact_sha256(text.as_bytes()),
                     file: None,
                 },
             );
@@ -393,6 +412,7 @@ impl PluginManager {
             PluginInfo::from_manifest(
                 &e.manifest,
                 e.fingerprint.clone(),
+                e.sha256.clone(),
                 e.enabled,
                 e.file.is_none(),
                 e.approved,
@@ -425,6 +445,7 @@ impl PluginManager {
                 name: &cmd.name,
                 plugin_id: &e.manifest.id,
                 plugin_name: &e.manifest.name,
+                output: cmd.output,
             })
         })
     }
@@ -593,39 +614,56 @@ impl PluginManager {
             .unwrap_or_default()
     }
     fn check_add(&self, m: &Manifest) -> Result<(), PluginError> {
-        if self.plugins.len() >= MAX_PLUGINS {
+        self.check_add_except(m, false)
+    }
+    fn check_add_except(&self, m: &Manifest, replacing: bool) -> Result<(), PluginError> {
+        if !replacing && self.plugins.len() >= MAX_PLUGINS {
             return Err(error("plugin count limit reached"));
         }
-        if self.plugins.contains_key(&m.id) {
+        if !replacing && self.plugins.contains_key(&m.id) {
             return Err(error(format!("duplicate plugin id: {}", m.id)));
         }
-        if self.plugins.values().any(|e| {
-            e.manifest
-                .themes
-                .iter()
-                .any(|t| m.themes.iter().any(|x| x.id == t.id))
-        }) {
+        if self
+            .plugins
+            .values()
+            .filter(|e| !replacing || e.manifest.id != m.id)
+            .any(|e| {
+                e.manifest
+                    .themes
+                    .iter()
+                    .any(|t| m.themes.iter().any(|x| x.id == t.id))
+            })
+        {
             return Err(error("theme id already registered"));
         }
         if self
             .user_languages
             .iter()
             .any(|e| m.languages.iter().any(|l| l.id == e.rules.id))
-            || self.plugins.values().any(|e| {
-                e.manifest
-                    .languages
-                    .iter()
-                    .any(|l| m.languages.iter().any(|x| x.id == l.id))
-            })
+            || self
+                .plugins
+                .values()
+                .filter(|e| !replacing || e.manifest.id != m.id)
+                .any(|e| {
+                    e.manifest
+                        .languages
+                        .iter()
+                        .any(|l| m.languages.iter().any(|x| x.id == l.id))
+                })
         {
             return Err(error("language id already registered"));
         }
-        if self.plugins.values().any(|e| {
-            e.manifest
-                .commands
-                .iter()
-                .any(|c| m.commands.iter().any(|other| other.id == c.id))
-        }) {
+        if self
+            .plugins
+            .values()
+            .filter(|e| !replacing || e.manifest.id != m.id)
+            .any(|e| {
+                e.manifest
+                    .commands
+                    .iter()
+                    .any(|c| m.commands.iter().any(|other| other.id == c.id))
+            })
+        {
             return Err(error("command id already registered"));
         }
         Ok(())
@@ -664,6 +702,7 @@ impl PluginManager {
                         enabled: approved,
                         approved,
                         fingerprint: fingerprint(&bytes),
+                        sha256: artifact_sha256(&bytes),
                         file: Some(path.clone()),
                     },
                 );
@@ -681,17 +720,78 @@ impl PluginManager {
         let manifest = Manifest::parse(&bytes)?;
         self.check_add(&manifest)?;
         let approved = !manifest.executes_wasm();
-        let info =
-            PluginInfo::from_manifest(&manifest, fingerprint(&bytes), false, false, approved);
+        let info = PluginInfo::from_manifest(
+            &manifest,
+            fingerprint(&bytes),
+            artifact_sha256(&bytes),
+            false,
+            false,
+            approved,
+        );
         Ok(PluginInstall {
             manifest,
             bytes,
             info,
+            replace_fingerprint: None,
+        })
+    }
+
+    /// Validate registry metadata and the actual reviewed bytes. Local plugins
+    /// with the same ID can be replaced only by an explicitly reviewed newer
+    /// compatible version, not by copying files or by a background task.
+    pub fn prepare_market(
+        &self,
+        entry: &market::Entry,
+        bytes: Vec<u8>,
+        app: &str,
+        platform: &str,
+    ) -> Result<PluginInstall, PluginError> {
+        entry.verify_bytes(&bytes)?;
+        entry
+            .compatibility(app, platform)
+            .map_err(|_| error("incompatible or revoked marketplace version"))?;
+        let manifest = Manifest::parse(&bytes)?;
+        if manifest.id != entry.id
+            || manifest.name != entry.name
+            || manifest.version != entry.version
+        {
+            return Err(error(
+                "manifest identity does not match approved registry metadata",
+            ));
+        }
+        let previous = self.plugins.get(&manifest.id);
+        let replace_fingerprint = match previous {
+            Some(old) if old.file.is_some() && entry.newer_than(&old.manifest.version) => {
+                Some(old.fingerprint.clone())
+            }
+            Some(_) => {
+                return Err(error(
+                    "built-in, newer or same-version plugin cannot be replaced",
+                ))
+            }
+            None => None,
+        };
+        self.check_add_except(&manifest, replace_fingerprint.is_some())?;
+        let fp = fingerprint(&bytes);
+        let info = PluginInfo::from_manifest(
+            &manifest,
+            fp,
+            artifact_sha256(&bytes),
+            false,
+            false,
+            !manifest.executes_wasm(),
+        );
+        Ok(PluginInstall {
+            manifest,
+            bytes,
+            info,
+            replace_fingerprint,
         })
     }
 
     /// Commit exactly the previously reviewed bytes. Call only after the user's
-    /// explicit approval for this review. Existing files are never overwritten.
+    /// explicit approval for this review. Only an approved registry update
+    /// may atomically replace the exact previously installed manifest.
     pub fn install_prepared(
         &mut self,
         reviewed: PluginInstall,
@@ -701,10 +801,51 @@ impl PluginManager {
             manifest,
             bytes,
             info,
+            replace_fingerprint,
         } = reviewed;
-        self.check_add(&manifest)?;
         fs::create_dir_all(dir)?;
+        let _lock = profile_lock(dir)?;
         let name = manifest.id.clone();
+        if let Some(old_fingerprint) = replace_fingerprint {
+            let old = self
+                .plugins
+                .get(&name)
+                .ok_or_else(|| error("installed plugin changed; review it again"))?;
+            let path = old
+                .file
+                .as_ref()
+                .filter(|p| p.parent() == Some(dir))
+                .ok_or_else(|| error("not a managed plugin file"))?
+                .clone();
+            if old.fingerprint != old_fingerprint
+                || fingerprint(&read_manifest(&path)?) != old_fingerprint
+            {
+                return Err(error("installed plugin changed; review it again"));
+            }
+            let enabled = old.enabled;
+            self.check_add_except(&manifest, true)?;
+            let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+            staged.write_all(&bytes)?;
+            staged.as_file().sync_all()?;
+            // Atomic replacement, same directory and checked old content. A
+            // failed write or persist leaves the installed manifest unchanged.
+            staged
+                .persist(&path)
+                .map_err(|e| PluginError(e.error.to_string()))?;
+            self.plugins.insert(
+                name.clone(),
+                Entry {
+                    manifest,
+                    enabled,
+                    approved: true,
+                    fingerprint: info.fingerprint,
+                    sha256: info.sha256,
+                    file: Some(path),
+                },
+            );
+            return Ok(name);
+        }
+        self.check_add(&manifest)?;
         let path = dir.join(format!("plugin-{name}.json"));
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -723,6 +864,7 @@ impl PluginManager {
                 enabled: true,
                 approved: true,
                 fingerprint: info.fingerprint,
+                sha256: info.sha256,
                 file: Some(path),
             },
         );
@@ -741,6 +883,10 @@ impl PluginManager {
             .get(id)
             .and_then(|e| e.file.as_ref())
             .ok_or_else(|| error("unknown plugin or protected built-in"))?;
+        let _lock = profile_lock(
+            path.parent()
+                .ok_or_else(|| error("invalid plugin directory"))?,
+        )?;
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -749,6 +895,22 @@ impl PluginManager {
         self.plugins.remove(id);
         Ok(())
     }
+}
+
+fn profile_lock(dir: &Path) -> Result<fs::File, PluginError> {
+    let path = dir.join(".plugin-write.lock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return Err(error("invalid plugin lock"));
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.try_lock()
+        .map_err(|_| error("another editor is modifying plugins; retry"))?;
+    Ok(file)
 }
 
 fn read_manifest(path: &Path) -> Result<Vec<u8>, PluginError> {

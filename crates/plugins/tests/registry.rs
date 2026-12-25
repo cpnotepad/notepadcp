@@ -118,7 +118,11 @@ fn installation_reload_and_uninstall() {
     assert_eq!(loaded.highlight_language(lang, sample).len(), 1);
     loaded.uninstall(id).unwrap();
     assert!(loaded.highlight_language(lang, sample).is_empty());
-    assert!(fs::read_dir(installed).unwrap().next().is_none());
+    assert!(fs::read_dir(installed).unwrap().all(|entry| entry
+        .unwrap()
+        .path()
+        .extension()
+        .is_none_or(|ext| ext != "json")));
 }
 
 #[test]

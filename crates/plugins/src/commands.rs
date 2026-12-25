@@ -12,8 +12,17 @@ const MAX_JSON_DEPTH: usize = 128;
 pub struct CommandInfo<'a> {
     pub plugin_id: &'a str,
     pub plugin_name: &'a str,
+    pub output: CommandOutput,
     pub id: &'a str,
     pub name: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutput {
+    #[default]
+    ReplaceSelection,
+    NewDocument,
 }
 
 #[derive(Debug, Deserialize)]
@@ -21,6 +30,8 @@ pub struct CommandInfo<'a> {
 pub(super) struct TextCommand {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub output: CommandOutput,
     action: Action,
 }
 
@@ -48,6 +59,7 @@ enum Action {
     DedupeLines,
     JsonPretty,
     JsonCompact,
+    JsonSortKeys,
     Wasm {
         export: String,
     },
@@ -93,6 +105,7 @@ impl TextCommand {
             Action::DedupeLines => line_action(input, LineAction::Dedupe)?,
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
+            Action::JsonSortKeys => sort_json(input)?,
             Action::Wasm { .. } => return Err(error("missing Wasm runtime")),
         };
         if result.len() > MAX_COMMAND_OUTPUT {
@@ -267,6 +280,103 @@ fn json(s: &str, pretty: bool) -> Result<String, PluginError> {
     Ok(out)
 }
 
+/// Sort decoded object keys stably, retaining duplicates, source escapes and
+/// numeric spelling. Validate/reflow using the existing bounded JSON formatter.
+fn sort_json(s: &str) -> Result<String, PluginError> {
+    let compact = json(s, false)?;
+    fn quoted(s: &str, p: &mut usize) -> Result<String, PluginError> {
+        let start = *p;
+        if s.as_bytes().get(*p) != Some(&b'"') {
+            return Err(error("expected string"));
+        }
+        *p += 1;
+        while let Some(&b) = s.as_bytes().get(*p) {
+            *p += 1;
+            if b == b'\\' {
+                *p += 1;
+            } else if b == b'"' {
+                return Ok(s[start..*p].to_owned());
+            }
+        }
+        Err(error("unterminated JSON string"))
+    }
+    fn value(s: &str, p: &mut usize, depth: usize) -> Result<String, PluginError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(error("JSON nesting exceeds 128 levels"));
+        }
+        match s.as_bytes().get(*p) {
+            Some(b'{') => {
+                *p += 1;
+                let mut members = Vec::new();
+                if s.as_bytes().get(*p) != Some(&b'}') {
+                    loop {
+                        let key = quoted(s, p)?;
+                        let decoded: String =
+                            serde_json::from_str(&key).map_err(|_| error("invalid JSON key"))?;
+                        *p += 1; // validated colon
+                        let val = value(s, p, depth + 1)?;
+                        members.push((decoded, key, val));
+                        if s.as_bytes().get(*p) != Some(&b',') {
+                            break;
+                        }
+                        *p += 1;
+                    }
+                }
+                *p += 1;
+                members.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut out = String::from("{");
+                for (i, (_, key, val)) in members.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&key);
+                    out.push(':');
+                    out.push_str(&val);
+                }
+                out.push('}');
+                check_growth(&out)?;
+                Ok(out)
+            }
+            Some(b'[') => {
+                *p += 1;
+                let mut out = String::from("[");
+                if s.as_bytes().get(*p) != Some(&b']') {
+                    loop {
+                        out.push_str(&value(s, p, depth + 1)?);
+                        if s.as_bytes().get(*p) != Some(&b',') {
+                            break;
+                        }
+                        out.push(',');
+                        *p += 1;
+                    }
+                }
+                *p += 1;
+                out.push(']');
+                check_growth(&out)?;
+                Ok(out)
+            }
+            Some(b'"') => quoted(s, p),
+            Some(_) => {
+                let start = *p;
+                while s
+                    .as_bytes()
+                    .get(*p)
+                    .is_some_and(|b| !matches!(b, b',' | b']' | b'}'))
+                {
+                    *p += 1;
+                }
+                Ok(s[start..*p].into())
+            }
+            None => Err(error("invalid JSON value")),
+        }
+    }
+    let mut pos = 0;
+    let sorted = value(&compact, &mut pos, 0)?;
+    if pos != compact.len() {
+        return Err(error("invalid JSON value"));
+    }
+    json(&sorted, true)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
