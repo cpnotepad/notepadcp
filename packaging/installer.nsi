@@ -77,6 +77,18 @@ LangString SetupOptionsHide ${LANG_ENGLISH} "Options  −"
 LangString SetupOptionsHide ${LANG_SIMPCHINESE} "收起选项  −"
 LangString SetupPathLabel ${LANG_ENGLISH} "Installation folder (current Windows user)"
 LangString SetupPathLabel ${LANG_SIMPCHINESE} "安装位置（当前 Windows 用户）"
+LangString SetupBrowse ${LANG_ENGLISH} "Browse…"
+LangString SetupBrowse ${LANG_SIMPCHINESE} "浏览…"
+LangString SetupOpenFolder ${LANG_ENGLISH} "Open folder"
+LangString SetupOpenFolder ${LANG_SIMPCHINESE} "打开目录"
+LangString SetupPickFolder ${LANG_ENGLISH} "Choose where to install NotepadCP."
+LangString SetupPickFolder ${LANG_SIMPCHINESE} "请选择 NotepadCP 的安装位置。"
+LangString SetupPathHint ${LANG_ENGLISH} "A NotepadCP subfolder is used unless already selected."
+LangString SetupPathHint ${LANG_SIMPCHINESE} "将使用所选目录下的 NotepadCP 子目录；若已选中则直接使用。"
+LangString SetupLockedHint ${LANG_ENGLISH} "Updates use the existing folder. To move it, uninstall first."
+LangString SetupLockedHint ${LANG_SIMPCHINESE} "覆盖安装沿用当前目录；如需更换位置，请先卸载。"
+LangString SetupInvalidFolder ${LANG_ENGLISH} "Choose an empty NotepadCP folder on a local fixed drive. Network paths and linked folders are not supported. No files were changed."
+LangString SetupInvalidFolder ${LANG_SIMPCHINESE} "请选择本地固定磁盘上的空 NotepadCP 目录，不支持网络路径或链接目录。未修改任何文件。"
 LangString SetupProgressTitle ${LANG_ENGLISH} "Installing…"
 LangString SetupProgressTitle ${LANG_SIMPCHINESE} "正在安装…"
 LangString SetupCloseLabel ${LANG_ENGLISH} "Close setup"
@@ -98,6 +110,9 @@ Var SetupOptionsButton
 Var SetupOptionsOpen
 Var SetupPathLabelHwnd
 Var SetupPath
+Var SetupBrowseButton
+Var SetupPathHintHwnd
+Var LockedTarget
 Var SetupShortcut
 Var SetupSucceeded
 Var SetupCompleteClosed
@@ -314,6 +329,11 @@ FunctionEnd
 
 Section "$(CoreName)" SEC_MAIN
   SectionIn RO
+  Call CheckInstallTarget
+  StrCmp $R9 1 +4
+    MessageBox MB_ICONSTOP|MB_OK "$(SetupInvalidFolder)" /SD IDOK
+    SetErrorLevel 1
+    Quit
   ; The welcome-page check may be stale if the editor was reopened.
   Call EnsureEditorClosed
   StrCpy $Committed 0
@@ -537,6 +557,8 @@ FunctionEnd
   owner_done:
 !macroend
 
+!include "${__FILEDIR__}${NCP_SOURCE_SEP}setup-directory.nsh"
+
 Function .onInit
   SetShellVarContext current
   SetRegView 64
@@ -548,14 +570,21 @@ Function .onInit
   StrCpy $InstallMutex $0
   StrCmp $InstallMutex 0 setup_busy
   StrCmp $1 183 setup_busy
-  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" unrelated
-  !insertmacro SafeDirectory "$INSTDIR" unrelated
-  !insertmacro CheckOwnership
-  StrCmp $0 1 owned
-  IfFileExists "$INSTDIR\*.*" unrelated
-  Goto ready
-  owned:
+  ; Ignore /D. Only the interactive chooser may set a fresh destination.
+  ReadRegStr $LockedTarget HKCU "${UninstallKey}" "InstallLocation"
+  StrCmp $LockedTarget "" probe_legacy
+  StrCpy $INSTDIR "$LockedTarget"
+  StrCpy $ExistingInstall 1
+  Goto check_initial
+  probe_legacy:
+    !insertmacro ValidateTargetPath unrelated
+    !insertmacro CheckOwnership
+    StrCmp $0 1 0 check_initial
+    StrCpy $LockedTarget "$INSTDIR"
     StrCpy $ExistingInstall 1
+  check_initial:
+    Call CheckInstallTarget
+    StrCmp $R9 1 ready unrelated
   ready:
     Call WaitForEditor
     ; Silent setup must never request an interactive editor shutdown.
@@ -572,7 +601,7 @@ Function .onInit
     Abort
 FunctionEnd
 
-; Ask Restart Manager only about the binary at the fixed installation path.
+; Ask Restart Manager only about the binary at the validated installation path.
 ; This does not enumerate by process name, so portable/other copies are not
 ; mistaken for the editor we are replacing. Restart Manager is queried only;
 ; it never performs shutdown, force-close or restart operations.
@@ -627,7 +656,8 @@ FunctionEnd
 Function RequestInstalledEditorClose
   StrCpy $EditorCloseResult 0
   StrCmp $ExistingInstall 1 0 request_close_done
-  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" request_close_done
+  StrCmp "$INSTDIR" "$LockedTarget" 0 request_close_done
+  !insertmacro ValidateTargetPath request_close_done
   !insertmacro SafeDirectory "$INSTDIR" request_close_done
   !insertmacro CheckOwnership
   StrCmp $0 1 0 request_close_done
@@ -779,9 +809,7 @@ Function un.onInit
   StrCpy $InstallMutex $0
   StrCmp $InstallMutex 0 wrong_folder
   StrCmp $1 183 wrong_folder
-  StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\NotepadCP" 0 wrong_folder
-  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" wrong_folder
-  !insertmacro SafeDirectory "$INSTDIR" wrong_folder
+  !insertmacro VerifyUninstallLocation wrong_folder
   !insertmacro SafeDirectory "$INSTDIR\docs" wrong_folder
   !insertmacro SafeDirectory "$INSTDIR\licenses" wrong_folder
   !insertmacro SafeDirectory "$INSTDIR\plugins" wrong_folder
@@ -795,9 +823,7 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\NotepadCP" 0 uninstall_failed
-  !insertmacro SafeDirectory "$LOCALAPPDATA\Programs" uninstall_failed
-  !insertmacro SafeDirectory "$INSTDIR" uninstall_failed
+  !insertmacro VerifyUninstallLocation uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR\docs" uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR\licenses" uninstall_failed
   !insertmacro SafeDirectory "$INSTDIR\plugins" uninstall_failed

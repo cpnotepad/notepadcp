@@ -76,6 +76,16 @@ namespace NcpSmoke {
             return found;
         }
 
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr SetTextTimeout(IntPtr window, uint message, UIntPtr wParam,
+            string text, uint flags, uint timeout, out UIntPtr result);
+        public static bool SetEditText(IntPtr window, string text) {
+            UIntPtr result;
+            return SetTextTimeout(window, 0x000C, UIntPtr.Zero, text, 2, 2000, out result) != IntPtr.Zero && result != UIntPtr.Zero;
+        }
+        public static bool PostClick(IntPtr window) {
+            return PostMessageW(window, 0x00F5, UIntPtr.Zero, IntPtr.Zero);
+        }
         public static bool ClickSetupControl(IntPtr window) {
             UIntPtr result;
             return SendTimeout(window, 0x00F5, UIntPtr.Zero, IntPtr.Zero, 2, 3000, out result) != IntPtr.Zero;
@@ -254,6 +264,61 @@ function Wait-NotepadCPSetupControl([Diagnostics.Process]$Process, [string]$Clas
     throw "Setup did not reveal the expected control [$($Labels -join ', ')]."
 }
 
+# Invoked only after Test-NotepadCPInstaller verifies a blank hosted VM.
+function Test-NotepadCPDirectoryPicker([string]$Setup, [string]$Expected, [string]$Scratch, [string]$Registration, [string]$DefaultRoot) {
+    $parent = Join-Path $Scratch 'Folder selection 中文'
+    $dest = Join-Path $parent 'NotepadCP'
+    $draft = Join-Path $parent 'manual-draft'
+    $null = New-Item -ItemType Directory -Path $parent -Force
+    if (Test-Path -LiteralPath $dest) { throw 'Custom smoke destination exists.' }
+    $p = Start-Process -FilePath $Setup -PassThru
+    try {
+        $options = Wait-NotepadCPSetupControl $p 'Link' @('Options  +','自定义选项  +')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($options)
+        $path = Wait-NotepadCPSetupControl $p 'Edit' @($DefaultRoot)
+        if (-not [NcpSmoke.NativeWindow]::SetEditText($path,$draft)) { throw 'Could not type folder draft.' }
+        $browse = Wait-NotepadCPSetupControl $p 'Button' @('Browse…','浏览…')
+        # The native chooser is modal, post instead of blocking on BM_CLICK.
+        if (-not [NcpSmoke.NativeWindow]::PostClick($browse)) { throw 'Browse click failed.' }
+        $cancel = Wait-NotepadCPSetupControl $p 'Button' @('Cancel','取消','&Cancel','取消(&C)')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($cancel)
+        $null = Wait-NotepadCPSetupControl $p 'Edit' @($draft)
+        if (-not [NcpSmoke.NativeWindow]::PostClick($browse)) { throw 'Second browse click failed.' }
+        $ok = Wait-NotepadCPSetupControl $p 'Button' @('OK','确定','&OK','确定(&O)')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($ok)
+        $null = Wait-NotepadCPSetupControl $p 'Edit' @($dest)
+        $collapse = Wait-NotepadCPSetupControl $p 'Link' @('Options  −','收起选项  −')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($collapse)
+        if ([NcpSmoke.NativeWindow]::FindSetupControl($p.Id,'Button',@('Browse…','浏览…')) -ne [IntPtr]::Zero) {
+            throw 'Browse remained visible while options were collapsed.'
+        }
+        $install = Wait-NotepadCPSetupControl $p 'Button' @('Install now','立即安装')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($install)
+        $box = Wait-NotepadCPSetupControl $p 'Button' @('Create a desktop shortcut','创建桌面快捷方式')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($box)
+        $done = Wait-NotepadCPSetupControl $p 'Button' @('Done','完成')
+        [void][NcpSmoke.NativeWindow]::ClickSetupControl($done)
+        if (-not $p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Custom install did not finish.' }
+    } finally { $p.Dispose() }
+    $binary = Join-Path $dest 'NotepadCP.exe'
+    if ((Test-Path -LiteralPath $DefaultRoot) -or
+        (Get-ItemProperty -LiteralPath $Registration).InstallLocation -ine $dest -or
+        (Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $Expected).Hash) {
+        throw 'Custom folder, receipt or installed EXE mismatch.'
+    }
+    $again = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+    if ($again.ExitCode -ne 0 -or (Test-Path -LiteralPath $DefaultRoot)) { throw 'Upgrade lost the custom folder.' }
+    $sentinel = Join-Path $dest 'keep-me.txt'
+    [IO.File]::WriteAllText($sentinel,'not package data')
+    $un = Join-Path $dest 'Uninstall.exe'
+    $null = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
+    $limit = [DateTime]::UtcNow.AddSeconds(12)
+    while ((Test-Path -LiteralPath $Registration) -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 100 }
+    if ((Test-Path -LiteralPath $Registration) -or (Test-Path -LiteralPath $binary) -or
+        [IO.File]::ReadAllText($sentinel) -cne 'not package data') { throw 'Custom uninstall failed its ownership checks.' }
+    Write-Host 'Fresh interactive folder picker cancel/confirm, custom install, pinned upgrade and owned uninstall passed.'
+}
+
 function Get-NotepadCPDesktopShortcut {
     return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) 'NotepadCP.lnk')
 }
@@ -411,6 +476,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     $readme = Join-Path $root 'README.md'
     $owned = 'NotepadCP-Installer-v1'
     $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Expected).Hash
+    Test-NotepadCPDirectoryPicker $Setup $Expected $Scratch $key $root
     foreach ($pass in 1,2) {
         $proc = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
         if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or

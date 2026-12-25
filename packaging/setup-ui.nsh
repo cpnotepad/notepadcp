@@ -45,14 +45,82 @@ Function SetupOptionsLayout
     ShowWindow $SetupSubtitle ${SW_HIDE}
     ShowWindow $SetupPathLabelHwnd ${SW_SHOW}
     ShowWindow $SetupPath ${SW_SHOW}
+    ShowWindow $SetupBrowseButton ${SW_SHOW}
+    ShowWindow $SetupPathHintHwnd ${SW_SHOW}
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsHide)"
   ${Else}
     ShowWindow $SetupSubtitle ${SW_SHOW}
     ShowWindow $SetupPathLabelHwnd ${SW_HIDE}
     ShowWindow $SetupPath ${SW_HIDE}
+    ShowWindow $SetupBrowseButton ${SW_HIDE}
+    ShowWindow $SetupPathHintHwnd ${SW_HIDE}
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsLabel)"
   ${EndIf}
   Call SetupRepaint
+FunctionEnd
+
+Function SetupBrowseClick
+  Pop $0
+  ${If} $ExistingInstall == 1
+    ; Updates are pinned. This button is explicitly labelled "Open folder".
+    Call CheckInstallTarget
+    StrCmp $R9 1 0 browse_end
+    ExecShell "open" "$INSTDIR"
+    Return
+  ${EndIf}
+  ; The Windows shell chooser cannot preselect a not-yet-created directory.
+  ; Walk to the nearest existing parent without modifying the edit control.
+  ${NSD_GetText} $SetupPath $R6
+  ; An unfinished manual draft may be UNC/relative. Do not probe a network
+  ; share merely because Browse was clicked; start at the safe default.
+  StrCpy $R7 $R6 2 1
+  StrCmp $R7 ":\" 0 browse_fallback
+  StrCpy $R7 $R6 3
+  System::Call 'kernel32::GetDriveTypeW(w R7) i.r0'
+  StrCmp $0 3 browse_seed
+  browse_fallback:
+    StrCpy $R6 "$LOCALAPPDATA"
+    Goto browse_choose
+  browse_seed:
+  ${Do}
+    IfFileExists "$R6\." browse_choose
+    ${GetParent} "$R6" $R7
+    ${If} $R7 == ""
+    ${OrIf} $R7 == $R6
+      StrCpy $R6 "$LOCALAPPDATA"
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R6 "$R7"
+    StrLen $R7 $R6
+    ${If} $R7 == 2
+      StrCpy $R6 "$R6\"
+    ${EndIf}
+  ${Loop}
+  browse_choose:
+  nsDialogs::SelectFolderDialog "$(SetupPickFolder)" "$R6"
+  Pop $R6
+  StrCmp $R6 error browse_end
+  StrCmp $R6 "" browse_end
+  ; The picker returns a real folder. Normalize the ending once and validate
+  ; it before showing the result. Cancel/error leave even a manual draft alone.
+  ${GetFileName} "$R6" $R7
+  ${If} $R7 != "NotepadCP"
+    StrCpy $R7 $R6 1 -1
+    ${If} $R7 != "\"
+      StrCpy $R6 "$R6\"
+    ${EndIf}
+    StrCpy $R6 "$R6NotepadCP"
+  ${EndIf}
+  StrCpy $R5 "$INSTDIR"
+  StrCpy $INSTDIR "$R6"
+  Call CheckInstallTarget
+  ${If} $R9 != 1
+    StrCpy $INSTDIR "$R5"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SetupInvalidFolder)"
+    Return
+  ${EndIf}
+  ${NSD_SetText} $SetupPath "$INSTDIR"
+  browse_end:
 FunctionEnd
 
 ; Create the common art and title on any of the engine's underlying dialogs.
@@ -109,14 +177,26 @@ Function SetupHome
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
 
-  ${NSD_CreateLabel} 14% 50% 72% 7% "$(SetupPathLabel)"
+  ; Use a single left/grid edge and a complete input+button row. Heights
+  ; follow the measured dialogue canvas, including system DPI/font scaling.
+  ${NSD_CreateLabel} 9% 49% 82% 7% "$(SetupPathLabel)"
   Pop $SetupPathLabelHwnd
-  SetCtlColors $SetupPathLabelHwnd 52647B FFFFFF
-  ; Readable/copyable field with no classic sunken/client-edge frame.
-  nsDialogs::CreateControl EDIT "${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${ES_READONLY}|${ES_AUTOHSCROLL}" 0 14% 58% 72% 7% "$INSTDIR"
+  SetCtlColors $SetupPathLabelHwnd 33445B FFFFFF
+  ${NSD_CreateText} 9% 57% 62% 8% "$INSTDIR"
   Pop $SetupPath
-  SetCtlColors $SetupPath 273248 F1F5F9
-  SendMessage $SetupPath 0xD3 3 0x00090009 ; EM_SETMARGINS, left/right
+  SetCtlColors $SetupPath 273248 FFFFFF
+  SendMessage $SetupPath 0xD3 3 0xFFFFFFFF ; EC_USEFONTINFO
+  ${NSD_CreateButton} 73% 56% 18% 10% "$(SetupBrowse)"
+  Pop $SetupBrowseButton
+  ${NSD_OnClick} $SetupBrowseButton SetupBrowseClick
+  ${NSD_CreateLabel} 9% 67% 82% 9% "$(SetupPathHint)"
+  Pop $SetupPathHintHwnd
+  SetCtlColors $SetupPathHintHwnd 52647B FFFFFF
+  ${If} $ExistingInstall == 1
+    SendMessage $SetupPath ${EM_SETREADONLY} 1 0
+    ${NSD_SetText} $SetupBrowseButton "$(SetupOpenFolder)"
+    ${NSD_SetText} $SetupPathHintHwnd "$(SetupLockedHint)"
+  ${EndIf}
   ${NSD_CreateLink} 75% 81% 22% 12% "$(SetupOptionsLabel)"
   Pop $SetupOptionsButton
   SetCtlColors $SetupOptionsButton 52647B FFFFFF
@@ -134,6 +214,20 @@ Function SetupHome
 FunctionEnd
 
 Function SetupHomeLeave
+  ${If} $ExistingInstall != 1
+    StrCpy $R5 "$INSTDIR"
+    ${NSD_GetText} $SetupPath $R6
+    StrCpy $INSTDIR "$R6"
+    Call CheckInstallTarget
+    ${If} $R9 != 1
+      StrCpy $INSTDIR "$R5"
+      StrCpy $SetupOptionsOpen 1
+      Call SetupOptionsLayout
+      MessageBox MB_ICONEXCLAMATION|MB_OK "$(SetupInvalidFolder)"
+      ${NSD_SetFocus} $SetupPath
+      Abort
+    ${EndIf}
+  ${EndIf}
   Call EnsureEditorClosed
   Call SetupStopButtons
 FunctionEnd

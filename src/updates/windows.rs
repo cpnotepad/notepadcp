@@ -22,33 +22,22 @@ const INSTALLER_MARKER: &str = "NotepadCP-Installer-v1";
 // FILE_SHARE_READ from winbase.h; no raw handles or unsafe code.
 const FILE_SHARE_READ: u32 = 0x01;
 
-fn installer_marker(path: &Path, version: &str) -> bool {
-    let Ok(bytes) = read_small(&path.join(".notepadcp-package"), 96) else {
-        return false;
-    };
-    let marker = std::str::from_utf8(&bytes)
-        .unwrap_or_default()
-        .trim_end_matches(['\n', '\r']);
-    marker == INSTALLER_MARKER || marker.strip_prefix("NotepadCP ") == Some(version)
-}
-
 fn package_kind() -> ArtifactKind {
-    // A copied marker outside per-user setup location does not turn a portable
-    // app into an installer. The installer additionally validates its HKCU receipt.
-    let Some(home) = std::env::var_os("LOCALAPPDATA") else {
+    // The location receipt alone is not sufficient: a portable copy with the
+    // same name or a copied marker is not the registered executable.
+    let Some(dir) = notepadcp_platform::installed_editor_directory() else {
         return ArtifactKind::Portable;
     };
-    let expected = PathBuf::from(home).join(r"Programs\NotepadCP\NotepadCP.exe");
-    if !expected.is_absolute() {
+    if !dir.is_absolute() {
         return ArtifactKind::Portable;
     }
-    let canonical = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
-    match (canonical, expected.canonicalize()) {
+    let expected = dir.join("NotepadCP.exe");
+    let active = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+    match (active, expected.canonicalize()) {
         (Some(active), Ok(installed))
             if active == installed
-                && installed
-                    .parent()
-                    .is_some_and(|parent| installer_marker(parent, env!("CARGO_PKG_VERSION"))) =>
+                && read_small(&dir.join(".notepadcp-package"), 96)
+                    .is_ok_and(|data| data == INSTALLER_MARKER.as_bytes()) =>
         {
             ArtifactKind::Installer
         }

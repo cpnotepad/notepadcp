@@ -21,6 +21,44 @@ pub fn document_switcher_control_is_down() -> bool {
     unsafe { CGEventSourceFlagsState(COMBINED_SESSION) & CONTROL != 0 }
 }
 
+/// Exact REG_SZ path recorded by the per-user installer, read without spawning
+/// a shell. This is a hint, never authority to modify or remove a directory.
+#[cfg(windows)]
+pub fn installed_editor_directory() -> Option<std::path::PathBuf> {
+    use std::{os::windows::ffi::OsStringExt, ptr};
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
+    };
+    let key: Vec<_> = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let value: Vec<_> = "InstallLocation".encode_utf16().chain([0]).collect();
+    // Setup uses NSIS's 1024 WCHAR Unicode strings; reject oversized receipts.
+    let mut buf = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&buf) as u32;
+    // Both input names are NUL-terminated and the byte count bounds the output.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if result != 0 || bytes % 2 != 0 {
+        return None;
+    }
+    let units = buf.get(..(bytes / 2) as usize)?.strip_suffix(&[0])?;
+    if units.is_empty() || units.contains(&0) {
+        return None;
+    }
+    Some(std::path::PathBuf::from(OsString::from_wide(units)))
+}
+
 /// Fixed project links for an explicit About or Preferences action.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectLink {
