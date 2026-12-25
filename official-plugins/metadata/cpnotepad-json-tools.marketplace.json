@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "cpnotepad-json-tools",
+  "sdk": 1,
+  "min_app": "0.3.6",
+  "max_app_exclusive": null,
+  "platforms": [
+    "all"
+  ],
+  "description": "Format, compact and sort JSON.",
+  "license": "MIT"
+}

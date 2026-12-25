@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "cpnotepad-mime-tools",
+  "sdk": 1,
+  "min_app": "0.3.6",
+  "max_app_exclusive": null,
+  "platforms": [
+    "all"
+  ],
+  "description": "Encode and decode UTF-8 Base64, URL and quoted-printable text.",
+  "license": "MIT"
+}

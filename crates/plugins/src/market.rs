@@ -131,7 +131,15 @@ impl Entry {
                     && repo
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-                    && asset == format!("v{}/{}.json", self.version, self.id)
+                    && asset.split_once('/').is_some_and(|(tag, filename)| {
+                        (tag == self.version || tag == format!("v{}", self.version))
+                            && filename.len() <= 126
+                            && filename.ends_with(".json")
+                            && filename.as_bytes()[0].is_ascii_alphanumeric()
+                            && filename.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+                            })
+                    })
             });
         if !login(&self.owner)
             || self.official != (self.owner == "cpnotepad")

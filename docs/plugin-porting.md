@@ -45,6 +45,20 @@ Expected output: `HELLO 世界 🙂`. Undo restores the original text in a singl
 step. Disable the plugin and check the command disappears. Restart, enable, and
 verify again. Local JSON installs cannot overwrite existing plugins. Marketplace updates can replace a reviewed, compatible newer manifest with stable IDs after explicit permission.
 
+## Submit to the plugin marketplace
+
+Publish a stable GitHub Release containing the JSON manifest, with a tagged
+public source repository and its license. Prefix the plugin ID with your
+lowercase GitHub login and a hyphen. Include a companion
+`<plugin-id>.marketplace.json` release asset (or root
+`notepadcp-marketplace.json` at the tagged commit) declaring verified SDK,
+minimum editor version and supported platforms. See the
+[registry documentation](https://github.com/cpnotepad/plugin-registry#submit-or-update-a-plugin)
+for the small metadata schema. Do not add a self-claimed verified badge.
+Submit the repository URL via its Submit a plugin Issue Form; select a tag or
+filename only when necessary. The bot reads the release and prepares the
+review; registry owner approval is required before the version can enter the catalog.
+
 ## ABI and manifest
 
 Package a binary Wasm version 1 module as hex in the JSON field `wasm_hex`.

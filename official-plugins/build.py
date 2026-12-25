@@ -6,6 +6,14 @@ from pathlib import Path
 root=Path(__file__).resolve().parent
 out=root/"packages"
 out.mkdir(exist_ok=True)
+metadata=root/"metadata"
+metadata.mkdir(exist_ok=True)
+descriptions={
+    "cpnotepad-json-tools":"Format, compact and sort JSON.",
+    "cpnotepad-mime-tools":"Encode and decode UTF-8 Base64, URL and quoted-printable text.",
+    "cpnotepad-converter":"Convert UTF-8 text and unsigned integers between byte and numeric representations.",
+    "cpnotepad-export-tools":"Export selected text to escaped HTML or Unicode RTF in a new document."
+}
 def manifest(pid,name,items,wasm=None,new=False):
     m={"format":"notepadcp-plugin","id":pid,"name":name,"version":"1.0.0","permissions":["commands"],"commands":[]}
     for key,title,op in items:
@@ -18,6 +26,8 @@ def manifest(pid,name,items,wasm=None,new=False):
     path=out/(pid+".json")
     path.write_text(json.dumps(m,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     assert path.stat().st_size<=262144
+    sidecar={"schema":1,"id":pid,"sdk":1,"min_app":"0.3.6","max_app_exclusive":None,"platforms":["all"],"description":descriptions[pid],"license":"MIT"}
+    (metadata/(pid+".marketplace.json")).write_text(json.dumps(sidecar,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     print(path.name,path.stat().st_size)
 manifest("cpnotepad-json-tools","JSON Tools",[
     ("format","Format JSON","json_pretty"),("minify","Minify JSON","json_compact"),("sort","Sort JSON keys","json_sort_keys")])

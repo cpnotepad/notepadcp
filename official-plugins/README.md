@@ -30,6 +30,11 @@ The generated files in `packages/` can be installed via the editor's local
 JSON review action. They are not built-ins, and this folder is not included in
 desktop distribution packaging. These **1.0.0 candidates are unpublished**:
 publish exact separately-reviewed plugin releases and register their hashes
-only after the owner authorizes publication. Set compatible editor version
-metadata to the first actual release containing the market/new-document
-command features, not the old 0.3.5 public binary.
+only after the owner authorizes publication. The companion JSON files in
+`metadata/` are generated alongside the packages and may be included with each
+tagged public plugin release. They declare candidate compatibility with SDK 1
+and the anticipated minimum version 0.3.6. Confirm that minimum against the
+first actual compatible editor release before publishing. They do not claim
+the old 0.3.5 public binary supports the marketplace/new-document features.
+The tagged plugin source must include its MIT license; submit just its public
+repository URL to the registry bot.

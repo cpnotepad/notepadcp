@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "cpnotepad-converter",
+  "sdk": 1,
+  "min_app": "0.3.6",
+  "max_app_exclusive": null,
+  "platforms": [
+    "all"
+  ],
+  "description": "Convert UTF-8 text and unsigned integers between byte and numeric representations.",
+  "license": "MIT"
+}

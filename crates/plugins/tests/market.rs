@@ -42,8 +42,18 @@ fn index_compatibility_and_bad_metadata() {
         Err(Incompatibility::Platform)
     );
     let mut bad = p.clone();
-    bad.source = "http://127.0.0.1/".into();
-    assert!(bad.validate().is_err());
+    bad.source = "https://github.com/alice/demo/releases/download/1.0.0/distribution.json".into();
+    bad.validate().unwrap();
+    for source in [
+        "http://127.0.0.1/",
+        "https://github.com/alice/demo/releases/download/v1.0.0/../package.json",
+        "https://github.com/alice/demo/releases/download/v1.0.0/.package.json",
+        "https://github.com/alice/demo/releases/download/v1.1.0/package.json",
+        "https://github.com/alice/demo/releases/download/v1.0.0/package.json?x",
+    ] {
+        bad.source = source.into();
+        assert!(bad.validate().is_err(), "{source}");
+    }
     assert!(Catalog::parse(b"{\"schema\":1,\"plugins\":[]}").is_ok());
     assert!(Catalog::parse(b"{\"schema\":1,\"plugins\":[],\"surprise\":true}").is_err());
     assert!(Catalog::parse(b"{\"schema\":2,\"plugins\":[]}").is_err());
