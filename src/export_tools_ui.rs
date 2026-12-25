@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Explicit host actions for the built-in source export tool.
-use crate::{app::Editor, files::Picker};
+use crate::{
+    app::{Editor, Modal},
+    files::{Flow, Picker},
+};
 use cpui::{Color, FileDialog};
+use notepadcp_core::{CopyOverwrite, Document, same_file};
 use notepadcp_platform::rich_clipboard;
 use notepadcp_plugins::{Highlight, TokenKind};
-use std::{fmt::Write as _, io::Write as _, ops::Range, path::PathBuf};
+use std::{
+    fmt::Write as _,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 const MAX_SOURCE: usize = 2 * 1024 * 1024;
 const MAX_RENDERED: usize = 64 * 1024 * 1024;
@@ -26,14 +34,24 @@ struct Pending {
     format: Format,
     name: String,
     bytes: String,
+    source: Option<PathBuf>,
 }
 #[derive(Default)]
 pub struct ExportToolsState {
     pending: Option<Pending>,
+    overwrite: Option<CopyOverwrite>,
+    generation: u64,
 }
 impl ExportToolsState {
     pub fn cancel(&mut self) {
         self.pending = None;
+        self.overwrite = None;
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn has_overwrite(&self) -> bool {
+        self.overwrite.is_some()
     }
 }
 
@@ -230,7 +248,11 @@ impl Editor {
             "cpnotepad-export-tools.copy-all" => (Format::Html, false, true, true),
             _ => return false,
         };
-        if self.picker.is_some() {
+        if self.picker.is_some()
+            || self.modal != Modal::None
+            || self.flow != Flow::Idle
+            || self.export_tools.pending.is_some()
+        {
             return true;
         }
         if self.tab().multi.active(self.doc()) {
@@ -266,7 +288,9 @@ impl Editor {
                         name,
                         format,
                         bytes,
+                        source: self.doc().path().map(Path::to_path_buf),
                     });
+                    self.export_tools.generation = self.export_tools.generation.wrapping_add(1);
                     self.pick(Picker::Export);
                 } else {
                     self.new_tab();
@@ -360,33 +384,123 @@ impl Editor {
             .file_name(pending.name.clone())
             .filter(if ext == "html" { "HTML" } else { "RTF" }, &[ext])
     }
-    pub fn finish_export_save(&mut self, mut path: PathBuf) {
-        let Some(pending) = self.export_tools.pending.take() else {
-            return;
-        };
+    fn export_destination(&self, pending: &Pending, mut path: PathBuf) -> Result<PathBuf, String> {
         if path.extension().is_none() {
             path.set_extension(pending.format.extension());
         }
-        // Native and fallback dialogs share this path. Never overwrite an existing
-        // file (even a symlink or the original document) without a separate flow.
-        let result = (|| -> std::io::Result<()> {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-            staged.write_all(pending.bytes.as_bytes())?;
-            staged.as_file().sync_all()?;
-            staged.persist_noclobber(&path).map_err(|e| e.error)?;
-            Ok(())
+        let name = path
+            .file_name()
+            .ok_or_else(|| self.tr("请选择文件路径", "Choose a file path").to_owned())?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = std::fs::canonicalize(parent)
+            .map_err(|e| e.to_string())?
+            .join(name);
+        // The exported snapshot might outlive a selection/tab change. Reject
+        // the original source independently of which tabs are now open.
+        if let Some(source) = pending.source.as_ref() {
+            if same_file(source, &path).map_err(|e| e.to_string())? {
+                return Err(self
+                    .tr("目标与原文件相同", "The destination is the original file")
+                    .into());
+            }
+        }
+        for tab in &self.tabs {
+            if let Some(open) = tab.doc.path() {
+                if same_file(open, &path).map_err(|e| e.to_string())? {
+                    return Err(self
+                        .tr(
+                            "目标文件已在标签页打开",
+                            "The destination is open in an editor tab",
+                        )
+                        .into());
+                }
+            }
+        }
+        Ok(path)
+    }
+    pub fn finish_export_save(&mut self, path: PathBuf) {
+        let Some(pending) = self.export_tools.pending.take() else {
+            return;
+        };
+        let result = (|| -> Result<Option<PathBuf>, String> {
+            let path = self.export_destination(&pending, path)?;
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && meta.len() <= MAX_RENDERED as u64 => {
+                    // Native Save dialogs and manual fallback are equivalent.
+                    // Independently review identity + bytes before prompting; a
+                    // native overwrite prompt alone never authorizes a write.
+                    let approved = CopyOverwrite::inspect(&path).map_err(|e| e.to_string())?;
+                    self.export_tools.overwrite = Some(approved);
+                    self.destination = path;
+                    self.prompt(Modal::ConfirmSaveAs);
+                    return Ok(None);
+                }
+                Ok(meta) if meta.is_file() => {
+                    return Err(self
+                        .tr(
+                            "目标文件过大，无法安全确认覆盖",
+                            "Destination is too large for safe overwrite review",
+                        )
+                        .into());
+                }
+                Ok(_) => {
+                    return Err(self
+                        .tr("目标不是常规文件", "The destination is not a regular file")
+                        .into());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            Document::from_text(pending.bytes.clone())
+                .save_copy(&path, None)
+                .map_err(|e| e.to_string())?;
+            Ok(Some(path))
         })();
+        if matches!(result, Ok(None)) {
+            self.export_tools.pending = Some(pending);
+            return;
+        }
+        self.report_export_save(result.map(|p| p.expect("completed export path")));
+    }
+    pub fn confirm_export_overwrite(&mut self, path: PathBuf) {
+        let (Some(pending), Some(overwrite)) = (
+            self.export_tools.pending.take(),
+            self.export_tools.overwrite.take(),
+        ) else {
+            self.cancel_flow();
+            return;
+        };
+        let result = (|| -> Result<PathBuf, String> {
+            // Recheck aliases (including links/open tabs) immediately before use.
+            let path = self.export_destination(&pending, path)?;
+            let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !metadata.is_file() || metadata.len() > MAX_RENDERED as u64 {
+                return Err(self
+                    .tr(
+                        "目标已变化，请重新导出",
+                        "Destination changed; export again",
+                    )
+                    .into());
+            }
+            Document::from_text(pending.bytes)
+                .save_copy(&path, Some(&overwrite))
+                .map_err(|e| e.to_string())?;
+            Ok(path)
+        })();
+        self.report_export_save(result);
+    }
+    fn report_export_save(&mut self, result: Result<PathBuf, String>) {
+        self.cancel_flow();
         match result {
-            Ok(()) => self.notify(format!(
+            Ok(path) => self.notify(format!(
                 "{} {}",
                 self.tr("已导出至", "Exported to"),
                 path.display()
             )),
-            Err(e) => self.notify(format!("{}: {e}", path.display())),
+            Err(e) => self.notify(e),
         }
     }
 }
@@ -423,5 +537,195 @@ mod tests {
         assert_eq!(rtf.matches("\\line\n").count(), 1);
         assert!(rtf.contains("\\tab \\{\\\\\\}"));
         assert!(!rtf.contains('😀'));
+    }
+    // Real offscreen CPUI dialog requests + native picker responses. File
+    // writes happen through the production picker/confirm flow in temp paths.
+    struct TestDesktop {
+        app: Editor,
+        ctx: cpui::Context,
+        surface: cpui::Offscreen,
+        root: tempfile::TempDir,
+        instant: std::time::Instant,
+    }
+    impl TestDesktop {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("source.rs");
+            std::fs::write(
+                &path,
+                "/* keep-before */\nlet value = \"中文😀<&\";\n/* keep-after */\n",
+            )
+            .unwrap();
+            let mut app = Editor::open(root.path().join("config"), true, vec![]);
+            assert!(app.open_path(&path));
+            app.tab_mut().read_only = true;
+            let text = app.doc().text();
+            let start = text.find("let ").unwrap();
+            let end = text.find(';').unwrap() + 1;
+            app.doc_mut().set_selection(start, end).unwrap();
+            let mut ctx = cpui::Context::new(app.skin().ui);
+            ctx.set_window_focused(true);
+            let surface =
+                cpui::Offscreen::with_fonts(980., 640., 1., &crate::appearance_io::editor_fonts())
+                    .unwrap();
+            let mut this = Self {
+                app,
+                ctx,
+                surface,
+                root,
+                instant: std::time::Instant::now(),
+            };
+            this.settle();
+            this
+        }
+        fn frame(&mut self) -> cpui::FrameOutput {
+            self.instant += std::time::Duration::from_millis(64);
+            self.ctx.input.time = Some(self.instant);
+            self.ctx.frame(&mut self.surface, &mut self.app)
+        }
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.frame();
+            }
+        }
+        fn start(&mut self, id: &str) -> cpui::Id {
+            // Exercise the exact production host operation selected by the
+            // trusted built-in dispatch (manifest permission tested separately).
+            self.app.plugin_command(id);
+            assert_eq!(self.app.picker, Some(Picker::Export));
+            let (id, dialog) = self.frame().file_dialog.expect("native export save picker");
+            assert_eq!(dialog.kind, cpui::FileDialogKind::SaveFile);
+            id
+        }
+        fn choose(&mut self, id: cpui::Id, paths: Vec<PathBuf>) {
+            self.ctx.input.file_dialog = Some((id, paths));
+            self.settle();
+        }
+        fn escape(&mut self) {
+            self.ctx.input.push_key(cpui::Key::Escape);
+            self.settle();
+        }
+        fn confirm(&mut self) {
+            self.settle();
+            let shot = self.surface.snapshot();
+            let mut min_x = shot.width;
+            let mut max_x = 0;
+            let mut min_y = shot.height;
+            let mut max_y = 0;
+            let mut count = 0;
+            for y in shot.height / 3..shot.height * 2 / 3 {
+                for x in shot.width / 2..shot.width * 9 / 10 {
+                    let rgb = shot.pixels[(y * shot.width + x) as usize];
+                    let [r, g, b] = [(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255];
+                    if r > 140 && r > g + 60 && r > b + 60 {
+                        count += 1;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(count > 100, "visible explicit destructive confirmation");
+            self.ctx.input.pointer =
+                Some(((min_x + max_x) as f32 / 2., (min_y + max_y) as f32 / 2.));
+            self.frame();
+            self.ctx.input.down = true;
+            self.ctx.input.pressed = true;
+            self.frame();
+            self.ctx.input.down = false;
+            self.ctx.input.released = true;
+            self.settle();
+        }
+    }
+
+    #[test]
+    fn export_actual_picker_freezes_readonly_selection_and_rejects_stale_response() {
+        let mut s = TestDesktop::new();
+        let source = s.app.doc().path().unwrap().to_owned();
+        let original = s.app.doc().text().to_owned();
+        let selection = s.app.doc().selection();
+        let revision = s.app.doc().revision();
+        let tabs = s.app.tabs.len();
+        let keyword = s.app.current_palette().keyword;
+        let old = s.start("cpnotepad-export-tools.save-html");
+        s.choose(old, vec![]);
+        assert!(s.app.picker.is_none());
+        let html_path = s.root.path().join("selected.html");
+        let stale_path = s.root.path().join("stale.html");
+        let current = s.start("cpnotepad-export-tools.save-html");
+        assert_ne!(old, current);
+        s.choose(old, vec![stale_path.clone()]);
+        assert!(!stale_path.exists());
+        assert_eq!(s.app.picker, Some(Picker::Export));
+        // Change selection after invocation; export uses the reviewed snapshot.
+        s.app.doc_mut().set_selection(0, 0).unwrap();
+        s.choose(current, vec![html_path.clone()]);
+        let html = std::fs::read_to_string(html_path).unwrap();
+        assert!(html.contains("中文😀&lt;&amp;"));
+        assert!(html.contains(&format!("color:#{keyword:06x}")));
+        assert!(!html.contains("keep-before") && !html.contains("keep-after"));
+
+        s.app
+            .doc_mut()
+            .set_selection(selection.start, selection.end)
+            .unwrap();
+        let rtf_path = s.root.path().join("selected.rtf");
+        let current = s.start("cpnotepad-export-tools.save-rtf");
+        s.choose(current, vec![rtf_path.clone()]);
+        let rtf = std::fs::read_to_string(rtf_path).unwrap();
+        assert!(rtf.starts_with("{\\rtf1"));
+        assert!(rtf.contains("\\cf2") && rtf.contains("\\cf3"));
+        assert!(rtf.contains("\\u20013?\\u25991?\\u-10179?\\u-8704?"));
+        assert!(!rtf.contains("keep-before") && !rtf.contains("keep-after"));
+        assert_eq!(s.app.doc().text(), original);
+        assert_eq!(s.app.doc().revision(), revision);
+        assert_eq!(s.app.doc().selection(), selection);
+        assert_eq!(s.app.tabs.len(), tabs);
+        assert!(s.app.tab().read_only);
+        assert!(!s.app.doc().is_dirty());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), original);
+    }
+
+    #[test]
+    fn export_actual_picker_overwrite_requires_explicit_review_and_fresh_identity() {
+        let mut s = TestDesktop::new();
+        let source = s.app.doc().path().unwrap().to_owned();
+        let original = std::fs::read(&source).unwrap();
+        let dest = s.root.path().join("target.html");
+        std::fs::write(&dest, "keep target").unwrap();
+        let choose = |s: &mut TestDesktop, p: &Path| {
+            let id = s.start("cpnotepad-export-tools.save-html");
+            s.choose(id, vec![p.to_owned()]);
+        };
+        choose(&mut s, &source);
+        assert_eq!(s.app.modal, Modal::None);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+
+        let alias = s.root.path().join("source-alias.html");
+        std::fs::hard_link(&source, &alias).unwrap();
+        choose(&mut s, &alias);
+        assert_eq!(s.app.modal, Modal::None);
+        assert_eq!(std::fs::read(&alias).unwrap(), original);
+
+        choose(&mut s, &dest);
+        assert_eq!(s.app.modal, Modal::ConfirmSaveAs);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "keep target");
+        s.escape();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "keep target");
+        assert!(!s.app.export_tools.has_overwrite());
+
+        choose(&mut s, &dest);
+        std::fs::write(&dest, "external edits").unwrap();
+        s.confirm();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "external edits");
+
+        choose(&mut s, &dest);
+        s.confirm();
+        let html = std::fs::read_to_string(&dest).unwrap();
+        assert!(html.contains("中文😀&lt;&amp;"));
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(s.app.tab().read_only);
+        assert!(!s.app.doc().is_dirty());
     }
 }

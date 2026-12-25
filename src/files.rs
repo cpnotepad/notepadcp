@@ -45,6 +45,14 @@ const DIALOG: &str = "notepadcp-file-dialog";
 impl Editor {
     pub fn poll_files(&mut self, ui: &mut Ui<'_>) {
         let Some(picker) = self.picker else { return };
+        // A cancelled export must never consume an old native picker result
+        // after a later invocation has prepared a different source snapshot.
+        let export_key = format!("{DIALOG}-export-{}", self.export_tools.generation());
+        let dialog_key = if picker == Picker::Export {
+            export_key.as_str()
+        } else {
+            DIALOG
+        };
         if self.pending_picker {
             self.pending_picker = false;
             let mut dialog = match picker {
@@ -102,10 +110,10 @@ impl Editor {
             if let Some(dir) = base {
                 dialog = dialog.directory(dir);
             }
-            ui.show_file_dialog(DIALOG, dialog);
+            ui.show_file_dialog(dialog_key, dialog);
             return;
         }
-        match ui.file_dialog_outcome(DIALOG) {
+        match ui.file_dialog_outcome(dialog_key) {
             Some(FileDialogOutcome::Chosen(paths)) => {
                 let paths = paths.to_vec();
                 if picker == Picker::Open {
@@ -760,7 +768,9 @@ impl Editor {
         let path = std::mem::take(&mut self.destination);
         self.modal = Modal::None;
         self.show_modal = false;
-        if let Some(overwrite) = self.copy_overwrite.take() {
+        if self.export_tools.has_overwrite() {
+            self.confirm_export_overwrite(path);
+        } else if let Some(overwrite) = self.copy_overwrite.take() {
             self.copy_destination(path, Some(overwrite));
         } else {
             self.save_destination(ui, path, true);
