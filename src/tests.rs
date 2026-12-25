@@ -5857,3 +5857,128 @@ fn dirty_tab_marker_is_red_only_and_disappears_after_undo_or_save() {
         }
     }
 }
+
+#[test]
+fn untitled_number_reuse_respects_open_documents_and_close_transactions() {
+    let mut s = Desktop::new(980., 580.);
+    s.app.prefs.english = true;
+    let first = s.app.tab().id;
+    // Startup may use the system locale, but still reserves ordinal one.
+    assert_eq!(s.app.available_untitled_number(), 2);
+    s.shortcut("mod-n");
+    assert_eq!(s.app.tab().name, "new 2");
+    s.shortcut("mod-w");
+    assert_eq!(s.app.tab().id, first);
+    s.shortcut("mod-n");
+    assert_eq!(s.app.tab().name, "new 2");
+    let second = s.app.tab().id;
+    s.text("keep this draft");
+    s.shortcut("mod-n");
+    assert_eq!(s.app.tab().name, "new 3");
+    let third = s.app.tab().id;
+
+    s.app.activate(s.app.document_index(first).unwrap());
+    s.shortcut("mod-w");
+    assert!(s.app.document_index(first).is_none());
+    s.shortcut("mod-n");
+    assert_eq!(s.app.tab().name, "new 1");
+    let reused = s.app.tab().id;
+    assert_ne!(reused, first);
+
+    s.app.activate(s.app.document_index(second).unwrap());
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    s.key(Key::Escape);
+    s.settle();
+    assert_eq!(
+        s.app.tabs[s.app.document_index(second).unwrap()].doc.text(),
+        "keep this draft"
+    );
+    assert_eq!(s.app.available_untitled_number(), 4);
+
+    s.app.activate(s.app.document_index(second).unwrap());
+    let (request, _) = s
+        .shortcut("mod-s")
+        .file_dialog
+        .or_else(|| s.frame().file_dialog)
+        .unwrap();
+    let saved = s.root.path().join("saved.txt");
+    s.ctx.input.file_dialog = Some((request, vec![saved.clone()]));
+    s.settle();
+    assert_eq!(fs::read_to_string(saved).unwrap(), "keep this draft");
+    assert_eq!(
+        s.app.tabs[s.app.document_index(second).unwrap()].name,
+        "saved.txt"
+    );
+    s.shortcut("mod-n");
+    assert_eq!(s.app.tab().name, "new 2");
+    assert_ne!(s.app.tab().id, second);
+
+    s.app.activate(s.app.document_index(third).unwrap());
+    s.app.tab_mut().pinned = true;
+    s.app.tab_mut().custom_name = Some("new 5".into());
+    assert_eq!(s.app.available_untitled_number(), 4);
+    s.app.new_tab();
+    assert_eq!(s.app.tab().name, "new 4");
+    assert_eq!(s.app.available_untitled_number(), 6);
+    let discard = s.app.tab().id;
+    s.text("throw away");
+    s.shortcut("mod-w");
+    assert_eq!(s.app.modal, Modal::ConfirmClose);
+    click_document_manager_button(&mut s, "Discard");
+    assert!(s.app.document_index(discard).is_none());
+    assert_eq!(s.app.available_untitled_number(), 4);
+    s.app.new_tab();
+    assert_eq!(s.app.tab().name, "new 4");
+    s.app.prefs.untitled_first_line = true;
+    s.text("new 6");
+    assert_eq!(s.app.available_untitled_number(), 7);
+    s.app.open_path(&s.root.path().join("saved.txt"));
+    assert_eq!(s.app.available_untitled_number(), 7);
+}
+
+#[test]
+fn untitled_number_reuse_counts_recovered_aliases_and_clones_once() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let mut editor = Editor::open(profile.clone(), false, vec![]);
+    editor.prefs.english = true;
+    editor.doc_mut().insert("first draft");
+    editor.tab_mut().custom_name = Some("new 3".into());
+    editor.new_tab();
+    assert_eq!(editor.tab().name, "new 2");
+    editor.doc_mut().insert("second draft");
+    editor.clone_to_other_view();
+    assert_eq!(editor.available_untitled_number(), 4);
+    assert!(editor.close_clone_view());
+    assert_eq!(
+        editor.available_untitled_number(),
+        4,
+        "detach is not document close"
+    );
+    assert!(editor.close_requested(Window::MAIN));
+    drop(editor);
+
+    let mut restored = Editor::open(profile, false, vec![]);
+    assert_eq!(restored.tabs.len(), 2);
+    assert!(
+        restored
+            .tabs
+            .iter()
+            .any(|tab| tab.doc.text() == "first draft")
+    );
+    assert!(
+        restored
+            .tabs
+            .iter()
+            .any(|tab| tab.doc.text() == "second draft")
+    );
+    assert_eq!(restored.available_untitled_number(), 4);
+    let actual_file = root.path().join("new 4");
+    fs::write(&actual_file, "real file").unwrap();
+    assert!(restored.open_path(&actual_file));
+    assert_eq!(restored.tab().name, "new 4");
+    restored.new_tab();
+    assert_eq!(restored.tab().name, "new 5");
+    assert_eq!(fs::read_to_string(actual_file).unwrap(), "real file");
+}

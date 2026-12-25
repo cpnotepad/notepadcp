@@ -509,7 +509,7 @@ impl Editor {
         })
     }
     pub fn new_tab(&mut self) {
-        self.untitled += 1;
+        self.untitled = self.available_untitled_number();
         let name = format!("{} {}", self.tr("新文件", "new"), self.untitled);
         let eol = match self.prefs.new_line_ending_index() {
             1 => Eol::CrLf,
