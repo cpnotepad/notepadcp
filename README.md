@@ -39,6 +39,20 @@ See [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases) for avail
 packages: Windows x64 installer and portable ZIP, standalone WinPE x64 EXE,
 separate macOS Intel and Apple Silicon ZIPs, and Linux x86-64 AppImage.
 
+### Homebrew (macOS)
+
+Install the appropriate native package (Apple Silicon or Intel) through the official
+[NotepadCP tap](https://github.com/cpnotepad/homebrew-tap):
+
+```sh
+brew install --cask cpnotepad/tap/notepadcp
+```
+
+Upgrade with `brew upgrade --cask cpnotepad/tap/notepadcp`. The tap tracks verified
+stable GitHub Releases automatically. Current macOS packages are ad-hoc signed,
+not Apple Developer ID signed or notarized; Homebrew does not change macOS security
+protections.
+
 ## Project
 
 [Website source](https://github.com/cpnotepad/cpnotepad.github.io) · [Packaging and build documentation](docs/BUILD.md) · [Windows update documentation](docs/windows-updates.md)

@@ -3,12 +3,16 @@
 """Verify release notes and exact multi-platform CI artifacts before GitHub Release publication."""
 import argparse
 import hashlib
+import plistlib
+import struct
 from pathlib import Path
 import re
 import shutil
 import tempfile
 import tomllib
 import zipfile
+
+from macos_release_zip import verify_macos_zip, CPU
 
 STABLE_TAG = re.compile(r"^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$")
 SHA_LINE = re.compile(r"^([a-f0-9]{64})  ([A-Za-z0-9._-]+)$")
@@ -129,17 +133,11 @@ def verify_and_stage(repo_root: Path, tag: str, commit: str, artifacts_dir: Path
 
     macos_x64_dir = artifacts_dir / "macos-x86_64"
     macos_x64_hashes = parse_checksums(macos_x64_dir / "SHA256SUMS", {macos_x64})
-    check_zip_entries(
-        macos_x64_dir / macos_x64,
-        {"NotepadCP.app/Contents/MacOS/NotepadCP", "NotepadCP.app/Contents/Info.plist"},
-    )
+    verify_macos_zip((macos_x64_dir / macos_x64).read_bytes(), version, "x86_64")
 
     macos_arm64_dir = artifacts_dir / "macos-arm64"
     macos_arm64_hashes = parse_checksums(macos_arm64_dir / "SHA256SUMS", {macos_arm64})
-    check_zip_entries(
-        macos_arm64_dir / macos_arm64,
-        {"NotepadCP.app/Contents/MacOS/NotepadCP", "NotepadCP.app/Contents/Info.plist"},
-    )
+    verify_macos_zip((macos_arm64_dir / macos_arm64).read_bytes(), version, "arm64")
 
     staged = [
         (linux_dir / linux_appimage, linux_hashes[linux_appimage]),
@@ -216,8 +214,13 @@ def self_test() -> None:
             mac = artifacts / f"macos-{arch}"
             name = f"NotepadCP-0.3.5-macos-{arch}.zip"
             with zipfile.ZipFile(mac / name, "w") as z:
-                z.writestr("NotepadCP.app/Contents/MacOS/NotepadCP", b"\xcf\xfa\xed\xfe")
-                z.writestr("NotepadCP.app/Contents/Info.plist", b"<plist/>")
+                z.writestr("NotepadCP.app/Contents/MacOS/NotepadCP",
+                           struct.pack("<IIIIIIII", 0xFEEDFACF, CPU[arch], 0, 2, 0, 0, 0, 0))
+                z.writestr("NotepadCP.app/Contents/Info.plist",
+                           plistlib.dumps({"CFBundleIdentifier": "app.notepadcp.editor",
+                                           "CFBundleExecutable": "NotepadCP",
+                                           "CFBundleVersion": "0.3.5",
+                                           "CFBundleShortVersionString": "0.3.5"}))
             write_sums(mac, [name])
 
         out = root / "release-assets"

@@ -39,6 +39,19 @@
 实际提供的下载为准：Windows x64 安装版和免安装 ZIP、WinPE x64 单 EXE、
 macOS Intel 和 Apple Silicon 两种 ZIP，以及 Linux x86-64 AppImage。
 
+### Homebrew（macOS）
+
+通过 [NotepadCP Tap](https://github.com/cpnotepad/homebrew-tap) 安装，自动选择适合
+Apple Silicon 或 Intel 的原生安装包：
+
+```sh
+brew install --cask cpnotepad/tap/notepadcp
+```
+
+使用 `brew upgrade --cask cpnotepad/tap/notepadcp` 升级。Tap 会自动跟随已核验的
+GitHub 稳定版发布。目前 macOS 安装包仅 ad-hoc 签名，未经 Apple Developer ID 签名或公证；
+Homebrew 不会改变 macOS 的安全保护机制。
+
 ## 项目信息
 
 [官网源码](https://github.com/cpnotepad/cpnotepad.github.io) · [打包与构建文档](docs/BUILD.md) · [Windows 更新说明](docs/windows-updates.md)

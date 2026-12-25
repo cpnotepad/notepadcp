@@ -221,7 +221,7 @@ jobs:
         with:
           name: NotepadCP-winpe-x64-${{ github.sha }}
           path: ${{ runner.temp }}/artifacts/winpe-x64
-      - name: Verify release notes, all 6 assets and SHA256SUMS
+      - name: Verify release notes, all 6 assets, Homebrew macOS ZIP layout and SHA256SUMS
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -376,3 +376,8 @@ jobs:
             cat "$stage/SHA256SUMS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Homebrew release handoff
+        run: |
+          echo "### Homebrew distribution" >> "$GITHUB_STEP_SUMMARY"
+          echo "The [NotepadCP tap](https://github.com/cpnotepad/homebrew-tap/actions/workflows/sync-release.yml) checks the published stable release and this successful desktop workflow hourly, then verifies both macOS ZIPs and updates its Cask." >> "$GITHUB_STEP_SUMMARY"
+          echo "No cross-repository credential is required. The tap can also be synchronized manually without rebuilding or publishing a release." >> "$GITHUB_STEP_SUMMARY"
