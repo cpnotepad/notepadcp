@@ -1,22 +1,15 @@
 # First-party compatibility plugin candidates
 
-These independently written MIT packages use NotepadCP's portable JSON and
-import-free Wasm ABI. They contain no upstream Notepad++ code, DLLs, icons,
-or user data. They are not official ports of the upstream projects; the
-following public feature descriptions served only as requirements:
+These are independently written MIT implementations. Upstream plugin names identify behavioral references; their binaries, source, artwork and branding are not shipped. A package can declare shortcut suggestions. The editor alone resolves conflicts and saves user changes; suggestions cannot override system or reserved editor shortcuts.
 
-| Candidate | Feature reference | Implemented | Not implemented |
+| Tool | Offline/installation | Implemented commands and surfaces | Boundaries |
 |---|---|---|---|
-| JSON Tools | [JsonTools](https://github.com/molsonkiko/JsonToolsNppPlugin) (Apache-2.0 upstream) | JSON pretty, compact, recursive stable key sort preserving duplicate keys and exact numeric/escape spellings | JSON tree viewer, path tools, schema, conversion and advanced query features |
-| MIME Tools | [Mime tools](https://github.com/npp-plugins/mimetools) (GPL upstream) | UTF-8 Base64, quoted-printable and URL percent encode/decode | SAML decoding, arbitrary binary-file writes, form-specific '+' conversion |
-| Text Converter | [Npp Converter](https://github.com/npp-plugins/converter) (GPL upstream) | UTF-8 byte ↔ hexadecimal and unsigned 64-bit decimal/hex/binary/octal conversion | Native conversion panel, INI settings, binary-file writes |
-| Text Export Tools | [NppExport](https://github.com/chcg/NPP_ExportPlugin) (upstream license not confirmed; no source reused) | Escaped UTF-8 HTML and Unicode RTF to a **new unsaved document**; source unchanged, use Save As | Syntax-colored WYSIWYG export, native rich clipboard, direct file access |
+| [JSON Tools](https://github.com/molsonkiko/JsonToolsNppPlugin) | Removable market package (local candidate 1.1.0; published 1.0.0 remains unchanged) | Selection or document pretty/compact/key sort; syntax, tree and cursor path; JSON fragment selection, array sorts, JSONL, JSON→YAML, quoting, INI tree, regex result extraction, schema validation/association/inference/sampling, local file and explicit public HTTPS imports, error history/settings/self-tests | Strict JSON, bounded resources. Not a drop-in RemesPath/JSON5 plugin; schema retrieval is local, sampling only returns validated results. Historical 1.0.0 does not gain the new host commands until the matching candidate is chosen. |
+| [MIME Tools](https://github.com/npp-plugins/mimetools) | Built-in | Base64 including padded, LF, per-line and strict variants; quoted-printable; RFC1738/extended/full URL transforms with per-line variants; bounded SAML decode; About | Results must be UTF-8 editor text. Never runs or interprets decoded XML. |
+| [Converter](https://github.com/npp-plugins/converter) | Built-in | Text/hex round trip, integer base conversions, live conversion panel, edit/store local config, About | Modal rather than docked. Preserves source on error; not a binary-document editor. |
+| [Text Export Tools](https://github.com/chcg/NPP_ExportPlugin) | Built-in | Highlighted HTML/RTF file export plus HTML, RTF, or all clipboard formats alongside plain text; original new-document exports remain | New files only; selection or whole document. Platform clipboard support depends on the desktop's advertised capability; unsupported formats fail visibly rather than claiming successful rich copy. |
 
-No license is borrowed from the upstream reference implementations. All
-candidate source and generated assets are distributed under this folder's
-[MIT license](LICENSE). The Wasm guests are import-free, bounded by the host's
-existing memory/fuel/input/output limits, and invoked manually. Invalid input
-or exhausted budgets leave the source unchanged.
+Host-native contributions are pinned to the exact first-party package bytes: neither an ID, matching display name nor an arbitrary downloaded manifest conveys file, network or clipboard access. Network import is a user-invoked HTTPS GET; no free-form headers, credentials, redirects or private destinations. Tree/schema/regex/encoding tools never run third-party plugin scripts.
 
 Build locally with Rust 1.89+ and the installed `wasm32-unknown-unknown`
 target:
@@ -26,15 +19,12 @@ python3 official-plugins/build.py
 cargo test --locked -p notepadcp-plugins --test official_candidates
 ```
 
-The generated files in `packages/` can be installed via the editor's local
-JSON review action. They are not built-ins, and this folder is not included in
-desktop distribution packaging. These **1.0.0 candidates are unpublished**:
-publish exact separately-reviewed plugin releases and register their hashes
-only after the owner authorizes publication. The companion JSON files in
-`metadata/` are generated alongside the packages and may be included with each
-tagged public plugin release. They declare candidate compatibility with SDK 1
-and the anticipated minimum version 0.3.6. Confirm that minimum against the
-first actual compatible editor release before publishing. They do not claim
-the old 0.3.5 public binary supports the marketplace/new-document features.
-The tagged plugin source must include its MIT license; submit just its public
-repository URL to the registry bot.
+The MIME Tools, Text Converter, and Text Export Tools manifests in
+`crates/plugins/bundled/` are embedded into the application on every target.
+They can be disabled, but cannot be removed or shadowed by downloaded
+packages; upgrading the editor upgrades these three tools. They need no
+runtime network access or registry metadata.
+
+JSON Tools stays independently installable and removable. Its local candidate
+under `packages/` is not a change to the published 1.0.0 release. Do not
+publish or register a new package without explicit maintainer approval.

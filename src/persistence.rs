@@ -269,7 +269,8 @@ impl Preferences {
             .plugin_shortcuts
             .into_iter()
             .filter(|(k, v)| {
-                crate::extensions::valid_identifier(k) && crate::keymap::safe_shortcut(v).is_some()
+                crate::extensions::valid_identifier(k)
+                    && (v.is_empty() || crate::keymap::safe_shortcut(v).is_some())
             })
             .take(128)
             .collect();

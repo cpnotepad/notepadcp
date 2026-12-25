@@ -15,6 +15,9 @@ pub struct CommandInfo<'a> {
     pub output: CommandOutput,
     /// A built-in, pure JSON operation, not arbitrary Wasm or a plugin-ID allowlist.
     pub json_transform: bool,
+    pub default_shortcut: Option<&'a str>,
+    pub host_tool: bool,
+    pub builtin_transform: bool,
     pub id: &'a str,
     pub name: &'a str,
 }
@@ -32,6 +35,8 @@ pub enum CommandOutput {
 pub(super) struct TextCommand {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub default_shortcut: Option<String>,
     #[serde(default)]
     pub output: CommandOutput,
     action: Action,
@@ -62,6 +67,8 @@ enum Action {
     JsonPretty,
     JsonCompact,
     JsonSortKeys,
+    HostTool,
+    BuiltinTransform,
     Wasm {
         export: String,
     },
@@ -71,6 +78,12 @@ const fn one() -> u32 {
 }
 
 impl TextCommand {
+    pub(super) fn host_tool(&self) -> bool {
+        matches!(self.action, Action::HostTool)
+    }
+    pub(super) fn builtin_transform(&self) -> bool {
+        matches!(self.action, Action::BuiltinTransform)
+    }
     pub(super) fn json_transform(&self) -> bool {
         matches!(
             self.action,
@@ -84,6 +97,14 @@ impl TextCommand {
         }
     }
     pub(super) fn validate(&self) -> Result<(), PluginError> {
+        if self.default_shortcut.as_ref().is_some_and(|key| {
+            key.is_empty()
+                || key.len() > 52
+                || !key.is_ascii()
+                || key.bytes().any(|b| b.is_ascii_control())
+        }) {
+            return Err(error("invalid default shortcut declaration"));
+        }
         match &self.action {
             Action::Wrap { before, after } if before.len() + after.len() > MAX_AFFIX => {
                 Err(error("command prefix and suffix exceed 16 KiB together"))
@@ -114,6 +135,10 @@ impl TextCommand {
             Action::JsonPretty => json(input, true)?,
             Action::JsonCompact => json(input, false)?,
             Action::JsonSortKeys => sort_json(input)?,
+            Action::HostTool => return Err(error("This command requires the editor UI")),
+            Action::BuiltinTransform => {
+                crate::mime_converter::transform(&self.id, input).map_err(error)?
+            }
             Action::Wasm { .. } => return Err(error("missing Wasm runtime")),
         };
         if result.len() > MAX_COMMAND_OUTPUT {

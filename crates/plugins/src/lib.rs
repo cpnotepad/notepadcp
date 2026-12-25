@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Local plugins: paired themes, lexical rules, and explicitly invoked text commands.
 mod commands;
+pub mod json_https;
+pub mod json_schema_tools;
+pub mod json_suite;
 mod markdown;
 pub mod market;
+pub mod mime_converter;
 mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
@@ -26,7 +30,16 @@ const CORE: &str = include_str!("../../../plugins/notepadcp-core-themes.json");
 const THEMES: &str = include_str!("../../../plugins/notepadcp-themes.json");
 const SYNTAX: &str = include_str!("../../../plugins/notepadcp-syntax.json");
 const TEXT_TOOLS: &str = include_str!("../../../plugins/notepadcp-text-tools.json");
-const OFFICIAL: [&str; 4] = [CORE, THEMES, SYNTAX, TEXT_TOOLS];
+// All targets, including portable/PE, carry these manifests inside the executable.
+const OFFICIAL: [&str; 7] = [
+    CORE,
+    THEMES,
+    SYNTAX,
+    TEXT_TOOLS,
+    include_str!("../bundled/cpnotepad-mime-tools.json"),
+    include_str!("../bundled/cpnotepad-converter.json"),
+    include_str!("../bundled/cpnotepad-export-tools.json"),
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TokenKind {
@@ -280,6 +293,20 @@ impl Manifest {
             if !id(&command.id) || !label(&command.name) || !command_ids.insert(&command.id) {
                 return Err(error("invalid or duplicate command ID or display name"));
             }
+            if command.host_tool() || command.builtin_transform() {
+                // IDs/owner claims cannot grant filesystem, clipboard, picker or transport access.
+                // Recognize the exact bundled bytes or the reviewed, pinned first-party JSON package.
+                let official = OFFICIAL.iter().any(|s| s.as_bytes() == bytes)
+                    || bytes
+                        == include_bytes!(
+                            "../../../official-plugins/packages/cpnotepad-json-tools.json"
+                        );
+                if !official || !command.id.starts_with(&format!("{}.", m.id)) {
+                    return Err(error(
+                        "native tool operations require the exact reviewed first-party package",
+                    ));
+                }
+            }
             command.validate()?;
         }
         let exports = || m.commands.iter().filter_map(TextCommand::wasm_export);
@@ -439,16 +466,22 @@ impl PluginManager {
     }
     /// Enumerates enabled, explicitly declared pure text transformations.
     pub fn commands(&self) -> impl Iterator<Item = CommandInfo<'_>> {
-        self.plugins.values().filter(|e| e.enabled).flat_map(|e| {
-            e.manifest.commands.iter().map(|cmd| CommandInfo {
-                id: &cmd.id,
-                name: &cmd.name,
-                plugin_id: &e.manifest.id,
-                plugin_name: &e.manifest.name,
-                output: cmd.output,
-                json_transform: cmd.json_transform(),
+        self.plugins
+            .values()
+            .filter(|e| e.enabled && e.approved)
+            .flat_map(|e| {
+                e.manifest.commands.iter().map(|cmd| CommandInfo {
+                    id: &cmd.id,
+                    name: &cmd.name,
+                    plugin_id: &e.manifest.id,
+                    plugin_name: &e.manifest.name,
+                    output: cmd.output,
+                    json_transform: cmd.json_transform(),
+                    host_tool: cmd.host_tool(),
+                    builtin_transform: cmd.builtin_transform(),
+                    default_shortcut: cmd.default_shortcut.as_deref(),
+                })
             })
-        })
     }
 
     pub fn command_ids_for(&self, id: &str) -> Vec<String> {

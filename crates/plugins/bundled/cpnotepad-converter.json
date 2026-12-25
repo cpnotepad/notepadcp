@@ -1,0 +1,88 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "cpnotepad-converter",
+  "name": "Text Converter",
+  "version": "1.0.0",
+  "permissions": [
+    "commands"
+  ],
+  "commands": [
+    {
+      "id": "cpnotepad-converter.hex-encode",
+      "name": "Text to Hex",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.hex-decode",
+      "name": "Hex to Text",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.dec-hex",
+      "name": "Decimal to Hex",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.hex-dec",
+      "name": "Hex to Decimal",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.dec-bin",
+      "name": "Decimal to Binary",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.bin-dec",
+      "name": "Binary to Decimal",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.dec-oct",
+      "name": "Decimal to Octal",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.oct-dec",
+      "name": "Octal to Decimal",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.panel",
+      "name": "Conversion panel",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.edit-config",
+      "name": "Edit configuration file",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-converter.about",
+      "name": "About Converter",
+      "action": {
+        "op": "host_tool"
+      }
+    }
+  ]
+}

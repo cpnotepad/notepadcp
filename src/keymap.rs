@@ -212,6 +212,16 @@ impl Editor {
                     if ui.button(tr("返回", "Back")).small().ghost().clicked() {
                         self.mapper.editing_plugin = None;
                     }
+                    if ui
+                        .button(tr("恢复插件默认", "Restore default"))
+                        .small()
+                        .outline()
+                        .clicked()
+                    {
+                        self.restore_plugin_binding(&id);
+                        self.mapper.editing_plugin = None;
+                        self.mapper.error.clear();
+                    }
                     if ui.button(tr("应用", "Apply")).small().primary().clicked() {
                         match self.set_plugin_binding(&id, &self.mapper.value.clone()) {
                             Ok(()) => {

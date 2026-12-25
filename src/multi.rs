@@ -45,6 +45,30 @@ impl Multi {
         self.revision = d.revision();
         let _ = d.set_selection(at, at);
     }
+    pub fn select_ranges(&mut self, d: &mut Document, ranges: Vec<Range<usize>>) -> Result<(), ()> {
+        if ranges.is_empty()
+            || ranges.len() > MAX_CARETS
+            || ranges
+                .iter()
+                .any(|r| r.is_empty() || d.text().get(r.clone()).is_none())
+            || ranges.windows(2).any(|w| w[0].end > w[1].start)
+        {
+            return Err(());
+        }
+        self.clear();
+        if ranges.len() == 1 {
+            let r = &ranges[0];
+            d.set_selection(r.start, r.end).map_err(|_| ())?;
+        } else {
+            let target = ranges.last().unwrap().end;
+            self.spans = ranges
+                .into_iter()
+                .map(|range| Span { range, pad: 0 })
+                .collect();
+            self.set(d, target);
+        }
+        Ok(())
+    }
     pub fn add(&mut self, d: &mut Document, at: usize) {
         if !self.active(d) {
             self.clear();

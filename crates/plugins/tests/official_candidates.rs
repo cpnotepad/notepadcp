@@ -5,21 +5,28 @@ fn manager() -> (PluginManager, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut mgr = PluginManager::new();
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../official-plugins/packages");
-    for name in [
-        "cpnotepad-json-tools",
+    for id in [
         "cpnotepad-mime-tools",
         "cpnotepad-converter",
         "cpnotepad-export-tools",
     ] {
-        let ready = mgr
-            .prepare_install(&packages.join(format!("{name}.json")))
-            .unwrap();
-        if name != "cpnotepad-json-tools" {
-            assert!(ready.info().needs_approval);
-        }
-        assert!(!mgr.commands().any(|c| c.plugin_id == name));
-        mgr.install_prepared(ready, dir.path()).unwrap();
+        assert!(mgr
+            .plugins()
+            .any(|p| p.id == id && p.builtin && p.enabled && !p.needs_approval));
+        assert!(mgr.uninstall(id).is_err());
+        assert!(mgr.set_enabled(id, false));
+        assert!(!mgr.commands().any(|c| c.plugin_id == id));
+        assert!(mgr.set_enabled(id, true));
+        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("bundled")
+            .join(format!("{id}.json"));
+        assert!(mgr.prepare_install(&original).is_err());
     }
+    assert!(!mgr.plugins().any(|p| p.id == "cpnotepad-json-tools"));
+    let ready = mgr
+        .prepare_install(&packages.join("cpnotepad-json-tools.json"))
+        .unwrap();
+    mgr.install_prepared(ready, dir.path()).unwrap();
     (mgr, dir)
 }
 #[test]
@@ -120,7 +127,7 @@ fn export_is_new_document_and_escapes_markup_and_unicode() {
     let p = "cpnotepad-export-tools";
     assert!(m
         .commands()
-        .filter(|c| c.plugin_id == p)
+        .filter(|c| c.plugin_id == p && !c.host_tool)
         .all(|c| c.output == CommandOutput::NewDocument));
     let html = m
         .run_command(&format!("{p}.html"), "<script>& 中文🙂")
@@ -135,4 +142,31 @@ fn export_is_new_document_and_escapes_markup_and_unicode() {
             && rtf.contains("\\u20013?")
             && rtf.contains("\\par\nBye")
     );
+}
+
+#[test]
+fn only_exact_packages_contribute_privileged_native_actions() {
+    let (mut mgr, dir) = manager();
+    let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../official-plugins/packages/cpnotepad-json-tools.json");
+    let mut spoof: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&original).unwrap()).unwrap();
+    spoof["name"] = serde_json::json!("Unofficial clone");
+    let path = dir.path().join("clone.json");
+    std::fs::write(&path, serde_json::to_vec(&spoof).unwrap()).unwrap();
+    assert!(mgr.prepare_install(&path).is_err());
+    assert!(mgr
+        .commands()
+        .any(|c| c.id == "cpnotepad-json-tools.json-from-url" && c.host_tool));
+    assert!(mgr
+        .run_command("cpnotepad-json-tools.json-from-url", "https://example.com")
+        .is_err());
+    mgr.uninstall("cpnotepad-json-tools").unwrap();
+    assert!(!mgr
+        .commands()
+        .any(|c| c.id == "cpnotepad-json-tools.json-from-url"));
+    assert!(mgr.set_enabled("cpnotepad-export-tools", false));
+    assert!(!mgr
+        .commands()
+        .any(|c| c.id == "cpnotepad-export-tools.save-html"));
 }

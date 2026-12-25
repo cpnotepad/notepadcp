@@ -223,7 +223,9 @@ impl Market {
         for info in &installed {
             groups[1].push(Row {
                 installed: Some(info.clone()),
-                entry: entries.iter().find(|e| e.id == info.id).cloned(),
+                entry: (!info.builtin)
+                    .then(|| entries.iter().find(|e| e.id == info.id).cloned())
+                    .flatten(),
             });
         }
         for e in entries {

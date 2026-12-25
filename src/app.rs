@@ -44,6 +44,8 @@ pub enum Modal {
     SessionPlan,
     Settings,
     Plugins,
+    JsonTools,
+    ConverterTools,
     About,
     ConfirmUpdate,
     Run,
@@ -180,6 +182,9 @@ impl Tab {
 }
 
 pub struct Editor {
+    pub json_tools: crate::json_tools_ui::JsonToolsState,
+    pub converter_tools: crate::converter_tools_ui::ConverterState,
+    pub export_tools: crate::export_tools_ui::ExportToolsState,
     pub tabs: Vec<Tab>,
     pub(crate) document_switcher: crate::document_switcher::Switcher,
     pub current: usize,
@@ -385,6 +390,9 @@ impl Editor {
             program: String::new(),
             args: String::new(),
             print_selection: false,
+            json_tools: Default::default(),
+            converter_tools: Default::default(),
+            export_tools: Default::default(),
             plugin_remove: String::new(),
             plugin_review: None,
             focus_editor: true,

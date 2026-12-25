@@ -334,7 +334,22 @@ impl Editor {
         self.changed_settings = true;
     }
     pub fn plugin_command(&mut self, id: &str) {
-        if self.tab().read_only {
+        let Some((host, builtin)) = self
+            .plugins
+            .commands()
+            .find(|c| c.id == id)
+            .map(|c| (c.host_tool, c.builtin_transform))
+        else {
+            return;
+        };
+        if host {
+            if !self.try_json_tool(id) && !self.try_converter_tool(id) && !self.try_export_tool(id)
+            {
+                self.notify(self.tr(
+                    "当前版本不支持此插件命令",
+                    "Plugin command is not supported in this build",
+                ));
+            }
             return;
         }
         let mut range = self.doc().selection();
@@ -348,6 +363,9 @@ impl Editor {
                         c.json_transform,
                     )
                 });
+        if self.tab().read_only && !export {
+            return;
+        }
         if json && self.tab().multi.active(self.doc()) {
             self.notify(if self.prefs.english {
                 "Select one JSON range at a time."
@@ -376,7 +394,20 @@ impl Editor {
             return;
         }
         let keep_last_eol = json && whole && input.ends_with(['\r', '\n']);
-        match self.plugins.run_command(id, input) {
+        let result = if builtin
+            && matches!(
+                id,
+                "cpnotepad-converter.hex-encode" | "cpnotepad-converter.hex-decode"
+            ) {
+            self.converter_hex_format()
+                .and_then(|f| {
+                    notepadcp_plugins::mime_converter::transform_with_format(id, input, &f)
+                })
+                .map_err(notepadcp_plugins::PluginError)
+        } else {
+            self.plugins.run_command(id, input)
+        };
+        match result {
             Err(e) => {
                 if json && !self.prefs.english {
                     if let Some(reason) = e.0.strip_prefix("invalid JSON: ") {

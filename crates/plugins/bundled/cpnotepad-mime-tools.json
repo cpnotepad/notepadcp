@@ -1,0 +1,137 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "cpnotepad-mime-tools",
+  "name": "MIME Tools",
+  "version": "1.0.0",
+  "permissions": [
+    "commands"
+  ],
+  "commands": [
+    {
+      "id": "cpnotepad-mime-tools.base64-encode",
+      "name": "Base64 encode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-decode",
+      "name": "Base64 decode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode",
+      "name": "URL encode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-decode",
+      "name": "URL decode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.qp-encode",
+      "name": "Quoted-printable encode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.qp-decode",
+      "name": "Quoted-printable decode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-encode-padding",
+      "name": "Base64 encode with padding",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-encode-unix",
+      "name": "Base64 encode with Unix EOL",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-encode-line",
+      "name": "Base64 encode by line",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-decode-strict",
+      "name": "Base64 decode (strict)",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.base64-decode-line",
+      "name": "Base64 decode by line",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode-line",
+      "name": "URL encode RFC 1738 by line",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode-extended",
+      "name": "URL encode extended",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode-extended-line",
+      "name": "URL encode extended by line",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode-full",
+      "name": "URL encode full",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.url-encode-full-line",
+      "name": "URL encode full by line",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.saml-decode",
+      "name": "SAML decode",
+      "action": {
+        "op": "builtin_transform"
+      }
+    },
+    {
+      "id": "cpnotepad-mime-tools.about",
+      "name": "About MIME Tools",
+      "action": {
+        "op": "host_tool"
+      }
+    }
+  ]
+}

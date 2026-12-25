@@ -7,6 +7,6 @@
   "platforms": [
     "all"
   ],
-  "description": "Format, compact and sort JSON.",
+  "description": "JSON formatting, tree navigation, syntax checks, schemas, data conversion and import.",
   "license": "MIT"
 }

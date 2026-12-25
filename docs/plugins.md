@@ -80,6 +80,8 @@ Ranges are sorted, nonoverlapping UTF-8 byte ranges.
 - `dedupe_lines`: retain the first occurrence of each identical line.
 - `json_pretty`, `json_compact`, `json_sort_keys`: preserve duplicates, string escapes and number spellings; sort stably by decoded object keys when requested. With one selection, process only that fragment. With just a caret, process the whole current document. Empty or malformed input is not changed. JSON operations preserve the document encoding, BOM, and line-ending convention; Wasm and snippet commands do not acquire this full-document fallback.
 
+Optional `default_shortcut` (for example `Ctrl+Alt+Shift+P`) suggests an editor-local key for a stable command ID. The host can reject reserved, conflicting or unsafe chords. Settings → Shortcut Mapper → Plugins lets the user override, clear, or restore the package default. Old manifests without this field remain unbound until the user assigns a key.
+
 Optional command `output: "new_document"` opens a new unsaved document from the selected text (or current document when no selection); the default replaces the selection.
 For an action `{"op":"wasm","export":"my_command"}`, provide a single `wasm_hex`
 field containing the binary module encoded as hex. Include the module only

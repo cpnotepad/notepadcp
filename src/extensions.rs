@@ -136,14 +136,18 @@ impl Editor {
                     command.id.to_owned(),
                     command.name.to_owned(),
                     self.plugin_binding(command.id),
+                    command.host_tool
+                        || command.output == notepadcp_plugins::CommandOutput::NewDocument,
                 ));
         }
         for ((id, name), commands) in groups {
             ui.key(id, |ui| {
                 ui.submenu(name).children(|ui| {
-                    for (command, label, key) in commands {
+                    for (command, label, key, nonmutating_dispatch) in commands {
                         ui.key(&command, |ui| {
-                            let item = ui.menu_item(label).disabled(self.tab().read_only);
+                            let item = ui
+                                .menu_item(label)
+                                .disabled(self.tab().read_only && !nonmutating_dispatch);
                             let item = if let Some(key) = key {
                                 item.shortcut(key)
                             } else {
@@ -160,35 +164,49 @@ impl Editor {
         }
     }
     pub fn plugin_shortcut_pressed(&self, ui: &Ui<'_>) -> Option<String> {
-        if !self.tab().view.focused || self.tab().read_only {
+        if !self.tab().view.focused {
             return None;
         }
         self.plugins
             .commands()
             .find(|c| {
-                self.plugin_binding(c.id)
-                    .is_some_and(|s| ui.shortcut_pressed(s))
+                (!self.tab().read_only
+                    || c.host_tool
+                    || c.output == notepadcp_plugins::CommandOutput::NewDocument)
+                    && self
+                        .plugin_binding(c.id)
+                        .is_some_and(|s| ui.shortcut_pressed(s))
             })
             .map(|x| x.id.to_owned())
     }
     pub fn plugin_binding(&self, id: &str) -> Option<Shortcut> {
-        let chord = crate::keymap::safe_shortcut(self.prefs.plugin_shortcuts.get(id)?)?;
-        if self.regular_binding_exists(chord) {
+        let command = self.plugins.commands().find(|c| c.id == id)?;
+        let candidate = |c: notepadcp_plugins::CommandInfo<'_>| {
+            let user = self.prefs.plugin_shortcuts.get(c.id);
+            let raw = user.map(String::as_str).or(c.default_shortcut)?;
+            crate::keymap::safe_shortcut(raw).map(|key| (key, user.is_some()))
+        };
+        let (key, mine_is_user) = candidate(command)?;
+        if self.regular_binding_exists(key) {
             return None;
         }
-        // A manually edited profile with two owners uses deterministic precedence.
-        if self.plugins.commands().any(|c| {
-            c.id < id
-                && self
-                    .prefs
-                    .plugin_shortcuts
-                    .get(c.id)
-                    .and_then(|s| crate::keymap::safe_shortcut(s))
-                    == Some(chord)
+        // Explicit assignments win over suggestions. Ties (including an
+        // externally changed profile) are deterministic, never package load order.
+        if self.plugins.commands().any(|other| {
+            other.id != id
+                && candidate(other).is_some_and(|(other_key, other_is_user)| {
+                    other_key == key
+                        && ((other_is_user && !mine_is_user)
+                            || (other_is_user == mine_is_user && other.id < id))
+                })
         }) {
             return None;
         }
-        Some(chord)
+        Some(key)
+    }
+    pub fn restore_plugin_binding(&mut self, id: &str) {
+        self.prefs.plugin_shortcuts.remove(id);
+        self.changed_settings = true;
     }
     fn regular_binding_exists(&self, chord: Shortcut) -> bool {
         crate::menu::Cmd::ALL
@@ -201,8 +219,15 @@ impl Editor {
                 .tr("插件命令不可用", "Plugin command is unavailable")
                 .into());
         }
+        if self.prefs.plugin_shortcuts.len() >= 128 && !self.prefs.plugin_shortcuts.contains_key(id)
+        {
+            return Err(self
+                .tr("插件快捷键数量已达上限", "Plugin shortcut limit reached")
+                .into());
+        }
         if value.trim().is_empty() {
-            self.prefs.plugin_shortcuts.remove(id);
+            // Empty is an explicit opt-out, not "use the manifest default".
+            self.prefs.plugin_shortcuts.insert(id.into(), String::new());
         } else {
             let chord = crate::keymap::safe_shortcut(value)
                 .ok_or(self.tr("请选择有效组合键", "Use a valid command shortcut"))?;
@@ -214,13 +239,6 @@ impl Editor {
             {
                 return Err(self
                     .tr("快捷键已被占用", "Shortcut is already assigned")
-                    .into());
-            }
-            if self.prefs.plugin_shortcuts.len() >= 128
-                && !self.prefs.plugin_shortcuts.contains_key(id)
-            {
-                return Err(self
-                    .tr("插件快捷键数量已达上限", "Plugin shortcut limit reached")
                     .into());
             }
             self.prefs

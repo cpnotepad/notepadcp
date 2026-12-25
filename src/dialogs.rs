@@ -111,6 +111,8 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::ConfirmPlugin => ("卸载插件？", "Uninstall plugin?"),
         Modal::ReviewPlugin => ("审核插件", "Review plugin"),
         Modal::Settings => ("首选项", "Preferences"),
+        Modal::JsonTools => ("JSON 工具", "JSON Tools"),
+        Modal::ConverterTools => ("转换工具", "Conversion Tools"),
         Modal::Plugins => ("插件管理", "Plugin Manager"),
         Modal::About => ("关于 NotepadCP", "About NotepadCP"),
         Modal::ConfirmUpdate => ("安装更新？", "Install update?"),
@@ -167,7 +169,11 @@ impl Editor {
         };
         let wide_udl = matches!(
             mode,
-            Modal::UserLanguages | Modal::EditUserLanguage | Modal::Plugins
+            Modal::UserLanguages
+                | Modal::EditUserLanguage
+                | Modal::Plugins
+                | Modal::JsonTools
+                | Modal::ConverterTools
         );
         let dialog_width = (ui.window_size().0 - 48.).clamp(250., 660.);
         let dialog = if mode == Modal::About {
@@ -335,6 +341,8 @@ impl Editor {
                 }
                 Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
                 Modal::Settings => Action::Wait,
+                Modal::JsonTools => {self.render_json_tools(ui); dismiss_button(ui, done)},
+                Modal::ConverterTools => {self.render_converter_tools(ui); dismiss_button(ui, done)},
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
                     // Keep the close button outside the scrolling details. Windows can
@@ -521,6 +529,9 @@ impl Editor {
     }
 
     fn dismiss_editor_dialog(&mut self, mode: Modal) {
+        if mode == Modal::JsonTools {
+            self.cancel_json_tools_dialog();
+        }
         if mode == Modal::Plugins {
             self.market.cancel();
         }

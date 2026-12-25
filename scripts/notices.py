@@ -183,6 +183,16 @@ class Notices:
             for path in files:
                 key = self.add(path.read_text(encoding="utf-8-sig"))
                 yield f"  {path.relative_to(root).as_posix()}: {key}"
+        elif (pkg["name"], pkg["version"]) in {("vsimd","0.8.0"),("uuid-simd","0.8.0")}:
+            # These crates.io archives omit the workspace-root license.
+            revision = "d74c030d9dc4f3cae02146d1f497ff62726ef09a"
+            vcs = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))
+            if vcs["git"]["sha1"] != revision or pkg["repository"] != "https://github.com/Nugine/simd":
+                raise ValueError("Unexpected SIMD release source")
+            digest = self.add((ROOT/"scripts/simd-notices/LICENSE-MIT.txt").read_text(encoding="utf-8"))
+            if digest != "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d":
+                raise ValueError("SIMD upstream license text changed")
+            yield f"  https://github.com/Nugine/simd/blob/{revision}/LICENSE: {digest}"
         elif family := WASM_NOTICE_PACKAGES.get((pkg["name"], pkg["version"])):
             yield from self.wasm_notice(pkg, family)
         else:

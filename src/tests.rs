@@ -5436,15 +5436,35 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     let packages =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("official-plugins/packages");
     let mut entries = Vec::new();
-    for name in [
-        "cpnotepad-converter",
-        "cpnotepad-export-tools",
-        "cpnotepad-json-tools",
-        "cpnotepad-mime-tools",
-    ] {
-        let bytes = fs::read(packages.join(format!("{name}.json"))).unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    // JSON Tools is an installable package; a synthetic second package covers
+    // first-install review. The other three tools already exist offline.
+    for name in ["cpnotepad-json-tools", "cpnotepad-review-example"] {
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(packages.join("cpnotepad-json-tools.json")).unwrap())
+                .unwrap();
+        if name == "cpnotepad-review-example" {
+            manifest["id"] = json!(name);
+            manifest["name"] = json!("Review Example");
+            manifest["commands"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["action"]["op"] != "host_tool");
+            for (i, c) in manifest["commands"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                c["id"] = json!(format!("{name}.command-{i}"));
+                c.as_object_mut().unwrap().remove("default_shortcut");
+            }
+        }
         let version = manifest["version"].as_str().unwrap();
+        let bytes = if name == "cpnotepad-json-tools" {
+            fs::read(packages.join("cpnotepad-json-tools.json")).unwrap()
+        } else {
+            serde_json::to_vec(&manifest).unwrap()
+        };
         entries.push(json!({"id":name,"name":manifest["name"],"owner":"cpnotepad","official":true,"description":"Portable text transformation","license":"MIT","version":version,"sdk":1,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":format!("https://github.com/cpnotepad/{name}/releases/download/v{version}/{name}.json"),"size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"status":"active"}));
         s.app.market.fixtures.insert(name.into(), bytes);
     }
@@ -5457,7 +5477,7 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     s.settle();
     assert_eq!(
         s.app.market.rows(&s.app.plugins).map(|v| v.len()),
-        [4, 4, 1]
+        [2, 7, 1]
     );
     assert!(
         s.app.market.rows(&s.app.plugins)[0]
@@ -5495,12 +5515,12 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     assert!(!s.app.market.rows(&s.app.plugins)[2][0].verified_publisher());
     s.snapshot("plugin-market-incompatible");
     s.app.market.tab = Tab::Available;
-    s.app.market.search = "MIME".into();
+    s.app.market.search = "Review Example".into();
     s.app.market.selected = None;
     s.settle();
     assert_eq!(
         s.app.market.selected.as_deref(),
-        Some("cpnotepad-mime-tools")
+        Some("cpnotepad-review-example")
     );
     click_label(&mut s, "Install…");
     assert_eq!(s.app.modal, Modal::ReviewPlugin);
@@ -5508,14 +5528,14 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
         !s.app
             .plugins
             .plugins()
-            .any(|p| p.id == "cpnotepad-mime-tools")
+            .any(|p| p.id == "cpnotepad-review-example")
     );
     s.snapshot("plugin-market-review");
     s.key(Key::Escape);
     s.settle();
     assert_eq!(s.app.modal, Modal::Plugins);
     s.app.market.tab = Tab::Available;
-    s.app.market.search = "MIME".into();
+    s.app.market.search = "Review Example".into();
     s.settle();
     click_label(&mut s, "Install…");
     click_label(&mut s, "Approve and install");
@@ -5524,7 +5544,7 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     assert!(
         s.app.market.rows(&s.app.plugins)[1]
             .iter()
-            .find(|r| r.id() == "cpnotepad-mime-tools")
+            .find(|r| r.id() == "cpnotepad-review-example")
             .unwrap()
             .verified_publisher()
     );
@@ -5534,6 +5554,10 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     let mut local: serde_json::Value =
         serde_json::from_slice(&fs::read(json_path).unwrap()).unwrap();
     local["version"] = json!("0.9.0");
+    local["commands"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| c["action"]["op"] != "host_tool");
     let local_path = s.root.path().join("local.json");
     fs::write(&local_path, serde_json::to_vec(&local).unwrap()).unwrap();
     s.app
@@ -5569,7 +5593,7 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
             .find(|p| p.id == "cpnotepad-json-tools")
             .unwrap()
             .version,
-        "1.0.0"
+        "1.1.0"
     );
     assert!(
         s.app.market.rows(&s.app.plugins)[1]
@@ -5635,13 +5659,6 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     s.settle();
     assert_eq!(s.app.modal, Modal::None);
     // Real host export path opens a new unsaved document.
-    s.app
-        .plugins
-        .install(
-            &packages.join("cpnotepad-export-tools.json"),
-            &s.app.dir.join("plugins"),
-        )
-        .unwrap();
     s.open("original.txt", "<tag>中文");
     let original = s.app.current;
     s.app.plugin_command("cpnotepad-export-tools.html");
@@ -5762,6 +5779,34 @@ fn json_tools_selection_document_and_non_destructive_errors_through_editor() {
         .unwrap();
     s.app.plugin_command(minify);
     assert_eq!(s.app.doc().text(), "text:\u{feff}[1]");
+}
+
+#[test]
+fn manifest_keys_are_suggestions_and_empty_overrides_persist() {
+    let mut s = Desktop::new(700., 500.);
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("official-plugins/packages/cpnotepad-json-tools.json");
+    s.app
+        .plugins
+        .install(&source, &s.app.dir.join("plugins"))
+        .unwrap();
+    let id = "cpnotepad-json-tools.format";
+    let def = crate::keymap::safe_shortcut("Ctrl+Alt+Shift+P").unwrap();
+    assert_eq!(s.app.plugin_binding(id), Some(def));
+    assert!(s.app.set_plugin_binding(id, "Ctrl+S").is_err());
+    s.app.set_plugin_binding(id, "F9").unwrap();
+    assert_eq!(s.app.plugin_binding(id), Shortcut::parse("f9"));
+    s.app.set_plugin_binding(id, "").unwrap();
+    assert!(s.app.plugin_binding(id).is_none());
+    s.app.save_settings();
+    let mut next = Editor::open(s.app.dir.clone(), true, vec![]);
+    assert!(next.plugin_binding(id).is_none());
+    assert_eq!(
+        next.prefs.plugin_shortcuts.get(id).map(String::as_str),
+        Some("")
+    );
+    next.restore_plugin_binding(id);
+    assert_eq!(next.plugin_binding(id), Some(def));
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub enum Picker {
     SearchRoot,
     SaveAs,
     SaveCopy,
+    Export,
     Rename,
     Plugin,
     Program,
@@ -53,6 +54,7 @@ impl Editor {
                 }
                 Picker::SearchRoot => FileDialog::open_folder()
                     .title(self.tr("选择查找目录", "Choose search directory")),
+                Picker::Export => self.export_dialog(),
                 Picker::SaveAs => FileDialog::save_file()
                     .title(self.tr("另存为", "Save As"))
                     .file_name(self.tab().name.clone()),
@@ -89,6 +91,7 @@ impl Editor {
                 Picker::Open
                     | Picker::SaveAs
                     | Picker::SaveCopy
+                    | Picker::Export
                     | Picker::LoadSession
                     | Picker::SaveSession
             ) {
@@ -155,6 +158,13 @@ impl Editor {
         match Document::open(&canonical) {
             Ok(doc) => {
                 self.add_doc(doc, &canonical);
+                if self
+                    .plugins
+                    .commands()
+                    .any(|c| c.host_tool && c.id == "cpnotepad-json-tools.schema-validate")
+                {
+                    self.json_validate_open_document();
+                }
                 self.prefs.touch(&canonical);
                 self.changed_settings = true;
                 true
@@ -513,6 +523,7 @@ impl Editor {
                 }
                 self.prompt(Modal::Run);
             }
+            Picker::Export => self.finish_export_save(path),
             Picker::SaveAs => self.save_destination(ui, path, false),
             Picker::SaveCopy => self.copy_destination(path, None),
             Picker::Rename => self.rename_destination(path),
@@ -1015,6 +1026,7 @@ impl Editor {
     }
 
     pub fn cancel_flow(&mut self) {
+        self.export_tools.cancel();
         self.updates.cancel_install();
         self.exit_draft_failed = false;
         let reopen = match self.picker {

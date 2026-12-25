@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Host actions that are invoked solely from explicit, user-confirmed UI commands.
+pub mod rich_clipboard;
 use std::{
     ffi::{OsStr, OsString},
     path::Path,

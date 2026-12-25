@@ -1,0 +1,983 @@
+// SPDX-License-Identifier: MIT
+use crate::app::{Editor, Modal};
+use cpui::Ui;
+use notepadcp_plugins::{json_schema_tools as schema, json_suite as j};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeSet, ops::Range, path::Path, sync::mpsc, time::Duration};
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    descending: bool,
+    recursive: bool,
+    show_paths: bool,
+    validate_on_open: bool,
+    associations: Vec<(String, Value)>,
+}
+
+#[derive(Default)]
+pub struct JsonToolsState {
+    mode: String,
+    pub status: String,
+    nodes: Vec<j::Node>,
+    expanded: BTreeSet<usize>,
+    page: usize,
+    source: Option<(u64, u64, usize)>,
+    text: String,
+    pattern: String,
+    filename: String,
+    descending: bool,
+    recursive: bool,
+    history: Vec<String>,
+    associations: Vec<(String, Value)>,
+    show_paths: bool,
+    validate_on_open: bool,
+    loaded: bool,
+    fetch_job: Option<mpsc::Receiver<Result<Value, String>>>,
+    fetched: Option<String>,
+    discard_fetch: bool,
+}
+impl JsonToolsState {
+    fn load(&mut self, dir: &Path) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        if !dir.is_absolute() {
+            return;
+        }
+        let path = dir.join("json-tools.json");
+        if let Some(bytes) = crate::persistence::bounded_read(&path, j::MAX_INPUT as u64) {
+            if let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) {
+                self.descending = saved.descending;
+                self.recursive = saved.recursive;
+                self.show_paths = saved.show_paths;
+                self.validate_on_open = saved.validate_on_open;
+                self.associations = saved
+                    .associations
+                    .into_iter()
+                    .take(32)
+                    .filter(|(p, _)| {
+                        !p.is_empty()
+                            && p.len() <= 256
+                            && schema::filename_matches(p, "test.json").is_ok()
+                    })
+                    .collect();
+            }
+        }
+    }
+    fn save(&mut self, dir: &Path) -> Result<(), String> {
+        let saved = Saved {
+            descending: self.descending,
+            recursive: self.recursive,
+            show_paths: self.show_paths,
+            validate_on_open: self.validate_on_open,
+            associations: self.associations.clone(),
+        };
+        let data = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+        if data.len() > j::MAX_INPUT {
+            return Err("JSON Tools settings exceed 1 MiB".into());
+        }
+        if !dir.is_absolute() {
+            return Err("No absolute settings directory".into());
+        }
+        crate::persistence::write(&dir.join("json-tools.json"), &data).map_err(|e| e.to_string())
+    }
+    fn error(&mut self, e: String) {
+        self.status = e.clone();
+        if self.history.len() >= 100 {
+            self.history.remove(0);
+        }
+        self.history.push(e);
+    }
+    fn set_tree(&mut self, nodes: Vec<j::Node>, source: Option<(u64, u64, usize)>) {
+        self.nodes = nodes;
+        self.expanded.clear();
+        self.expanded.insert(0);
+        self.page = 0;
+        self.source = source;
+    }
+}
+impl Editor {
+    pub fn cancel_json_tools_dialog(&mut self) {
+        if self.json_tools.mode == "json-from-url" {
+            // The bounded worker may still be running; keep its receiver to prevent
+            // repeatedly dismissing/reopening from creating unlimited requests.
+            self.json_tools.discard_fetch = true;
+            self.json_tools.fetched = None;
+            self.json_tools.text.clear();
+        }
+    }
+    /// Caller must additionally gate this hook on the trusted enabled host schema-validate command.
+    pub fn json_validate_open_document(&mut self) {
+        self.json_tools.load(&self.dir);
+        if !self.json_tools.validate_on_open || self.doc().text().len() > j::MAX_INPUT {
+            return;
+        }
+        let Some(name) = self
+            .doc()
+            .path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        else {
+            return;
+        };
+        let Some((_, rule)) = self
+            .json_tools
+            .associations
+            .iter()
+            .find(|(p, _)| schema::filename_matches(p, name).unwrap_or(false))
+        else {
+            return;
+        };
+        match j::parse(self.doc().text()).and_then(|v| schema::validate(&v, rule)) {
+            Ok(errors) if errors.is_empty() => {}
+            Ok(errors) => {
+                let summary = format!(
+                    "JSON schema: {} validation error(s); see JSON Tools error history",
+                    errors.len()
+                );
+                self.json_tools.error(errors.join("\n"));
+                self.notify(summary);
+            }
+            Err(e) => {
+                self.json_tools.error(e);
+                self.notify("JSON schema validation failed; see JSON Tools error history");
+            }
+        }
+    }
+    fn json_input(&self) -> (Range<usize>, String) {
+        let mut r = self.doc().selection();
+        if r.is_empty() {
+            r = 0..self.doc().text().len();
+        }
+        if self.doc().text()[r.clone()].starts_with('\u{feff}') {
+            r.start += 3;
+        }
+        let s = self.doc().text()[r.clone()].to_owned();
+        (r, s)
+    }
+    fn json_output(&mut self, text: String, new_doc: bool) -> Result<(), String> {
+        if text.len() > j::MAX_INPUT {
+            return Err("Output exceeds 1 MiB".into());
+        }
+        if new_doc {
+            self.new_tab();
+            self.doc_mut()
+                .replace_range(0..0, &text)
+                .map_err(|e| e.to_string())?;
+        } else {
+            if self.tab().read_only {
+                return Err("Document is read-only".into());
+            }
+            let whole = self.doc().selection().is_empty();
+            let caret = self.doc().cursor();
+            let (r, s) = self.json_input();
+            let eol = self.doc().eol().as_str();
+            let mut text = text;
+            // Structural conversions normalize only actual line endings.
+            if eol != "\n" && !text.contains('\r') {
+                text = text.replace('\n', eol)
+            }
+            if whole && s.ends_with(eol) && !text.ends_with(eol) {
+                text.push_str(eol);
+            }
+            if text.len() > j::MAX_INPUT {
+                return Err("Output exceeds 1 MiB".into());
+            }
+            self.doc_mut()
+                .replace_range(r.clone(), &text)
+                .map_err(|e| e.to_string())?;
+            if whole {
+                let at = self.doc().view_position(caret);
+                let _ = self.doc_mut().set_selection(at, at);
+            } else {
+                let _ = self.doc_mut().set_selection(r.start, r.start + text.len());
+            }
+        }
+        self.tab_mut().reveal();
+        self.editor_focus();
+        Ok(())
+    }
+    fn json_tree(&mut self, ini: bool) -> Result<(), String> {
+        let (r, s) = self.json_input();
+        let source = (self.tab().id, self.doc().revision(), r.start);
+        if ini {
+            let data = j::pretty(&j::ini(&s)?)?;
+            self.json_tools.set_tree(j::tree(&data)?, None);
+        } else {
+            self.json_tools.set_tree(j::tree(&s)?, Some(source));
+        };
+        Ok(())
+    }
+    fn json_action(&mut self, mode: &str) -> Result<(), String> {
+        if !matches!(
+            mode,
+            "json-from-files" | "run-tests" | "schema-associate" | "select-fragments"
+        ) {
+            let len = self.doc().selection().len();
+            if (if len == 0 || mode == "path-at-caret" {
+                self.doc().text().len()
+            } else {
+                len
+            }) > j::MAX_INPUT
+            {
+                return Err("Input exceeds 1 MiB".into());
+            }
+        }
+        let (r, s) = if matches!(
+            mode,
+            "json-from-files" | "run-tests" | "schema-associate" | "select-fragments"
+        ) {
+            (0..0, String::new())
+        } else {
+            self.json_input()
+        };
+        match mode {
+            "tree" => self.json_tree(false),
+            "ini-tree" => self.json_tree(true),
+            "path-at-caret" => {
+                let n = j::tree(self.doc().text())?;
+                let path = j::path_at(&n, self.doc().cursor())
+                    .ok_or("Caret is not inside a JSON value")?;
+                self.json_tools.status = if path.is_empty() {
+                    "JSON Pointer: (root)".into()
+                } else {
+                    format!("JSON Pointer: {path}")
+                };
+                self.json_tools
+                    .set_tree(n, Some((self.tab().id, self.doc().revision(), 0)));
+                Ok(())
+            }
+            "select-fragments" => {
+                let d = self.doc();
+                let scope = if self.tab().multi.active(d) {
+                    self.tab()
+                        .multi
+                        .spans
+                        .iter()
+                        .filter(|s| !s.range.is_empty())
+                        .map(|s| s.range.clone())
+                        .collect::<Vec<_>>()
+                } else {
+                    let r = d.selection();
+                    vec![if r.is_empty() { 0..d.text().len() } else { r }]
+                };
+                let total = scope.iter().map(Range::len).sum::<usize>();
+                if total > j::MAX_INPUT {
+                    return Err("Input exceeds 1 MiB".into());
+                }
+                let mut ranges = vec![];
+                for source in scope {
+                    for found in j::fragments(&d.text()[source.clone()])? {
+                        ranges.push((source.start + found.start)..(source.start + found.end));
+                        if ranges.len() > j::MAX_FRAGMENTS {
+                            return Err("More than 2048 fragments".into());
+                        }
+                    }
+                }
+                if ranges.is_empty() {
+                    return Err("No valid JSON fragments found".into());
+                }
+                let count = ranges.len();
+                let tab = self.tab_mut();
+                tab.multi
+                    .select_ranges(&mut tab.doc, ranges)
+                    .map_err(|_| "Cannot activate selections")?;
+                tab.reveal();
+                self.editor_focus();
+                self.notify(format!("{count} JSON fragment(s) selected"));
+                Ok(())
+            }
+            "check-syntax" => {
+                j::parse(&s)?;
+                self.notify(self.tr("JSON 语法有效", "JSON syntax is valid"));
+                Ok(())
+            }
+            "error-history" => {
+                let result = j::parse(&s);
+                if let Err(e) = result {
+                    self.json_tools.error(e)
+                } else {
+                    self.json_tools.status = "Current JSON syntax is valid".into()
+                }
+                Ok(())
+            }
+            "sort-arrays" => {
+                let mut value = j::parse(&s)?;
+                j::sort_arrays(
+                    &mut value,
+                    self.json_tools.descending,
+                    self.json_tools.recursive,
+                    &self.json_tools.pattern,
+                )?;
+                self.json_output(j::pretty(&value)?, false)
+            }
+            "json-to-jsonl" => self.json_output(j::json_to_lines(&s)?, false),
+            "jsonl-to-json" => self.json_output(j::lines_to_json(&s)?, false),
+            "yaml-export" => self.json_output(j::yaml(&j::parse(&s)?)?, true),
+            "quote" | "unquote" => {
+                // Exact unescaping; do not rewrite CR/LF within a JSON string.
+                let text = if mode == "quote" {
+                    j::quote(&s)?
+                } else {
+                    j::unquote(&s)?
+                };
+                if self.tab().read_only {
+                    return Err("Document is read-only".into());
+                }
+                let end = r.start + text.len();
+                self.doc_mut()
+                    .replace_range(r.clone(), &text)
+                    .map_err(|e| e.to_string())?;
+                let _ = self.doc_mut().set_selection(r.start, end);
+                self.tab_mut().reveal();
+                Ok(())
+            }
+            "regex-results" => {
+                let v = j::regex_matches(&s, &self.json_tools.pattern)?;
+                self.json_output(j::pretty(&v)?, true)
+            }
+            "json-from-files" => {
+                let paths = self
+                    .json_tools
+                    .text
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                if paths.is_empty() || paths.len() > 32 {
+                    return Err("Enter 1–32 file paths separated by semicolons".into());
+                }
+                let mut values = Vec::new();
+                let mut size = 0usize;
+                for path in paths {
+                    let v = j::read_json_file(Path::new(path))?;
+                    size = size.saturating_add(v.to_string().len());
+                    if size > j::MAX_INPUT {
+                        return Err("Combined JSON exceeds 1 MiB".into());
+                    }
+                    values.push(v);
+                }
+                self.json_output(j::pretty(&Value::Array(values))?, true)
+            }
+            "schema-validate" => {
+                let value = j::parse(&s)?;
+                let input = self.json_tools.text.trim();
+                let rule = if input.is_empty() {
+                    let name = self
+                        .doc()
+                        .path()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    let mut found = None;
+                    for (pattern, v) in &self.json_tools.associations {
+                        if schema::filename_matches(pattern, name)? {
+                            found = Some(v.clone());
+                            break;
+                        }
+                    }
+                    found.ok_or("Enter a schema file path or associate one with this filename")?
+                } else {
+                    j::read_json_file(Path::new(input))?
+                };
+                let errors = schema::validate(&value, &rule)?;
+                if errors.is_empty() {
+                    self.json_tools.status = "Valid against supported schema keywords".into();
+                } else {
+                    self.json_tools.status = errors.join("\n");
+                    self.json_tools.error(self.json_tools.status.clone());
+                }
+                Ok(())
+            }
+            "schema-associate" => {
+                let pattern = self.json_tools.filename.trim().to_owned();
+                if pattern.is_empty() || pattern.len() > 256 {
+                    return Err("Filename glob must contain 1–256 bytes".into());
+                }
+                schema::filename_matches(&pattern, "test.json")?;
+                let v = j::read_json_file(Path::new(self.json_tools.text.trim()))?;
+                if self.json_tools.associations.len() >= 32
+                    && !self
+                        .json_tools
+                        .associations
+                        .iter()
+                        .any(|(p, _)| p == &pattern)
+                {
+                    return Err("Maximum 32 filename associations".into());
+                }
+                let old = self.json_tools.associations.clone();
+                self.json_tools.associations.retain(|(p, _)| p != &pattern);
+                self.json_tools.associations.push((pattern, v));
+                if let Err(e) = self.json_tools.save(&self.dir) {
+                    self.json_tools.associations = old;
+                    return Err(e);
+                }
+                self.json_tools.status = "Association saved locally".into();
+                Ok(())
+            }
+            "schema-infer" => self.json_output(j::pretty(&schema::infer(&j::parse(&s)?))?, true),
+            "schema-sample" => self.json_output(j::pretty(&schema::sample(&j::parse(&s)?)?)?, true),
+            "run-tests" => {
+                let checks = j::self_test_report()?;
+                self.json_tools.status = checks.join("\n");
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    /// Host-only command router; caller must check the trusted embedded manifest.
+    pub fn try_json_tool(&mut self, id: &str) -> bool {
+        let Some(mode) = id.strip_prefix("cpnotepad-json-tools.") else {
+            return false;
+        };
+        if !matches!(
+            mode,
+            "tree"
+                | "path-at-caret"
+                | "select-fragments"
+                | "error-history"
+                | "check-syntax"
+                | "sort-arrays"
+                | "settings"
+                | "schema-validate"
+                | "schema-associate"
+                | "schema-infer"
+                | "schema-sample"
+                | "run-tests"
+                | "about"
+                | "docs"
+                | "json-to-jsonl"
+                | "jsonl-to-json"
+                | "yaml-export"
+                | "quote"
+                | "unquote"
+                | "ini-tree"
+                | "regex-results"
+                | "json-from-files"
+                | "json-from-url"
+        ) {
+            return false;
+        }
+        self.cancel_json_tools_dialog();
+        self.json_tools.load(&self.dir);
+        self.json_tools.mode = mode.into();
+        self.json_tools.status.clear();
+        if self.tab().multi.active(self.doc()) && mode != "select-fragments" {
+            self.notify("Select a single JSON range first");
+            return true;
+        }
+        if matches!(
+            mode,
+            "sort-arrays"
+                | "settings"
+                | "schema-validate"
+                | "schema-associate"
+                | "regex-results"
+                | "json-from-files"
+                | "json-from-url"
+                | "about"
+                | "docs"
+        ) {
+            self.json_tools.text.clear();
+            self.json_tools.pattern.clear();
+            self.prompt(Modal::JsonTools);
+            return true;
+        }
+        match self.json_action(mode) {
+            Ok(()) => {
+                if matches!(
+                    mode,
+                    "tree" | "path-at-caret" | "ini-tree" | "error-history" | "run-tests"
+                ) {
+                    self.prompt(Modal::JsonTools);
+                }
+            }
+            Err(e) => {
+                self.json_tools.error(e.clone());
+                self.notify(e);
+            }
+        }
+        true
+    }
+    pub fn render_json_tools(&mut self, ui: &mut Ui<'_>) {
+        let english = self.prefs.english;
+        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        let mode = self.json_tools.mode.clone();
+        let mut run = false;
+        let mut close = false;
+        let mut jump = None;
+        match mode.as_str() {
+            "tree" | "path-at-caret" | "ini-tree" => {
+                let state = &mut self.json_tools;
+                ui.row().w_fill().children(|ui| {
+                    if ui
+                        .button(tr("全部折叠", "Collapse all"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        state.expanded.clear();
+                        state.expanded.insert(0);
+                        state.page = 0;
+                    }
+                    if ui
+                        .button(tr("全部展开", "Expand all"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        state.expanded = state
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| n.expandable)
+                            .map(|(i, _)| i)
+                            .collect();
+                        state.page = 0;
+                    }
+                    ui.text(format!("{} {}", state.nodes.len(), tr("节点", "nodes")))
+                        .muted();
+                });
+                if mode == "ini-tree" {
+                    ui.text(tr(
+                        "INI 解析树（不支持定位到原始文本）",
+                        "Parsed INI tree (no source navigation)",
+                    ))
+                    .muted();
+                }
+                let mut shown = Vec::new();
+                for (i, n) in state.nodes.iter().enumerate() {
+                    if n.parent.is_none() || n.parent.is_some_and(|p| state.expanded.contains(&p)) {
+                        // Only show descendants when every ancestor is expanded.
+                        let mut ancestor = n.parent;
+                        let mut visible = true;
+                        while let Some(p) = ancestor {
+                            if !state.expanded.contains(&p) {
+                                visible = false;
+                                break;
+                            }
+                            ancestor = state.nodes[p].parent;
+                        }
+                        if visible {
+                            shown.push(i);
+                        }
+                    }
+                }
+                let pages = shown.len().max(1).div_ceil(150);
+                state.page = state.page.min(pages - 1);
+                let h = (ui.window_size().1 - 260.).clamp(80., 330.);
+                ui.scroll().w_fill().h(h).scrollbar_gutter().children(|ui| {
+                    for i in shown.iter().skip(state.page * 150).take(150).copied() {
+                        let n = &state.nodes[i];
+                        let active = state.expanded.contains(&i);
+                        ui.key(i, |ui| {
+                            ui.row().w_fill().gap(3).children(|ui| {
+                                ui.text(" ".repeat(n.depth.min(16) * 2)).mono();
+                                if n.expandable {
+                                    if ui
+                                        .button(if active { "▾" } else { "▸" })
+                                        .outline()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        if active {
+                                            state.expanded.remove(&i);
+                                        } else {
+                                            state.expanded.insert(i);
+                                        }
+                                    }
+                                }
+                                ui.text(if state.show_paths {
+                                    format!("{}  {}", n.label, n.path)
+                                } else {
+                                    n.label.clone()
+                                })
+                                .mono()
+                                .truncate()
+                                .w_fill();
+                                if state.source.is_some()
+                                    && ui.button(tr("定位", "Go")).small().outline().clicked()
+                                {
+                                    jump = Some(n.range.clone());
+                                }
+                            })
+                        });
+                    }
+                });
+                ui.row().w_fill().children(|ui| {
+                    if ui.button("‹").small().disabled(state.page == 0).clicked() {
+                        state.page -= 1;
+                    }
+                    ui.text(format!("{}/{}", state.page + 1, pages));
+                    if ui
+                        .button("›")
+                        .small()
+                        .disabled(state.page + 1 >= pages)
+                        .clicked()
+                    {
+                        state.page += 1;
+                    }
+                });
+            }
+            "error-history" => {
+                let h = (ui.window_size().1 - 250.).clamp(80., 310.);
+                if ui
+                    .button(tr("清空历史", "Clear history"))
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    self.json_tools.history.clear();
+                }
+                ui.scroll().h(h).w_fill().scrollbar_gutter().children(|ui| {
+                    for e in self.json_tools.history.iter().rev() {
+                        ui.text(e).w_fill().text_sm();
+                    }
+                });
+            }
+            "sort-arrays" => {
+                ui.checkbox(&mut self.json_tools.descending, tr("降序", "Descending"));
+                ui.checkbox(
+                    &mut self.json_tools.recursive,
+                    tr("递归排序所有数组", "Recursively sort every array"),
+                );
+                ui.text(tr(
+                    "对象排序字段（可选）",
+                    "Object field to sort by (optional)",
+                ));
+                ui.text_input(&mut self.json_tools.pattern).w_fill();
+                run = ui.button(tr("排序", "Sort")).primary().clicked();
+            }
+            "settings" => {
+                let before = (
+                    self.json_tools.show_paths,
+                    self.json_tools.descending,
+                    self.json_tools.recursive,
+                    self.json_tools.validate_on_open,
+                );
+                ui.text(tr(
+                    "本地保存的 JSON 工具设置",
+                    "Locally saved JSON Tools settings",
+                ))
+                .muted();
+                ui.checkbox(
+                    &mut self.json_tools.show_paths,
+                    tr(
+                        "树节点显示 JSON Pointer",
+                        "Show JSON Pointer in tree labels",
+                    ),
+                );
+                ui.checkbox(
+                    &mut self.json_tools.descending,
+                    tr("默认降序", "Default descending"),
+                );
+                ui.checkbox(
+                    &mut self.json_tools.recursive,
+                    tr("默认递归排序", "Default recursive sort"),
+                );
+                ui.checkbox(
+                    &mut self.json_tools.validate_on_open,
+                    tr(
+                        "打开匹配文件时自动验证",
+                        "Validate matching documents on open",
+                    ),
+                );
+                let after = (
+                    self.json_tools.show_paths,
+                    self.json_tools.descending,
+                    self.json_tools.recursive,
+                    self.json_tools.validate_on_open,
+                );
+                if before != after {
+                    if let Err(e) = self.json_tools.save(&self.dir) {
+                        (
+                            self.json_tools.show_paths,
+                            self.json_tools.descending,
+                            self.json_tools.recursive,
+                            self.json_tools.validate_on_open,
+                        ) = before;
+                        self.json_tools.error(e);
+                    }
+                }
+                ui.text(format!(
+                    "{} 1 MiB; {} 20,000",
+                    tr("输入/输出上限", "Input/output limit"),
+                    tr("节点上限", "Node limit")
+                ));
+            }
+            "schema-validate" | "schema-associate" => {
+                ui.text(tr(
+                    "受支持的 Schema 子集；不进行网络引用解析。",
+                    "Supported schema subset; no network reference resolution.",
+                ))
+                .muted();
+                if mode == "schema-associate" {
+                    ui.text(tr("文件名模式", "Filename pattern (glob)"));
+                    ui.text_input(&mut self.json_tools.filename)
+                        .w_fill()
+                        .placeholder("*.json");
+                }
+                ui.text(tr("Schema JSON 文件完整路径", "Full path to schema JSON"));
+                ui.text_input(&mut self.json_tools.text).w_fill();
+                if mode == "schema-validate" {
+                    ui.text(tr(
+                        "留空使用已关联的文件名模式。",
+                        "Leave blank to use a saved matching filename association.",
+                    ))
+                    .muted();
+                }
+                run = ui
+                    .button(if mode == "schema-associate" {
+                        tr("关联", "Associate")
+                    } else {
+                        tr("验证", "Validate")
+                    })
+                    .primary()
+                    .clicked();
+                for (pattern, _) in &self.json_tools.associations {
+                    ui.text(pattern).mono().text_sm();
+                }
+                if mode == "schema-associate"
+                    && ui
+                        .button(tr("清除所有关联", "Clear associations"))
+                        .outline()
+                        .small()
+                        .clicked()
+                {
+                    let old = std::mem::take(&mut self.json_tools.associations);
+                    if let Err(e) = self.json_tools.save(&self.dir) {
+                        self.json_tools.associations = old;
+                        self.json_tools.error(e);
+                    }
+                }
+            }
+            "regex-results" => {
+                ui.text(tr(
+                    "Rust 正则表达式；结果含字节位置及捕获组。",
+                    "Rust regular expression; results contain byte offsets and captured groups.",
+                ));
+                ui.text_input(&mut self.json_tools.pattern).w_fill();
+                run = ui
+                    .button(tr("生成结果", "Find matches"))
+                    .primary()
+                    .clicked();
+            }
+            "json-from-files" => {
+                ui.text(tr("输入明确选择的 JSON 文件完整路径，以分号分隔。仅普通 UTF-8 文件，每个及合计最多 1 MiB。","Enter explicitly chosen JSON file paths separated by semicolons. Regular UTF-8 files only; 1 MiB each and combined."));
+                ui.text_input(&mut self.json_tools.text).w_fill();
+                run = ui.button(tr("读取文件", "Read files")).primary().clicked();
+            }
+            "json-from-url" => {
+                ui.text(tr("仅 HTTPS 公共地址，明确点击后才发起请求。不发送编辑内容或凭据。", "Public HTTPS URL only. A request is sent only after clicking Fetch; no editor contents or credentials are sent.")).muted();
+                if let Some(job) = &self.json_tools.fetch_job {
+                    match job.try_recv() {
+                        Ok(Ok(value)) => {
+                            self.json_tools.fetch_job = None;
+                            if self.json_tools.discard_fetch {
+                                self.json_tools.status.clear();
+                            } else {
+                                match j::pretty(&value) {
+                                    Ok(text) => {
+                                        self.json_tools.fetched = Some(text);
+                                        self.json_tools.status = tr(
+                                            "已获取 JSON，请选择是否打开。",
+                                            "JSON fetched. Choose whether to open it.",
+                                        )
+                                        .into();
+                                    }
+                                    Err(e) => self.json_tools.error(e),
+                                }
+                            }
+                        }
+                        Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                            self.json_tools.fetch_job = None;
+                            if self.json_tools.discard_fetch {
+                                self.json_tools.status.clear();
+                            } else {
+                                self.json_tools.status = tr(
+                                    "请求失败或被安全限制阻止。",
+                                    "Request failed or was blocked by safety limits.",
+                                )
+                                .into();
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            ui.request_repaint_after(Duration::from_millis(100))
+                        }
+                    }
+                }
+                ui.text_input(&mut self.json_tools.text)
+                    .w_fill()
+                    .placeholder("https://example.com/data.json");
+                if ui
+                    .button(tr("获取 JSON", "Fetch JSON"))
+                    .primary()
+                    .disabled(
+                        self.json_tools.fetch_job.is_some()
+                            || self.json_tools.text.trim().is_empty(),
+                    )
+                    .clicked()
+                {
+                    let url = std::mem::take(&mut self.json_tools.text);
+                    self.json_tools.fetched = None;
+                    self.json_tools.discard_fetch = false;
+                    let (tx, rx) = mpsc::channel();
+                    if url.len() > 2048 || !url.starts_with("https://") {
+                        self.json_tools.status =
+                            tr("必须使用 HTTPS URL。", "An HTTPS URL is required.").into();
+                    } else {
+                        self.json_tools.status = tr("请求中…", "Fetching…").into();
+                        match std::thread::Builder::new().name("json-fetch".into()).spawn(
+                            move || {
+                                let _ = tx.send(notepadcp_plugins::json_https::fetch(&url));
+                            },
+                        ) {
+                            Ok(_) => {
+                                self.json_tools.fetch_job = Some(rx);
+                                ui.request_repaint_after(Duration::from_millis(100));
+                            }
+                            Err(_) => {
+                                self.json_tools.status =
+                                    tr("无法启动请求。", "Could not start request.").into()
+                            }
+                        }
+                    }
+                }
+                if self.json_tools.fetched.is_some()
+                    && ui
+                        .button(tr("打开到新文档", "Open in new document"))
+                        .primary()
+                        .clicked()
+                {
+                    if let Some(text) = self.json_tools.fetched.take() {
+                        match self.json_output(text, true) {
+                            Ok(()) => close = true,
+                            Err(e) => self.json_tools.error(e),
+                        }
+                    }
+                }
+            }
+            "about" => {
+                ui.text("Json Tools · NotepadCP").font_medium();
+                ui.text(tr(
+                    "独立 MIT 实现，严格 JSON 解析。",
+                    "Independent MIT implementation; strict JSON parsing.",
+                ));
+            }
+            "docs" => {
+                ui.text(tr("选中文本或整个文档。树显示原始字节位置；JSON Pointer 遵循 RFC 6901。JSON Lines 与 YAML 支持导出；Schema 为受限子集；正则输出创建新文档。","Select text or use the whole document. Tree entries use original byte offsets; JSON Pointer follows RFC 6901. JSON Lines and YAML export supported; schema supports a restricted subset; regex results open a new document."));
+            }
+            _ => {}
+        }
+        if !self.json_tools.status.is_empty() {
+            ui.scroll().w_fill().max_h(100.).children(|ui| {
+                ui.text(&self.json_tools.status).w_fill().text_sm();
+            });
+        }
+        ui.separator();
+        ui.row().w_fill().justify_end().children(|ui| {
+            close |= ui.button(tr("完成", "Done")).outline().clicked();
+        });
+        if let Some(r) = jump {
+            if let Some((id, revision, base)) = self.json_tools.source {
+                if self.tab().id == id && self.doc().revision() == revision {
+                    let _ = self.doc_mut().set_selection(base + r.start, base + r.end);
+                    self.tab_mut().reveal();
+                    self.editor_focus();
+                    close = true;
+                } else {
+                    self.json_tools
+                        .error("Source document changed; reopen tree".into());
+                }
+            }
+        }
+        if run {
+            match self.json_action(&mode) {
+                Ok(()) => {
+                    if matches!(
+                        mode.as_str(),
+                        "sort-arrays" | "regex-results" | "json-from-files" | "json-from-url"
+                    ) {
+                        close = true;
+                    }
+                }
+                Err(e) => self.json_tools.error(e),
+            }
+        }
+        if close {
+            self.cancel_json_tools_dialog();
+            self.modal = Modal::None;
+            self.editor_focus();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn json_tool_settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = JsonToolsState::default();
+        s.descending = true;
+        s.recursive = true;
+        s.show_paths = true;
+        s.validate_on_open = true;
+        s.save(dir.path()).unwrap();
+        let mut restored = JsonToolsState::default();
+        restored.load(dir.path());
+        assert!(
+            restored.descending
+                && restored.recursive
+                && restored.show_paths
+                && restored.validate_on_open
+        );
+        assert!(restored.associations.is_empty());
+    }
+    #[test]
+    fn fragment_command_selects_exact_ranges_and_keeps_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        let text = r#"α {"x":1} skip [2,3] ω"#;
+        editor.doc_mut().replace_range(0..0, text).unwrap();
+        editor.doc_mut().set_selection(0, 0).unwrap();
+        assert!(editor.try_json_tool("cpnotepad-json-tools.select-fragments"));
+        assert!(editor.tab().multi.active(editor.doc()));
+        assert_eq!(
+            editor.tab().multi.selected(editor.doc()).unwrap(),
+            format!(r#"{{"x":1}}{}[2,3]"#, editor.doc().eol().as_str())
+        );
+        assert!(editor.try_json_tool("cpnotepad-json-tools.select-fragments"));
+        assert_eq!(editor.tab().multi.spans.len(), 2);
+        editor.tab_mut().multi.clear();
+        let start = text.find("[2,3]").unwrap();
+        editor.doc_mut().set_selection(start, text.len()).unwrap();
+        assert!(editor.try_json_tool("cpnotepad-json-tools.select-fragments"));
+        assert_eq!(editor.doc().selected_text(), "[2,3]");
+    }
+    #[test]
+    fn check_syntax_records_error_without_opening_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().join("config"), true, vec![]);
+        editor.doc_mut().replace_range(0..0, "{").unwrap();
+        assert!(editor.try_json_tool("cpnotepad-json-tools.check-syntax"));
+        assert_eq!(editor.modal, Modal::None);
+        assert_eq!(editor.json_tools.history.len(), 1);
+        assert!(editor.try_json_tool("cpnotepad-json-tools.error-history"));
+        assert_eq!(editor.modal, Modal::JsonTools);
+    }
+    #[test]
+    fn persisted_settings_reject_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("json-tools.json"),
+            vec![b' '; j::MAX_INPUT + 1],
+        )
+        .unwrap();
+        let mut restored = JsonToolsState::default();
+        restored.load(dir.path());
+        assert!(!restored.validate_on_open && restored.associations.is_empty());
+    }
+}

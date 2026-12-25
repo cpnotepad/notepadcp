@@ -35,7 +35,7 @@ fn fixture_directories_are_unique_even_when_created_together() {
 #[test]
 fn builtin_packages_and_flags() {
     let mut m = PluginManager::new();
-    assert_eq!(m.plugins().count(), 4);
+    assert_eq!(m.plugins().count(), 7);
     assert_eq!(m.themes().count(), 3);
     assert!(!m.set_enabled("notepadcp-core-themes", false));
     assert!(m.set_enabled("notepadcp-themes", false));
@@ -43,7 +43,7 @@ fn builtin_packages_and_flags() {
     assert!(m.theme("classic").is_some());
     assert!(m.theme("modern").is_some());
     let builtins: Vec<_> = m.plugins().filter(|p| p.builtin).map(|p| p.id).collect();
-    assert_eq!(builtins.len(), 4);
+    assert_eq!(builtins.len(), 7);
     for id in builtins {
         assert!(m.uninstall(&id).is_err());
         assert!(m.plugins().any(|p| p.id == id && p.builtin));

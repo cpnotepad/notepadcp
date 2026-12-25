@@ -140,4 +140,6 @@ Windows 安装后，可在常见文本和源码文件的「打开方式」里选
 
 打开「插件 → 插件管理」，通过可安装、已安装（含更新提示）、不兼容标签搜索、审核和安装或更新插件。也可选择「安装 JSON 清单」安装本地文件。一个插件能同时提供主题、高亮和文本命令；包含 Wasm 时，整份清单要核对并批准后才启用，命令仅在你主动调用时接收选区。旧预览清单须用当前模板重建，原文件不删不改。详见 [插件格式](plugins.md#中文)、[移植指南](plugin-porting.md)。
 
+MIME Tools、Converter 和 Text Export Tools 随编辑器提供，离线可用，可以停用，不能卸载。JSON Tools 单独安装。安装扩展版清单后，在「插件 → JSON Tools」点 Format JSON：不选文字时整理全文，有选区时只整理该段。到「设置 → 快捷键管理」可修改、解除或恢复插件建议的组合键；保留的编辑器快捷键不会被覆盖。JSON 树、Schema 工具和显式导入等功能需要匹配的编辑器版本。
+
 首选项、安装的插件及本地草稿位于 Windows 的 `%APPDATA%\NotepadCP`、macOS 的 `~/Library/Application Support/NotepadCP`、Linux 的 `$XDG_CONFIG_HOME/NotepadCP`（默认 `~/.config/NotepadCP`）。设置绝对路径环境变量 `NOTEPADCP_CONFIG_DIR` 可隔离一个试用配置。卸载不删设置。恢复文件未加密，不代替保存。
