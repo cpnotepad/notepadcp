@@ -145,16 +145,54 @@ fn matrix62_json_actual_host_metadata_and_commands() {
         ("sort", "{\"b\":1,\"a\":2}", "{\n  \"a\": 2,\n  \"b\": 1\n}"),
         ("json-to-jsonl", "[1,2]", "1\n2"),
     ] {
-        s.app.new_tab();
-        s.app.doc_mut().replace_range(0..0, input).unwrap();
-        s.app.doc_mut().set_selection(0, 0).unwrap();
         let id = format!("cpnotepad-json-tools.{mode}");
         assert!(seen.insert(id.clone()), "duplicate {id}");
-        s.app.plugin_command(&id);
-        assert_eq!(s.app.doc().text(), expected, "{id}: {}", s.app.message);
-        assert!(s.app.doc_mut().undo());
-        assert_eq!(s.app.doc().text(), input);
-        println!("HOST PASS {id} expected text + one undo");
+        // New buffers inherit the host preference (CRLF on Windows, LF on
+        // Unix). Exercise native defaults AND all explicit preferences on every
+        // platform. Compare exact bytes, not normalized actual output.
+        use notepadcp_core::Eol;
+        let original_preference = s.app.prefs.new_eol;
+        for (preference, expected_eol) in [
+            (None, if cfg!(windows) { Eol::CrLf } else { Eol::Lf }),
+            (Some(0), Eol::Lf),
+            (Some(1), Eol::CrLf),
+            (Some(2), Eol::Cr),
+        ] {
+            s.app.prefs.new_eol = preference;
+            let separator = expected_eol.as_str();
+            for trailing in [false, true] {
+                s.app.new_tab();
+                assert_eq!(
+                    s.app.doc().eol(),
+                    expected_eol,
+                    "{id}: new buffer preference"
+                );
+                let suffix = if trailing { separator } else { "" };
+                let source = format!("{input}{suffix}");
+                let wanted = format!("{}{suffix}", expected.replace('\n', separator));
+                s.app.doc_mut().replace_range(0..0, &source).unwrap();
+                s.app.doc_mut().set_selection(0, 0).unwrap();
+                s.app.plugin_command(&id);
+                assert_eq!(
+                    s.app.doc().text().as_bytes(),
+                    wanted.as_bytes(),
+                    "{id}: {expected_eol:?}, trailing={trailing}: {}",
+                    s.app.message
+                );
+                assert_eq!(
+                    s.app.doc().eol(),
+                    expected_eol,
+                    "{id}: existing EOL unchanged"
+                );
+                assert!(s.app.doc_mut().undo(), "{id}: one Undo");
+                assert_eq!(s.app.doc().text(), source, "{id}: original restored");
+                assert_eq!(s.app.doc().eol(), expected_eol, "{id}: Undo preserves EOL");
+                assert!(s.app.doc_mut().redo(), "{id}: one Redo");
+                assert_eq!(s.app.doc().text(), wanted, "{id}: redo exact output");
+            }
+        }
+        s.app.prefs.new_eol = original_preference;
+        println!("HOST PASS {id} expected exact native/LF/CRLF/CR output + one undo/redo");
     }
     for (mode, input, expected) in [("quote", "abc", "\"abc\""), ("unquote", "\"abc\"", "abc")] {
         s.app.new_tab();
