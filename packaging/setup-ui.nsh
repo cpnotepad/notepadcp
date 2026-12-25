@@ -17,6 +17,8 @@ FunctionEnd
 Function SetupCloseClick
   Pop $0
   StrCmp $SetupMode "done" 0 closing_home
+  ; Closing an already installed setup is not confirmation to create a link.
+  StrCpy $SetupCompleteClosed 1
   GetDlgItem $0 $HWNDPARENT 1
   System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p r0) i'
   Return
@@ -43,13 +45,11 @@ Function SetupOptionsLayout
     ShowWindow $SetupSubtitle ${SW_HIDE}
     ShowWindow $SetupPathLabelHwnd ${SW_SHOW}
     ShowWindow $SetupPath ${SW_SHOW}
-    ShowWindow $SetupShortcut ${SW_SHOW}
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsHide)"
   ${Else}
     ShowWindow $SetupSubtitle ${SW_SHOW}
     ShowWindow $SetupPathLabelHwnd ${SW_HIDE}
     ShowWindow $SetupPath ${SW_HIDE}
-    ShowWindow $SetupShortcut ${SW_HIDE}
     ${NSD_SetText} $SetupOptionsButton "$(SetupOptionsLabel)"
   ${EndIf}
   Call SetupRepaint
@@ -117,13 +117,6 @@ Function SetupHome
   Pop $SetupPath
   SetCtlColors $SetupPath 273248 F1F5F9
   SendMessage $SetupPath 0xD3 3 0x00090009 ; EM_SETMARGINS, left/right
-  ${NSD_CreateCheckbox} 14% 67% 72% 8% "$(ShortcutName)"
-  Pop $SetupShortcut
-  SetCtlColors $SetupShortcut 33445B FFFFFF
-  SectionGetFlags ${SEC_DESKTOP} $0
-  IntOp $0 $0 & ${SF_SELECTED}
-  ${NSD_SetState} $SetupShortcut $0
-
   ${NSD_CreateLink} 75% 81% 22% 12% "$(SetupOptionsLabel)"
   Pop $SetupOptionsButton
   SetCtlColors $SetupOptionsButton 52647B FFFFFF
@@ -142,11 +135,6 @@ FunctionEnd
 
 Function SetupHomeLeave
   Call EnsureEditorClosed
-  ${NSD_GetState} $SetupShortcut $0
-  SectionGetFlags ${SEC_DESKTOP} $1
-  IntOp $1 $1 & ~${SF_SELECTED}
-  IntOp $1 $1 | $0
-  SectionSetFlags ${SEC_DESKTOP} $1
   Call SetupStopButtons
 FunctionEnd
 
@@ -189,10 +177,16 @@ Function SetupComplete
   StrCmp $SetupDialog error 0 +2
   Abort
   StrCpy $SetupMode "done"
+  StrCpy $SetupCompleteClosed 0
   ShowWindow $SetupDialog ${SW_HIDE}
   Call SetupFitCanvas
   Call SetupCommonArtwork
-  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04008080" 0 30% 67% 40% 14% "$(SetupDoneLabel)"
+  ; Independent native checkbox on the completion surface, initially checked.
+  ${NSD_CreateCheckbox} 25% 65% 70% 9% "$(ShortcutName)"
+  Pop $SetupShortcut
+  SetCtlColors $SetupShortcut 33445B FFFFFF
+  ${NSD_SetState} $SetupShortcut ${BST_CHECKED}
+  nsDialogs::CreateControl BUTTON "${WS_CHILD}|${WS_TABSTOP}|0x04008080" 0 30% 78% 40% 14% "$(SetupDoneLabel)"
   Pop $SetupInstall
   ${NSD_OnClick} $SetupInstall SetupNextClick
   Call SetupCreateClose
@@ -211,19 +205,27 @@ Function SetupComplete
   nsDialogs::Show
 FunctionEnd
 
+Function SetupCompleteLeave
+  ; The native page-leave callback runs only when moving forward. It covers
+  ; both the custom Done button and keyboard completion. The custom X also
+  ; advances the finished page, but explicitly suppresses this side effect.
+  StrCmp $SetupSucceeded 1 0 setup_complete_leave_done
+  StrCmp $SetupCompleteClosed 1 setup_complete_leave_done
+  ${NSD_GetState} $SetupShortcut $0
+  StrCmp $0 ${BST_CHECKED} 0 setup_complete_leave_done
+  Call CreateDesktopShortcut
+  setup_complete_leave_done:
+  Call SetupStopButtons
+FunctionEnd
+
 Function SetupCreateClose
   ${NSD_CreateLink} 91% 3% 7% 11% "$(SetupCloseLabel)"
   Pop $SetupClose
   ${NSD_OnClick} $SetupClose SetupCloseClick
   Call SetupCreateButtonFace
   Pop $SetupInstallFace
-  ${If} $SetupMode == "done"
-    !insertmacro SetupPlace $SetupInstall 30 67 40 14
-    !insertmacro SetupPlace $SetupInstallFace 30 67 40 14
-  ${Else}
-    !insertmacro SetupPlace $SetupInstall 30 78 40 14
-    !insertmacro SetupPlace $SetupInstallFace 30 78 40 14
-  ${EndIf}
+  !insertmacro SetupPlace $SetupInstall 30 78 40 14
+  !insertmacro SetupPlace $SetupInstallFace 30 78 40 14
   Call SetupCreateButtonFace
   Pop $SetupCloseFace
   !insertmacro SetupPlace $SetupCloseFace 90 2 9 13

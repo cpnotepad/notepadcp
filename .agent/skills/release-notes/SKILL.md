@@ -71,6 +71,7 @@ python3 scripts/check_project_licensing.py --self-test
 python3 scripts/verify_release_assets.py --self-test
 python3 -m unittest scripts/test_update_metadata.py
 python3 packaging/test_stage_desktop.py
+python3 packaging/test_installer_shortcut.py
 python3 .agent/skills/release-notes/scripts/test_release_notes.py
 actionlint .github/workflows/*.yml
 for script in packaging/*.sh; do bash -n "$script" || exit 1; done

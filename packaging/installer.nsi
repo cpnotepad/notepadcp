@@ -45,7 +45,7 @@ ShowUninstDetails show
 Page custom SetupHome SetupHomeLeave
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupProgress
 !insertmacro MUI_PAGE_INSTFILES
-Page custom SetupComplete
+Page custom SetupComplete SetupCompleteLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -85,6 +85,8 @@ LangString SetupSuccessTitle ${LANG_ENGLISH} "Installation complete"
 LangString SetupSuccessTitle ${LANG_SIMPCHINESE} "安装完成"
 LangString SetupDoneLabel ${LANG_ENGLISH} "Done"
 LangString SetupDoneLabel ${LANG_SIMPCHINESE} "完成"
+LangString SetupShortcutFailed ${LANG_ENGLISH} "NotepadCP was installed, but the desktop shortcut could not be created."
+LangString SetupShortcutFailed ${LANG_SIMPCHINESE} "NotepadCP 已安装，但未能创建桌面快捷方式。"
 
 Var SetupDialog
 Var SetupLogo
@@ -98,12 +100,12 @@ Var SetupPathLabelHwnd
 Var SetupPath
 Var SetupShortcut
 Var SetupSucceeded
+Var SetupCompleteClosed
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\NotepadCP"
 !define OpenWithKey "Software\Classes\Applications\NotepadCP.exe"
 !define OpenWithCommand '"$INSTDIR\NotepadCP.exe" -- "%1"'
 !define OpenWithOwner "NotepadCPInstaller"
-Var IconSectionFlags
 
 
 !define PackageMarker "NotepadCP-Installer-v1"
@@ -483,20 +485,37 @@ Section "$(CoreName)" SEC_MAIN
     StrCpy $SetupSucceeded 1
 SectionEnd
 
-Section /o "$(ShortcutName)" SEC_DESKTOP
+Function CreateDesktopShortcut
+  ; This is post-commit, interactive completion only. A silent or cancelled
+  ; install must not create a desktop shortcut. Do not replace same-name
+  ; user shortcuts (including customized links from previous installations).
+  StrCmp $SetupSucceeded 1 0 desktop_done
+  SetShellVarContext current
+  IfFileExists "$INSTDIR\NotepadCP.exe" 0 desktop_failed
+  IfFileExists "$DESKTOP\NotepadCP.lnk" desktop_exists
+  InitPluginsDir
   SetOutPath "$INSTDIR"
-  IfFileExists "$DESKTOP\NotepadCP.lnk" 0 add_desktop
-  ReadRegDWORD $0 HKCU "${UninstallKey}" "DesktopShortcut"
-  StrCmp $0 1 add_desktop
-  DetailPrint "An unrelated NotepadCP desktop shortcut exists; leaving it alone."
-  Goto desktop_done
-  add_desktop:
-    ClearErrors
-    CreateShortcut "$DESKTOP\NotepadCP.lnk" "$INSTDIR\NotepadCP.exe" "--" "$INSTDIR\NotepadCP.exe" 0
-    IfErrors desktop_done
+  ClearErrors
+  CreateShortcut "$PLUGINSDIR\notepadcp-desktop.lnk" "$INSTDIR\NotepadCP.exe" "--" "$INSTDIR\NotepadCP.exe" 0
+  IfErrors desktop_failed
+  ; CopyFile's fail-if-exists flag protects against another process creating
+  ; a same-name shortcut between our existence check and the final write.
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\notepadcp-desktop.lnk", w "$DESKTOP\NotepadCP.lnk", i 1) i.r0'
+  Delete "$PLUGINSDIR\notepadcp-desktop.lnk"
+  StrCmp $0 0 0 desktop_created
+  IfFileExists "$DESKTOP\NotepadCP.lnk" desktop_exists
+  Goto desktop_failed
+  desktop_created:
     WriteRegDWORD HKCU "${UninstallKey}" "DesktopShortcut" 1
+    Goto desktop_done
+  desktop_exists:
+    DetailPrint "Existing NotepadCP desktop shortcut preserved."
+    Goto desktop_done
+  desktop_failed:
+    DetailPrint "Payload installed; desktop shortcut creation failed."
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SetupShortcutFailed)" /SD IDOK
   desktop_done:
-SectionEnd
+FunctionEnd
 
 !macro CheckOwnership
   StrCpy $0 0
@@ -523,6 +542,7 @@ Function .onInit
   SetRegView 64
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\NotepadCP"
   StrCpy $ExistingInstall 0
+  StrCpy $SetupSucceeded 0
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\NotepadCP.InstallTransaction") p.r0 ?e'
   Pop $1
   StrCpy $InstallMutex $0
@@ -536,12 +556,6 @@ Function .onInit
   Goto ready
   owned:
     StrCpy $ExistingInstall 1
-    ReadRegDWORD $0 HKCU "${UninstallKey}" "DesktopShortcut"
-    StrCmp $0 1 0 ready
-    IfFileExists "$DESKTOP\NotepadCP.lnk" 0 ready
-    SectionGetFlags ${SEC_DESKTOP} $IconSectionFlags
-    IntOp $IconSectionFlags $IconSectionFlags | 1
-    SectionSetFlags ${SEC_DESKTOP} $IconSectionFlags
   ready:
     Call WaitForEditor
     ; Silent setup must never request an interactive editor shutdown.

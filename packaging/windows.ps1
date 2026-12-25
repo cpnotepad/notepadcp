@@ -34,6 +34,59 @@ namespace NcpSmoke {
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool IsWindowEnabled(IntPtr window);
 
+
+        private delegate bool EnumWindowProc(IntPtr window, IntPtr parameter);
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool EnumWindows(EnumWindowProc callback, IntPtr parameter);
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool EnumChildWindows(IntPtr parent, EnumWindowProc callback, IntPtr parameter);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int capacity);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr SendTextTimeout(IntPtr window, uint message, UIntPtr wParam,
+            System.Text.StringBuilder text, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+        private static extern IntPtr SendTimeout(IntPtr window, uint message, UIntPtr wParam,
+            IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+
+        public static IntPtr FindSetupControl(uint processId, string className, string[] labels) {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((parent, unused) => {
+                uint owner;
+                GetWindowThreadProcessId(parent, out owner);
+                if (owner != processId || !IsWindowVisible(parent)) return true;
+                EnumChildWindows(parent, (child, ignored) => {
+                    if (!IsWindowVisible(child) || !IsWindowEnabled(child)) return true;
+                    var kind = new System.Text.StringBuilder(64);
+                    GetClassNameW(child, kind, kind.Capacity);
+                    if (!String.Equals(kind.ToString(), className, StringComparison.OrdinalIgnoreCase)) return true;
+                    var text = new System.Text.StringBuilder(512);
+                    UIntPtr result;
+                    if (SendTextTimeout(child, 0x000D, (UIntPtr)(uint)text.Capacity, text, 2, 1000, out result) == IntPtr.Zero) return true;
+                    foreach (var label in labels) {
+                        if (String.Equals(text.ToString(), label, StringComparison.Ordinal)) {
+                            found = child;
+                            return false;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                return found == IntPtr.Zero;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public static bool ClickSetupControl(IntPtr window) {
+            UIntPtr result;
+            return SendTimeout(window, 0x00F5, UIntPtr.Zero, IntPtr.Zero, 2, 3000, out result) != IntPtr.Zero;
+        }
+
+        public static int SetupCheckState(IntPtr window) {
+            UIntPtr result;
+            if (SendTimeout(window, 0x00F0, UIntPtr.Zero, IntPtr.Zero, 2, 1000, out result) == IntPtr.Zero) return -1;
+            return (int)result.ToUInt32();
+        }
+
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
@@ -188,11 +241,102 @@ function Get-NotepadCPInstallationState([string]$Root, [string]$Registration) {
     return (ConvertTo-Json -InputObject ([pscustomobject]@{ files = $files; values = $values; shortcuts = $shortcuts }) -Depth 8 -Compress)
 }
 
+
+function Wait-NotepadCPSetupControl([Diagnostics.Process]$Process, [string]$ClassName, [string[]]$Labels) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Setup exited before revealing [$($Labels -join ', ')] (code $($Process.ExitCode))." }
+        $control = [NcpSmoke.NativeWindow]::FindSetupControl([uint32]$Process.Id, $ClassName, $Labels)
+        if ($control -ne [IntPtr]::Zero) { return $control }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 40)
+    throw "Setup did not reveal the expected control [$($Labels -join ', ')]."
+}
+
+function Get-NotepadCPDesktopShortcut {
+    return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) 'NotepadCP.lnk')
+}
+
+function Test-NotepadCPShortcutChoice(
+    [string]$Setup, [string]$Binary, [string]$Registration,
+    [ValidateSet('checked','unchecked','closed','collision')] [string]$Choice
+) {
+    # Caller is the disposable hosted-runner installer smoke. The interaction
+    # is with the actual native setup controls, not an emulated NSIS script.
+    $desktop = Get-NotepadCPDesktopShortcut
+    $oldHash = if (Test-Path -LiteralPath $desktop -PathType Leaf) {
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
+    } else { '' }
+    $process = Start-Process -FilePath $Setup -PassThru
+    try {
+        $install = Wait-NotepadCPSetupControl $process 'Button' @('Install now','立即安装')
+        if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($install)) { throw 'Unable to click Install now.' }
+        $choiceBox = Wait-NotepadCPSetupControl $process 'Button' @('Create a desktop shortcut','创建桌面快捷方式')
+        $done = Wait-NotepadCPSetupControl $process 'Button' @('Done','完成')
+        if ([NcpSmoke.NativeWindow]::SetupCheckState($choiceBox) -ne 1) {
+            throw 'The completion-page desktop shortcut checkbox is not checked by default.'
+        }
+        $beforeFinish = if (Test-Path -LiteralPath $desktop -PathType Leaf) {
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
+        } else { '' }
+        if ($beforeFinish -cne $oldHash) { throw 'Setup changed the desktop shortcut before completion.' }
+        if ($Choice -eq 'unchecked') {
+            if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($choiceBox) -or
+                [NcpSmoke.NativeWindow]::SetupCheckState($choiceBox) -ne 0) {
+                throw 'Unable to clear the native completion checkbox.'
+            }
+        }
+        $finish = if ($Choice -eq 'closed') {
+            Wait-NotepadCPSetupControl $process 'Link' @('Close setup','关闭安装器')
+        } else { $done }
+        if (-not [NcpSmoke.NativeWindow]::ClickSetupControl($finish)) { throw "Unable to finish setup ($Choice)." }
+        if (-not $process.WaitForExit(15000)) { throw "Setup did not finish ($Choice)." }
+        if ($process.ExitCode -ne 0) { throw "Setup failed ($Choice): exit $($process.ExitCode)." }
+        $after = if (Test-Path -LiteralPath $desktop -PathType Leaf) {
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
+        } else { '' }
+        $registrationKey = Get-Item -LiteralPath $Registration
+        try { $owner = $registrationKey.GetValue('DesktopShortcut',0) }
+        finally { $registrationKey.Dispose() }
+        if ($Choice -eq 'checked' -and !$oldHash) {
+            if (!$after -or $owner -ne 1) { throw 'Checked completion did not create and register the shortcut.' }
+            $shell = New-Object -ComObject WScript.Shell
+            try {
+                $link = $shell.CreateShortcut($desktop)
+                try {
+                    if ($link.TargetPath -ine $Binary -or $link.Arguments -cne '--' -or
+                        $link.WorkingDirectory -ine (Split-Path -Parent $Binary)) {
+                        throw 'Created desktop shortcut target, arguments or working directory is incorrect.'
+                    }
+                } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
+            } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+        } elseif ($after -cne $oldHash) {
+            throw "Shortcut was created, replaced or deleted for $Choice."
+        } elseif ($Choice -eq 'collision' -and $owner -ne 0) {
+            throw 'Setup claimed ownership of an existing foreign link.'
+        } elseif (!$oldHash -and $owner -ne 0) {
+            throw "Setup registered shortcut ownership without creating a link ($Choice)."
+        }
+        Write-Host "Installer desktop shortcut completion smoke passed ($Choice)."
+    } finally {
+        if (-not $process.HasExited) {
+            $null = $process.CloseMainWindow()
+            if (-not $process.WaitForExit(2000)) {
+                # Only the disposable runner's setup process we started.
+                Stop-Process -Id $process.Id -Force
+            }
+        }
+        $process.Dispose()
+    }
+}
+
 function Get-NotepadCPOwnedShortcuts {
     $menu = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
     return @(
         (Join-Path $menu 'NotepadCP\NotepadCP.lnk'),
-        (Join-Path $menu 'NotepadCP\Uninstall NotepadCP.lnk')
+        (Join-Path $menu 'NotepadCP\Uninstall NotepadCP.lnk'),
+        (Get-NotepadCPDesktopShortcut)
     )
 }
 
@@ -254,6 +398,10 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
         (Test-Path -LiteralPath $openWith)) {
         throw 'An existing NotepadCP installation was detected; leaving it untouched.'
     }
+    $desktopShortcut = Get-NotepadCPDesktopShortcut
+    if (Test-Path -LiteralPath $desktopShortcut) {
+        throw 'Existing desktop shortcut found on the runner; leaving it untouched.'
+    }
     $binary = Join-Path $root 'NotepadCP.exe'
     $marker = Join-Path $root '.notepadcp-package'
     $un = Join-Path $root 'Uninstall.exe'
@@ -271,6 +419,9 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
             (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash -ne $expectedHash -or
             [IO.File]::ReadAllText($marker, [Text.Encoding]::ASCII) -cne $owned) {
             throw "Installer pass $pass did not install the expected application."
+        }
+        if (Test-Path -LiteralPath $desktopShortcut) {
+            throw 'Unattended setup created a desktop shortcut without completion confirmation.'
         }
         $registered = Get-Item -LiteralPath (Join-Path $openWith 'shell\open\command')
         try {
@@ -318,6 +469,25 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
         Assert-NotepadCPUninstallRefused $un $root $key $Scratch
     }
     [IO.File]::WriteAllText($marker, $owned, [Text.Encoding]::ASCII)
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'unchecked'
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'closed'
+    # A same-name unrelated shortcut must not be replaced or claimed.
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $foreign = $shell.CreateShortcut($desktopShortcut)
+        try {
+            $foreign.TargetPath = Join-Path $env:SystemRoot 'System32\notepad.exe'
+            $foreign.Save()
+        } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($foreign) }
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    $foreignHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktopShortcut).Hash
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'collision'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $desktopShortcut).Hash -ne $foreignHash) {
+        throw 'The foreign desktop shortcut was replaced.'
+    }
+    Remove-Item -LiteralPath $desktopShortcut
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'checked'
+    Test-NotepadCPShortcutChoice $Setup $binary $key 'unchecked'
     # Emulate a byte-distinct previous image under the current ownership
     # marker. Appending non-executed overlay bytes leaves the PE runnable.
     [IO.File]::AppendAllText($binary, 'NotepadCP-rollback-smoke-overlay', [Text.Encoding]::ASCII)
@@ -450,7 +620,7 @@ function Test-NotepadCPInstaller([string]$Setup, [string]$Expected, [string]$Scr
     if (@(Compare-Object $expectedRemaining $remaining).Count -ne 0) {
         throw 'Normal uninstall left owned payload files or removed unrelated paths.'
     }
-    Write-Host 'Windows installer smoke passed (install, same-version reinstall, live editor direct setup refusal, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, exact ownership refusal, uninstall and preservation).'
+    Write-Host 'Windows installer smoke passed (install, same-version reinstall, completion shortcut choice/close/collision/upgrade, live editor direct setup refusal, invalid/unrelated wait PID rejection, locked executable, later-file rollback, wait-for-exit upgrade, launch, exact ownership refusal, uninstall and preservation).'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

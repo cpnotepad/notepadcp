@@ -156,8 +156,9 @@ recovered drafts, not written into the Markdown file.
 ## Open files from the system file manager
 
 On Windows, install NotepadCP to add it under **Open with** for common text and
-source files. You can also drop files onto the NotepadCP desktop shortcut if you
-selected that shortcut during setup. On macOS, use the packaged
+source files. On the successful setup completion page, leave **Create a desktop shortcut**
+checked (the default) and choose **Done** to create the shortcut. You can drop files onto
+that shortcut; clear the checkbox to skip creating it. On macOS, use the packaged
 `NotepadCP.app`. For recognized text and source types, use Finder **Open With**
 or drop the documents onto the app icon in Finder or the Dock. On Linux, move
 the AppImage to a permanent location and run it with `--install-desktop-entry`
