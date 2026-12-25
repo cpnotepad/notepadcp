@@ -10,9 +10,13 @@ There is no Notepad++ DLL ABI or automatic plugin installation/update. The revie
 - **NotepadCP Themes:** Solarized in both appearances.
 - **NotepadCP Syntax:** built-in rules for 21 languages.
 - **NotepadCP Text Tools:** fixed selection transforms and snippets.
+- **MIME Tools, Text Converter and Text Export Tools:** encoding, conversion and rich export. These three also ship embedded and need no marketplace connection.
+- **JSON Tools** is separate and removable; opening a test build does not install it.
 
 These built-ins are embedded. Byte-identical copies in the distribution are
 reference files, not additional installed plugins.
+
+[Notepad++ capability comparison and known gaps](plugin-capability-matrix.md) · [Four tool suites](../official-plugins/README.md)
 
 ## Install and manage
 
@@ -58,6 +62,7 @@ UTF-8 bytes and have no control characters. IDs follow
 | `themes` | `themes` | 32 |
 | `languages` | `syntax` | 64 |
 | `commands` | `commands` | 32 |
+| Optional [lifecycle categories](plugin-events.md) | `events` | 6 |
 
 **Themes.** Each theme has `id`, `name`, `light` and `dark`. Both palettes require
 `background`, `foreground`, `selection`, `gutter_background`, `gutter_foreground`,

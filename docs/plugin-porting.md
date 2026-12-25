@@ -3,7 +3,8 @@
 The [Notepad++ plugin developer guide](https://npp-user-manual.org/docs/plugins/#how-to-develop-a-plugin)
 and [communication reference](https://npp-user-manual.org/docs/plugin-communication/)
 describe a Windows DLL, a function array and window-message callbacks. NotepadCP
-offers a portable alternative for **selection commands**, not the DLL ABI. Keep the original license and port the algorithm rather than carrying over
+offers a portable, capability-scoped alternative, not the DLL ABI. See the
+[verified capability and gap matrix](plugin-capability-matrix.md). Keep the original license and port the algorithm rather than carrying over
 the HWND, Scintilla and Win32 glue.
 
 | Notepad++ concept | NotepadCP equivalent |
@@ -12,8 +13,8 @@ the HWND, Scintilla and Win32 glue.
 | getFuncsArray / FuncItem | commands array: stable command id, display name and guest export. |
 | GetCurrentScintilla / SCI_GETSELTEXT | The current selection is passed as UTF-8 bytes when the user invokes a command. No window handle is granted. |
 | SCI_REPLACESEL | Return UTF-8 replacement bytes. Application applies them as one undoable edit. |
-| ShortcutKey | Users choose shortcuts in the host; keep command IDs stable between versions. A guest cannot claim or intercept system hotkeys. |
-| setInfo, beNotified, messageProc, NPPN_READY | No callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
+| ShortcutKey | Declare default suggestions and keep command IDs stable; the host lets users override, clear and restore them. A guest cannot claim or intercept system hotkeys. |
+| setInfo, beNotified, messageProc, NPPN_READY | Explicit session grants allow on-demand [metadata-only counts](plugin-events.md), not callbacks. A new guest is created for each invocation. There is no initialization callback, persistent guest state or background execution. |
 | Docking windows, settings, COM / Win32, file and network APIs | No portable equivalent. Port the pure transformation first. |
 | Lexilla lexer provider | Use declarative lexical rules for supported keywords, comments and strings. Native lexers are not loaded. |
 | Plugins Admin | Reviewed JSON marketplace plus local install, enable, disable, explicit updates and uninstall. No DLL loading or automatic install/update. |

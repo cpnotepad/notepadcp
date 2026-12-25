@@ -43,7 +43,7 @@ left and truncate as needed, while each updatable installed row has a direct
 review/update button. Installed detail headers show a switch and an icon-only
 uninstall control; embedded built-ins have no uninstall action and the
 manager independently protects them from removal. A small theme-native
-shield-check icon marks embedded built-ins or the registry's owner-verified
+shield-check icon marks embedded built-ins, the exact first-party candidate pinned into this editor, or the registry's owner-verified
 packages; installed local lookalikes must also match the current approved
 SHA-256 exactly. The icon is not a guarantee of safety or notarization.
 
@@ -73,7 +73,6 @@ portable candidate packages in `official-plugins/`.
 parsing/download pin, safe update, actual sandboxed candidate command behavior,
 and software-rendered CPUI interaction, including the light/dark UI and small
 window. The explicit ignored `live_registry_https` test contacts the public
-reviewed index when permitted. The production catalog starts empty until the
-owner approves and publishes separately reviewed candidate artifacts. Native
+reviewed index when permitted. The public catalog contains separately approved artifacts only. A locally tested candidate is not a marketplace update. Native
 Windows/macOS display, real third-party approval publication and actual
 platform-specific certificate/proxy behavior require later end-to-end testing.
