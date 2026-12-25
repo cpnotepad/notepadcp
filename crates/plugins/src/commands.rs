@@ -13,6 +13,8 @@ pub struct CommandInfo<'a> {
     pub plugin_id: &'a str,
     pub plugin_name: &'a str,
     pub output: CommandOutput,
+    /// A built-in, pure JSON operation, not arbitrary Wasm or a plugin-ID allowlist.
+    pub json_transform: bool,
     pub id: &'a str,
     pub name: &'a str,
 }
@@ -69,6 +71,12 @@ const fn one() -> u32 {
 }
 
 impl TextCommand {
+    pub(super) fn json_transform(&self) -> bool {
+        matches!(
+            self.action,
+            Action::JsonPretty | Action::JsonCompact | Action::JsonSortKeys
+        )
+    }
     pub(super) fn wasm_export(&self) -> Option<&str> {
         match &self.action {
             Action::Wasm { export } => Some(export),

@@ -5701,3 +5701,65 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
     narrow.settle();
     assert_eq!(narrow.app.modal, Modal::None);
 }
+
+#[test]
+fn json_tools_selection_document_and_non_destructive_errors_through_editor() {
+    let mut s = Desktop::new(900., 600.);
+    s.app.prefs.english = true;
+    let plugin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("official-plugins/packages/cpnotepad-json-tools.json");
+    s.app
+        .plugins
+        .install(&plugin, &s.app.dir.join("plugins"))
+        .unwrap();
+    let format = "cpnotepad-json-tools.format";
+    let minify = "cpnotepad-json-tools.minify";
+    let sort = "cpnotepad-json-tools.sort";
+    s.app.set_plugin_binding(format, "F9").unwrap();
+    let original = "{\"z\":\"中\",\"a\":1}\r\n";
+    s.open("示例.json", &format!("\u{feff}{original}"));
+    s.app.doc_mut().set_selection(3, 3).unwrap();
+    s.shortcut("f9"); // the same dispatch used by the plugin command
+    let pretty = "{\r\n  \"z\": \"中\",\r\n  \"a\": 1\r\n}\r\n";
+    assert_eq!(s.app.doc().text(), pretty);
+    assert!(s.app.doc().selection().is_empty());
+    s.app.doc_mut().save().unwrap();
+    assert_eq!(
+        fs::read(s.root.path().join("示例.json")).unwrap(),
+        format!("\u{feff}{pretty}").as_bytes()
+    );
+    s.shortcut("mod-z");
+    assert_eq!(s.app.doc().text(), original);
+    s.app.doc_mut().redo();
+    assert_eq!(s.app.doc().text(), pretty);
+    s.app.plugin_command(minify);
+    assert_eq!(s.app.doc().text(), original);
+    s.app.plugin_command(sort);
+    assert!(s.app.doc().text().find("\"a\"") < s.app.doc().text().find("\"z\""));
+    s.open("fragment.txt", "before [ 3, 2 ] after");
+    s.app.doc_mut().set_selection(7, 15).unwrap();
+    s.app.plugin_command(minify);
+    assert_eq!(s.app.doc().text(), "before [3,2] after");
+    assert_eq!(s.app.doc().selected_text(), "[3,2]");
+    s.open("invalid.json", "{\n  \"x\": ]\n}");
+    let rev = s.app.doc().revision();
+    s.app.plugin_command(format);
+    assert!(s.app.message.contains("line 2 column"));
+    assert_eq!(s.app.doc().text(), "{\n  \"x\": ]\n}");
+    assert_eq!(s.app.doc().revision(), rev);
+    s.open("blank.json", " \r\n\t ");
+    s.app.plugin_command(format);
+    assert!(s.app.message.contains("No JSON"));
+    assert!(!s.app.doc().is_dirty());
+    s.app.doc_mut().set_selection(0, 1).unwrap();
+    s.app.plugin_command(minify);
+    assert_eq!(s.app.doc().selected_text(), " ");
+    assert_eq!(s.app.doc().text(), " \r\n\t ");
+    s.open("pasted.txt", "text:\u{feff}[ 1 ]");
+    s.app
+        .doc_mut()
+        .set_selection(5, "text:\u{feff}[ 1 ]".len())
+        .unwrap();
+    s.app.plugin_command(minify);
+    assert_eq!(s.app.doc().text(), "text:\u{feff}[1]");
+}

@@ -337,22 +337,57 @@ impl Editor {
         if self.tab().read_only {
             return;
         }
-        let range = self.doc().selection();
-        let export = self
-            .plugins
-            .commands()
-            .find(|c| c.id == id)
-            .is_some_and(|c| c.output == notepadcp_plugins::CommandOutput::NewDocument);
-        // Export commands read an explicit selection (or the current whole
-        // document when none is selected). They create a new unsaved tab,
-        // never overwrite the original, and cannot access files or clipboard.
-        let input = if export && range.is_empty() {
-            self.doc().text()
-        } else {
-            self.doc().selected_text()
-        };
+        let mut range = self.doc().selection();
+        let (export, json) =
+            self.plugins
+                .commands()
+                .find(|c| c.id == id)
+                .map_or((false, false), |c| {
+                    (
+                        c.output == notepadcp_plugins::CommandOutput::NewDocument,
+                        c.json_transform,
+                    )
+                });
+        if json && self.tab().multi.active(self.doc()) {
+            self.notify(if self.prefs.english {
+                "Select one JSON range at a time."
+            } else {
+                "请一次选择一个 JSON 片段。"
+            });
+            return;
+        }
+        let whole = range.is_empty() && (export || json);
+        let caret = self.doc().cursor();
+        if whole {
+            range = 0..self.doc().text().len();
+        }
+        // The decoder stores file BOM/encoding separately. For a BOM pasted as
+        // text, also leave its original bytes outside the replacement.
+        if json && self.doc().text()[range.clone()].starts_with('\u{feff}') {
+            range.start += '\u{feff}'.len_utf8();
+        }
+        let input = &self.doc().text()[range.clone()];
+        if json && input.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
+            self.notify(if self.prefs.english {
+                "No JSON to process. Enter a JSON value first."
+            } else {
+                "没有可处理的 JSON，请先输入 JSON 内容。"
+            });
+            return;
+        }
+        let keep_last_eol = json && whole && input.ends_with(['\r', '\n']);
         match self.plugins.run_command(id, input) {
-            Err(e) => self.notify(e.to_string()),
+            Err(e) => {
+                if json && !self.prefs.english {
+                    if let Some(reason) = e.0.strip_prefix("invalid JSON: ") {
+                        self.notify(format!("JSON 格式有误：{reason}"));
+                    } else {
+                        self.notify(e.to_string());
+                    }
+                } else {
+                    self.notify(e.to_string());
+                }
+            }
             Ok(text) if export => {
                 self.new_tab();
                 if let Err(e) = self.doc_mut().replace_range(0..0, &text) {
@@ -362,15 +397,40 @@ impl Editor {
                 let _ = self.doc_mut().set_selection(0, text.len());
                 self.tab_mut().reveal();
             }
-            Ok(text) => {
+            Ok(mut text) => {
+                if json {
+                    let eol = self.doc().eol().as_str();
+                    if eol != "\n" {
+                        text = text.replace('\n', eol);
+                    }
+                    if keep_last_eol {
+                        text.push_str(eol);
+                    }
+                    if text.len() > notepadcp_plugins::MAX_COMMAND_OUTPUT {
+                        self.notify(if self.prefs.english {
+                            "Formatted JSON exceeds 1 MiB."
+                        } else {
+                            "格式化后的 JSON 超过 1 MiB。"
+                        });
+                        return;
+                    }
+                }
                 let end = range.start + text.len();
                 if let Err(e) = self.doc_mut().replace_range(range.clone(), &text) {
                     self.notify(e.to_string());
                     return;
                 }
-                let _ = self
-                    .doc_mut()
-                    .set_selection(if range.is_empty() { end } else { range.start }, end);
+                if whole {
+                    let mut pos = caret.min(self.doc().text().len());
+                    while !self.doc().text().is_char_boundary(pos) {
+                        pos -= 1;
+                    }
+                    let _ = self.doc_mut().set_selection(pos, pos);
+                } else {
+                    let _ = self
+                        .doc_mut()
+                        .set_selection(if range.is_empty() { end } else { range.start }, end);
+                }
                 self.tab_mut().reveal();
             }
         }

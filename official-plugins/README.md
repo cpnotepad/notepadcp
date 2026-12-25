@@ -7,7 +7,7 @@ following public feature descriptions served only as requirements:
 
 | Candidate | Feature reference | Implemented | Not implemented |
 |---|---|---|---|
-| JSON Tools | [JSTool](https://www.sunjw.us/jstool/npp/) (GPL-2.0) | JSON pretty, compact, recursive stable key sort preserving duplicate keys and exact numeric/escape spellings | General JavaScript parser/minifier and JSON tree viewer |
+| JSON Tools | [JsonTools](https://github.com/molsonkiko/JsonToolsNppPlugin) (Apache-2.0 upstream) | JSON pretty, compact, recursive stable key sort preserving duplicate keys and exact numeric/escape spellings | JSON tree viewer, path tools, schema, conversion and advanced query features |
 | MIME Tools | [Mime tools](https://github.com/npp-plugins/mimetools) (GPL upstream) | UTF-8 Base64, quoted-printable and URL percent encode/decode | SAML decoding, arbitrary binary-file writes, form-specific '+' conversion |
 | Text Converter | [Npp Converter](https://github.com/npp-plugins/converter) (GPL upstream) | UTF-8 byte ↔ hexadecimal and unsigned 64-bit decimal/hex/binary/octal conversion | Native conversion panel, INI settings, binary-file writes |
 | Text Export Tools | [NppExport](https://github.com/chcg/NPP_ExportPlugin) (upstream license not confirmed; no source reused) | Escaped UTF-8 HTML and Unicode RTF to a **new unsaved document**; source unchanged, use Save As | Syntax-colored WYSIWYG export, native rich clipboard, direct file access |

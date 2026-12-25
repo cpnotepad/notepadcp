@@ -7,7 +7,7 @@ mod theme;
 pub use theme::{Palette, Theme};
 mod portable;
 use commands::TextCommand;
-pub use commands::{CommandInfo, CommandOutput};
+pub use commands::{CommandInfo, CommandOutput, MAX_COMMAND_OUTPUT};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -446,6 +446,7 @@ impl PluginManager {
                 plugin_id: &e.manifest.id,
                 plugin_name: &e.manifest.name,
                 output: cmd.output,
+                json_transform: cmd.json_transform(),
             })
         })
     }
