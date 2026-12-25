@@ -5763,3 +5763,97 @@ fn json_tools_selection_document_and_non_destructive_errors_through_editor() {
     s.app.plugin_command(minify);
     assert_eq!(s.app.doc().text(), "text:\u{feff}[1]");
 }
+
+#[test]
+fn dirty_tab_marker_is_red_only_and_disappears_after_undo_or_save() {
+    use crate::chrome_preferences::{contrast_ratio, dirty_tab_ink, inactive_bg};
+    for family in ["classic", "modern"] {
+        for dark in [false, true] {
+            let mut s = Desktop::new(980., 560.);
+            s.app.prefs.english = true;
+            s.app.select_family(family, dark);
+            s.open("before.txt", "first");
+            s.open("after.txt", "second");
+            s.settle();
+            let skin = s.app.skin();
+            for bg in [
+                skin.modern.map_or(skin.paper, |p| p.tab_on),
+                inactive_bg(skin),
+                skin.modern.map_or(skin.surface, |p| p.tab_hover),
+            ] {
+                let marker = dirty_tab_ink(dark, bg);
+                assert!(
+                    contrast_ratio(marker, bg) >= 4.5,
+                    "{family} {dark}: {marker:?} vs {bg:?}"
+                );
+                assert!(marker.r - marker.g > 0.3 && marker.r - marker.b > 0.3);
+            }
+            let original = s.app.tab_strip.hits.clone();
+            let count_markers = |s: &mut Desktop, index: usize| {
+                s.settle();
+                let bounds = s
+                    .ctx
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find_map(|(_, node)| {
+                        (node.label() == Some("Documents"))
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .unwrap();
+                let hit = s
+                    .app
+                    .tab_strip
+                    .hits
+                    .iter()
+                    .find(|span| span.index == index)
+                    .unwrap();
+                let left = (bounds.x0 + f64::from(hit.x) + 26.) as usize;
+                let top = (bounds.y0
+                    + f64::from(hit.row as f32 * s.app.tab_strip.geometry.row_height))
+                    as usize;
+                let right = (bounds.x0 + f64::from(hit.x + hit.width) - 24.) as usize;
+                let bottom = top + s.app.tab_strip.geometry.row_height as usize;
+                let snap = s.surface.snapshot();
+                let mut markers = 0;
+                for y in (top + 7)..bottom {
+                    for x in left..right {
+                        let value = snap.pixels[y * snap.width as usize + x];
+                        let r = ((value >> 16) & 255) as i32;
+                        let g = ((value >> 8) & 255) as i32;
+                        let b = (value & 255) as i32;
+                        if r - g > 30 && r - b > 30 {
+                            assert!(
+                                x < left + 12,
+                                "red must be confined to the star: {family} {dark}"
+                            );
+                            markers += 1;
+                        }
+                    }
+                }
+                markers
+            };
+            assert_eq!(count_markers(&mut s, 0), 0);
+            assert_eq!(count_markers(&mut s, 1), 0);
+            s.app.tabs[0].doc.insert("!");
+            s.app.tabs[1].doc.insert("!");
+            assert!(count_markers(&mut s, 0) > 2, "inactive {family} {dark}");
+            assert!(count_markers(&mut s, 1) > 2, "selected {family} {dark}");
+            assert_eq!(
+                s.app.tab_strip.hits, original,
+                "no dirty tab geometry changes"
+            );
+            s.snapshot(&format!(
+                "dirty-tabs-{family}-{}",
+                if dark { "dark" } else { "light" }
+            ));
+            assert!(s.app.tabs[0].doc.undo());
+            assert_eq!(count_markers(&mut s, 0), 0);
+            s.shortcut("mod-s");
+            assert!(!s.app.tabs[1].dirty());
+            assert_eq!(count_markers(&mut s, 1), 0);
+            assert_eq!(s.app.tab_strip.hits, original);
+        }
+    }
+}

@@ -2,7 +2,9 @@
 //! workspace, split editor panes and a live, interactive status bar.
 use crate::{
     app::{Editor, Modal, Side},
-    chrome_preferences::{active_indicator, inactive_bg, over_surface, readable_tab_text},
+    chrome_preferences::{
+        active_indicator, dirty_tab_ink, inactive_bg, over_surface, readable_tab_text,
+    },
     files::Picker,
     menu::{Cmd, EXTRA_TOOLBAR_ACTIONS, TOOLBAR},
     tab_bar::{NAV_WIDTH, TabGeometry, TabGlyph, TabHit},
@@ -746,7 +748,8 @@ impl Editor {
             }
             let name = self.visible_tab_name(i);
             let shortened = self.display_tab_label(&name);
-            let name = if tab.dirty() && controls.pin && !appearance.alternate_tab_icons {
+            let dirty = tab.dirty();
+            let name = if dirty {
                 format!("*{shortened}").into()
             } else {
                 shortened
@@ -761,9 +764,7 @@ impl Editor {
             let foreground = sk
                 .modern
                 .map_or(if selected { sk.ink } else { sk.muted }, |p| {
-                    if tab.dirty() {
-                        p.changed
-                    } else if selected {
+                    if selected {
                         p.tab_text_on
                     } else if hovered {
                         p.tab_text_hover
@@ -774,7 +775,29 @@ impl Editor {
             let foreground = custom_inactive.map_or(foreground, |background| {
                 readable_tab_text(foreground, background)
             });
-            f.text(font, (x + start, mid + 4.), &label, foreground, r);
+            let baseline = mid + 4.;
+            if dirty && label.starts_with('*') {
+                // Draw consecutive ranges of the same shaped label. CPUI
+                // retains punctuation, kerning, clipping and text placement.
+                let next = f.text_in(
+                    font,
+                    (x + start, baseline),
+                    &label,
+                    0..1,
+                    dirty_tab_ink(sk.dark, background),
+                    r,
+                );
+                f.text_in(
+                    font,
+                    (next, baseline),
+                    &label,
+                    1..label.len(),
+                    foreground,
+                    r,
+                );
+            } else {
+                f.text(font, (x + start, baseline), &label, foreground, r);
+            }
             if controls.close && width >= 48. {
                 if strip.hover == Some((i, true)) {
                     f.rounded(Rect::new(x + width - 21., mid - 8., 16., 16.), 3., sk.line);

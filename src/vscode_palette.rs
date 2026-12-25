@@ -54,7 +54,6 @@ pub(crate) struct ModernPalette {
     pub(crate) indent: Color,
     pub(crate) space: Color,
     pub(crate) scroll_thumb: Color,
-    pub(crate) changed: Color,
     pub(crate) removed: Color,
     pub(crate) suggest: Color,
     pub(crate) suggest_border: Color,
@@ -117,7 +116,6 @@ impl ModernPalette {
                 indent: hex(0x838485).alpha(77. / 255.), // editorIndentGuide.background1
                 space: hex(0x8c8c8c).alpha(77. / 255.), // editorWhitespace.foreground
                 scroll_thumb: hex(0xa8a9aa).alpha(133. / 255.), // scrollbarSlider.background
-                changed: hex(0xe5ba7d),        // gitDecoration.modifiedResourceForeground
                 removed: hex(0xf28772),        // editorGutter.deletedBackground
                 suggest: hex(0x202122),        // editorSuggestWidget.background
                 suggest_border: hex(0x2a2b2c), // editorSuggestWidget.border
@@ -176,7 +174,6 @@ impl ModernPalette {
                 indent: hex(0xf7f7f7).alpha(64. / 255.), // editorIndentGuide.background1
                 space: hex(0x606060).alpha(64. / 255.),  // editorWhitespace.foreground
                 scroll_thumb: hex(0x646464).alpha(192. / 255.), // scrollbarSlider.background
-                changed: hex(0x667309),                  // gitDecoration.modifiedResourceForeground
                 removed: hex(0xad0707),                  // editorGutter.deletedBackground
                 suggest: hex(0xfafafd),                  // editorSuggestWidget.background
                 suggest_border: hex(0xe4e5e6),           // editorSuggestWidget.border

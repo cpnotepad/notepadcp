@@ -170,6 +170,13 @@ pub(crate) fn readable_tab_text(normal: Color, custom_background: Color) -> Colo
     }
 }
 
+/// Unsaved-document marker is the only red text on a normal tab. Choose
+/// a red that is legible in its appearance, including custom tab fills.
+pub(crate) fn dirty_tab_ink(dark: bool, background: Color) -> Color {
+    let red = Color::hex(if dark { 0xff626b } else { 0xc62828 });
+    highlight_ink(red, background)
+}
+
 /// Only on highlighted editor cells, retain the token hue as far as
 /// possible while making the text legible over the current highlight.
 pub(crate) fn highlight_ink(normal: Color, background: Color) -> Color {
