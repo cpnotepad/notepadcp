@@ -1,0 +1,74 @@
+name: Isolated update wait and progress regression (no publication)
+on:
+  push:
+    branches: ['qa/update-exit-progress-91a7492']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libssl-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
+      NOTEPADCP_UPDATE_FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
+      NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Rust MSVC and Unicode NSIS
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --no-progress --yes
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Build actual candidate and execute native workspace tests and setup smoke
+        run: |
+          $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
+          ./packaging/windows.ps1 -SmokeInstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read-only provenance and actual old release vs new candidate normal-exit upgrade
+        run: |
+          $setup=(Resolve-Path 'dist/NotepadCP-0.3.6-windows-x64-setup.exe').Path
+          $portable=(Resolve-Path 'dist/NotepadCP-0.3.6-windows-x64.zip').Path
+          ./.github/qa/real-update-handoff.ps1 -FixedSetup $setup -FixedPortable $portable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Retain only diagnostic setup, portable ZIP and rendered progress
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-windows-update-91a7492
+          path: |
+            dist
+            ${{ runner.temp }}/rendered/update-download-progress.png
+          if-no-files-found: error
+          retention-days: 3
