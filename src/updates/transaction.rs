@@ -1,6 +1,6 @@
 //! Persistent anti-rollback state and isolated download staging.
 use notepadcp_updater::{
-    ArtifactKind, Check, Checkpoint, Error, Offer, Transport, UpdateChannel, Version,
+    ArtifactKind, Check, Checkpoint, Error, Offer, StageProgress, Transport, UpdateChannel, Version,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -170,6 +170,7 @@ pub(super) fn check_in(
     Ok(checked)
 }
 
+#[cfg(test)]
 pub(super) fn stage_in(
     dir: &Path,
     channel: &UpdateChannel,
@@ -177,12 +178,30 @@ pub(super) fn stage_in(
     approved: &Approved,
     kind: ArtifactKind,
 ) -> Result<Download, Error> {
+    stage_in_with_progress(dir, channel, transport, approved, kind, |_| Ok(()))
+}
+
+pub(super) fn stage_in_with_progress(
+    dir: &Path,
+    channel: &UpdateChannel,
+    transport: &impl Transport,
+    approved: &Approved,
+    kind: ArtifactKind,
+    progress: impl FnMut(StageProgress) -> Result<(), Error>,
+) -> Result<Download, Error> {
     let store = Storage::lock(dir, channel)?;
     store.require_current(&approved.checkpoint)?;
     let stage = tempfile::Builder::new()
         .prefix("verified-")
         .tempdir_in(&store.root)?;
-    let file = channel.stage(transport, &approved.offer, kind, stage.path(), clock()?)?;
+    let file = channel.stage_with_progress(
+        transport,
+        &approved.offer,
+        kind,
+        stage.path(),
+        clock()?,
+        progress,
+    )?;
     Ok(Download {
         file,
         cleanup: Some(stage),
@@ -303,6 +322,35 @@ pub(super) mod tests {
         let kind = ArtifactKind::Installer;
         let prepared = stage_in(dir, &channel, &payload(kind, SETUP), &approved, kind).unwrap();
         (Arc::new(channel), approved, prepared)
+    }
+
+    #[test]
+    fn cancelled_transfer_cleans_private_staging_and_preserves_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let (channel, approved) = fixture(dir.path());
+        let kind = ArtifactKind::Installer;
+        let result = stage_in_with_progress(
+            dir.path(),
+            &channel,
+            &payload(kind, SETUP),
+            &approved,
+            kind,
+            |p| match p {
+                StageProgress::Receiving { downloaded, .. } if downloaded != 0 => {
+                    Err(Error::Cancelled)
+                }
+                _ => Ok(()),
+            },
+        );
+        assert!(matches!(result, Err(Error::Cancelled)));
+        let root = dir.path().join("updates");
+        assert!(!fs::read_dir(root).unwrap().any(|item| {
+            item.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("verified-")
+        }));
+        assert!(stage_in(dir.path(), &channel, &payload(kind, SETUP), &approved, kind).is_ok());
     }
 
     #[test]

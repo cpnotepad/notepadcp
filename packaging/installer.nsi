@@ -62,6 +62,10 @@ LangString EditorBusyPrompt ${LANG_ENGLISH} "The installed NotepadCP is still ru
 LangString EditorBusyPrompt ${LANG_SIMPCHINESE} "已安装的 NotepadCP 仍在运行，或程序文件正在使用。$\r$\n$\r$\n选「是」可请求编辑器正常退出并继续安装。未保存的内容仍会在编辑器内提示处理。选「否」取消安装。"
 LangString EditorCheckPrompt ${LANG_ENGLISH} "Setup could not verify that the installed NotepadCP is closed. Check the editor for unsaved changes and run setup again. No files were changed."
 LangString EditorCheckPrompt ${LANG_SIMPCHINESE} "安装器未能确认已安装的 NotepadCP 已关闭。请检查编辑器是否有未保存的内容，再运行安装器。未修改安装文件。"
+LangString SetupWaitTimeout ${LANG_ENGLISH} "NotepadCP did not exit within 60 seconds. Save any open changes and close the editor normally, then rerun setup. No installed files were changed."
+LangString SetupWaitTimeout ${LANG_SIMPCHINESE} "60 秒内未能确认编辑器退出。请保存内容并正常关闭编辑器后重新运行安装器。未修改安装文件。"
+LangString SetupWaitIdentity ${LANG_ENGLISH} "Setup could not verify the update process. Save any open changes, close NotepadCP, and rerun setup. No installed files were changed."
+LangString SetupWaitIdentity ${LANG_SIMPCHINESE} "无法验证更新进程。请保存内容并正常关闭 NotepadCP 后重新运行安装器。未修改安装文件。"
 LangString SetupEditorHint ${LANG_ENGLISH} "NotepadCP is open. Setup can close it before installing."
 LangString SetupEditorHint ${LANG_SIMPCHINESE} "NotepadCP 正在运行，可以先关闭再安装。"
 LangString SetupCloseAndInstall ${LANG_ENGLISH} "Close and install"
@@ -804,25 +808,54 @@ Function WaitForEditor
     IntOp $2 $2 + 1
     Goto digits
   open_wait:
+    ; A self-update is only valid for an already recognized installation.
+    StrCmp $ExistingInstall 1 0 wait_failed
+    StrCmp "$INSTDIR" "$LockedTarget" 0 wait_failed
     StrCpy $0 $WaitPid
     System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r0) p.r1 ?e'
     Pop $2
     StrCpy $PidHandle $1
     StrCmp $PidHandle 0 0 identify
-    StrCmp $2 87 wait_done wait_failed
+    ; ERROR_INVALID_PARAMETER: a normal exit may have removed the PID.
+    ; Recheck the owned installation before proceeding instead of assuming
+    ; an absent PID proves that its executable is no longer in use.
+    StrCmp $2 87 verify_exited wait_failed
   identify:
-    StrCpy $0 $PidHandle
     StrCpy $2 ${NSIS_MAX_STRLEN}
-    System::Call 'kernel32::QueryFullProcessImageNameW(p r0, i 0, w .r1, *i r2) i.r3'
-    StrCmp $3 0 close_failed
+    System::Call 'kernel32::QueryFullProcessImageNameW(p $PidHandle, i 0, w .r1, *i r2) i.r3'
+    StrCmp $3 0 query_race
+    ; Never accept a different live executable or an unexpected image path.
     StrCmp $1 "$INSTDIR\NotepadCP.exe" 0 close_failed
-    System::Call 'kernel32::WaitForSingleObject(p r0, i 15000) i.r2'
-    System::Call 'kernel32::CloseHandle(p r0)'
-    StrCmp $2 0 wait_done wait_failed
+    System::Call 'kernel32::WaitForSingleObject(p $PidHandle, i 60000) i.r2'
+    System::Call 'kernel32::CloseHandle(p $PidHandle)'
+    StrCpy $PidHandle 0
+    StrCmp $2 0 verify_exited
+    StrCmp $2 258 wait_timeout wait_failed
+  query_race:
+    ; The editor can quit between OpenProcess and QueryFullProcessImageName.
+    ; In that narrow race no pathname could be obtained. Accept only the
+    ; SAME held kernel object positively signaled as exited AND the exact
+    ; owned installation independently confirmed unused. Do not request any
+    ; exit or act on a live unidentified / reused PID.
+    System::Call 'kernel32::WaitForSingleObject(p $PidHandle, i 0) i.r2'
+    System::Call 'kernel32::CloseHandle(p $PidHandle)'
+    StrCpy $PidHandle 0
+    StrCmp $2 0 verify_exited wait_failed
   close_failed:
-    System::Call 'kernel32::CloseHandle(p r0)'
+    System::Call 'kernel32::CloseHandle(p $PidHandle)'
+    StrCpy $PidHandle 0
+    Goto wait_failed
+  verify_exited:
+    Call CheckInstallTarget
+    StrCmp $R9 1 0 wait_failed
+    Call ProbeEditorUse
+    StrCmp $EditorIssue "" wait_done wait_failed
+  wait_timeout:
+    MessageBox MB_ICONSTOP|MB_OK "$(SetupWaitTimeout)" /SD IDOK
+    SetErrorLevel 1
+    Abort
   wait_failed:
-    MessageBox MB_ICONSTOP|MB_OK "Could not confirm that the specified NotepadCP process exited. Close the editor and rerun setup." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "$(SetupWaitIdentity)" /SD IDOK
     SetErrorLevel 1
     Abort
   wait_done:
