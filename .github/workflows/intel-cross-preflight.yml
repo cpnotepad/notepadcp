@@ -1,0 +1,91 @@
+name: Verify Intel cross-build of the Apple Silicon package
+on:
+  push:
+    branches: ['qa/intel-cross-v0.3.6-25c6ea4f']
+permissions:
+  contents: read
+concurrency:
+  group: notepadcp-intel-cross-25c6ea4f
+  cancel-in-progress: false
+jobs:
+  arm64-package:
+    name: Intel x86_64 / cross-build macOS ARM64 (no ARM runtime)
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    env:
+      TARGET: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: '25c6ea4fb0557782ae3962f3444527f617d4d796'
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Verify exact candidate on genuine Intel macOS
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 25c6ea4fb0557782ae3962f3444527f617d4d796
+          test "$(git rev-parse 'HEAD^{tree}')" = 2581584e8d6c404721a27da3a8331ef132b129e3
+          test "$(uname -sm)" = 'Darwin x86_64'
+          test "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 0
+          git show --no-patch --format='%H %T %s' HEAD
+          uname -sm
+          sw_vers
+          xcrun --sdk macosx --show-sdk-version
+      - name: Prepare Intel Rust with an ARM64 target
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV | grep -Fx 'host: x86_64-apple-darwin'
+          rustup target add "$TARGET"
+          rustup target list --installed | grep -Fx "$TARGET"
+      - name: Cross-compile only; do not execute target tests or application
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace --target "$TARGET" --no-run
+          cargo build --locked --release --target "$TARGET" --bin NotepadCP
+          test "$(lipo -archs "target/$TARGET/release/NotepadCP")" = arm64
+      - name: Stage, sign and independently verify extracted ARM64 package
+        run: |
+          set -euo pipefail
+          bash packaging/macos.sh "target/$TARGET/release/NotepadCP" arm64 dist/cross-qa
+          (cd dist/cross-qa && shasum -a 256 -c SHA256SUMS && cat SHA256SUMS)
+          appdir="$(mktemp -d)"
+          ditto -x -k dist/cross-qa/NotepadCP-0.3.6-macos-arm64.zip "$appdir"
+          app="$appdir/NotepadCP.app"
+          exe="$app/Contents/MacOS/NotepadCP"
+          test -x "$exe"
+          test "$(lipo -archs "$exe")" = arm64
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=4 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+          plutil -lint "$app/Contents/Info.plist"
+          python3 - "$app" <<'PY'
+          from pathlib import Path
+          import sys, plistlib, struct
+          app=Path(sys.argv[1])
+          info=plistlib.loads((app/'Contents/Info.plist').read_bytes())
+          assert all(info.get(k)==v for k,v in {'CFBundleIdentifier':'app.notepadcp.editor','CFBundleExecutable':'NotepadCP','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.6','CFBundleVersion':'0.3.6'}.items())
+          binary=(app/'Contents/MacOS/NotepadCP').read_bytes()
+          assert struct.unpack_from('<IIII', binary)[:2]==(0xfeedfacf,0x0100000c) and struct.unpack_from('<I',binary,12)[0]==2
+          n,sz=struct.unpack_from('<II',binary,16); end=32+sz; off=32; mins=[]; signatures=[]
+          for _ in range(n):
+              cmd,size=struct.unpack_from('<II',binary,off)
+              assert 8<=size<=end-off<=len(binary)-off
+              if cmd==0x32:
+                  platform,minimum=struct.unpack_from('<II',binary,off+8); assert platform==1; mins.append(minimum)
+              if cmd==0x1d:
+                  start,length=struct.unpack_from('<II',binary,off+8); assert 0<start<start+length<=len(binary); signatures.append(length)
+              off+=size
+          assert off==end and len(mins)==len(signatures)==1 and 0<mins[0]<=11<<16
+          v=mins[0];print(f'Verified extracted macOS ARM64 Mach-O: minOS {v>>16}.{(v>>8)&255}.{v&255}; ad-hoc signature verified; no ARM execution.')
+          PY
+      - name: Retain actual cross-built ARM64 ZIP and SHA256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-intel-cross-macos-arm64-25c6ea4f
+          path: dist/cross-qa/
+          if-no-files-found: error
+          retention-days: 3
