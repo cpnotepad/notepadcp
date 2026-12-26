@@ -1,0 +1,65 @@
+name: Public 0.3.5 Windows client reads signed 0.3.6 update
+on:
+  push:
+    branches: ['qa/windows-035-to-036-feed']
+permissions:
+  contents: read
+jobs:
+  old-client:
+    name: Unmodified published 0.3.5 EXE / real HTTPS update
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Verify previous installer receipt and old officially released portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'official-035.zip'
+          $url = 'https://cpnotepad.github.io/updates/v0.3.5/NotepadCP-0.3.5-windows-x64.zip'
+          curl.exe --fail --silent --show-error --max-redirs 0 --output $archive $url
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash.ToLowerInvariant() -ne '895fa8c6eb849c6877804be69f48bdefbe637d399100d1374a073ac47ed58b82') { throw 'Old public ZIP digest mismatch' }
+          Expand-Archive $archive (Join-Path $env:RUNNER_TEMP 'official-035')
+          $exe = Join-Path $env:RUNNER_TEMP 'official-035\NotepadCP.exe'
+          $v = & $exe --version | Out-String
+          if ((Get-FileHash $exe).Hash.ToLowerInvariant() -ne 'eaef0091646cca138cd087ba6e2b9d90fb21f40601a63cab9380778ec7788355') { throw 'Wrong old editor executable bytes' }
+          if ($v.Trim() -and $v.Trim() -ne 'NotepadCP 0.3.5') { throw "Unexpected program version: $v" }
+          Write-Host "Verified original executable: $($v.Trim()) and official previously released ZIP."
+      - name: Observe old official editor advance its own saved state, without installing anything
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:NOTEPADCP_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'isolated-editor-profile'
+          $up = Join-Path $env:NOTEPADCP_CONFIG_DIR 'updates'
+          $null = New-Item -ItemType Directory -Path $up -Force
+          $name = 'a2ef5d248b09c5ea708d3776ef3ad0ad911b05fad30c550462c7b29051cb61f3.json'
+          $fixture = Join-Path '.github/qa/previous-state' $name
+          if ((Get-FileHash $fixture).Hash.ToLowerInvariant() -ne '2bb479103ecc442e8c754ef2e861942333ed29d641db67b123cdb8350adeb79a') { throw 'Unexpected old signed-state fixture' }
+          $state = Join-Path $up $name
+          Copy-Item $fixture $state
+          $old = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
+          if ($old.sequence -ne 2 -or $old.version -ne '0.3.5') { throw 'Expected a previous real 0.3.5 checkpoint' }
+          $exe = Join-Path $env:RUNNER_TEMP 'official-035\NotepadCP.exe'
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline=(Get-Date).AddSeconds(150)
+            do {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "Old client exited: $($app.ExitCode)" }
+              $now=Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
+              if ($now.sequence -eq 3 -and $now.version -eq '0.3.6' -and $app.MainWindowHandle -ne 0) { break }
+            } while ((Get-Date) -lt $deadline)
+            $digest=[Convert]::ToHexString([byte[]]$now.sha256).ToLowerInvariant()
+            if ($app.MainWindowHandle -eq 0 -or $now.sequence -ne 3 -or $now.version -ne '0.3.6' -or $digest -ne '654c0fd6162f55183f9e6b8ffd402ecab6e767fb7e3f3341ff1ff29a61685474') { throw "Official client did not accept exact live signed feed: $($now.version)/$($now.sequence), $digest" }
+            Write-Host "Actual visible released NotepadCP 0.3.5 accepted live signed 0.3.6: saved checkpoint 2 -> 3; payload $digest; no installation or replacement."
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $root=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+            $all=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            foreach($el in $all){ $label=$el.Current.Name; if($label -match '0\.3\.6'){Write-Host "Old client accessible update label: $label"} }
+          } finally {
+            if (!$app.HasExited) { [void]$app.CloseMainWindow() }
+          }
