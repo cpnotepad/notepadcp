@@ -1,16 +1,22 @@
 //! Windows UI state machine. Network work never runs on the CPUI frame thread.
 use super::{
     Action,
-    transaction::{Approved, Download, Storage, check_in, read_small, stage_in},
+    transaction::{Approved, Download, Storage, check_in, read_small, stage_in_with_progress},
 };
 use cpui::Ui;
-use notepadcp_updater::{ArtifactKind, Check, Error, HttpsTransport, UpdateChannel, Version};
+use notepadcp_updater::{
+    ArtifactKind, Check, Error, HttpsTransport, StageProgress, UpdateChannel, Version,
+};
 use std::{
     fs::OpenOptions,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -53,12 +59,37 @@ enum Outcome {
 struct Job {
     receiver: mpsc::Receiver<Outcome>,
     download: bool,
+    transfer: Option<Arc<Transfer>>,
+}
+
+struct Transfer {
+    cancelled: AtomicBool,
+    snapshot: Mutex<StageProgress>,
+}
+impl Transfer {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            snapshot: Mutex::new(StageProgress::Connecting),
+        }
+    }
+    fn report(&self, value: StageProgress) -> Result<(), Error> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        *self
+            .snapshot
+            .lock()
+            .map_err(|_| Error::Invalid("update progress unavailable"))? = value;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Problem {
     Check,
     Download,
+    Cancelled,
     Open,
     Install,
 }
@@ -86,6 +117,37 @@ impl Client {
         self.problem = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn transfer_fixture(&mut self) -> impl FnOnce() + use<> {
+        let (channel, approved, ready) = super::transaction::tests::installer_fixture(&self.dir);
+        self.config = Ok(Some(channel));
+        self.approved = Some(approved);
+        self.kind = ArtifactKind::Installer;
+        self.prepared = None;
+        let (sender, receiver) = mpsc::channel();
+        let transfer = Arc::new(Transfer::new());
+        self.job = Some(Job {
+            receiver,
+            download: true,
+            transfer: Some(transfer),
+        });
+        move || {
+            let _ = sender.send(Outcome::Staged(Ok(ready)));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn report_fixture(&self, progress: StageProgress) {
+        self.job
+            .as_ref()
+            .unwrap()
+            .transfer
+            .as_ref()
+            .unwrap()
+            .report(progress)
+            .unwrap();
+    }
+
     pub fn new(dir: &Path) -> Self {
         let config = UpdateChannel::from_config(
             option_env!("NOTEPADCP_UPDATE_FEED_URL").unwrap_or(""),
@@ -107,14 +169,25 @@ impl Client {
         }
     }
 
-    fn spawn(&mut self, download: bool, run: impl FnOnce() -> Outcome + Send + 'static) {
+    fn spawn(
+        &mut self,
+        transfer: Option<Arc<Transfer>>,
+        run: impl FnOnce() -> Outcome + Send + 'static,
+    ) {
+        let download = transfer.is_some();
         let (sender, receiver) = mpsc::channel();
         match std::thread::Builder::new()
             .name("notepadcp-update".into())
             .spawn(move || {
                 let _ = sender.send(run());
             }) {
-            Ok(_) => self.job = Some(Job { receiver, download }),
+            Ok(_) => {
+                self.job = Some(Job {
+                    receiver,
+                    download,
+                    transfer,
+                })
+            }
             Err(_) => {
                 self.problem = Some(if download {
                     Problem::Download
@@ -139,7 +212,7 @@ impl Client {
         self.problem = None;
         self.approved = None;
         self.prepared = None;
-        self.spawn(false, move || {
+        self.spawn(None, move || {
             let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
             Outcome::Checked(
                 check_in(&dir, &channel, &HttpsTransport::default(), &current).map(Box::new),
@@ -159,15 +232,24 @@ impl Client {
         let approved = approved.clone();
         let dir = self.dir.clone();
         let kind = self.kind;
-        self.spawn(true, move || {
-            Outcome::Staged(stage_in(
+        let transfer = Arc::new(Transfer::new());
+        let worker = transfer.clone();
+        self.spawn(Some(transfer), move || {
+            Outcome::Staged(stage_in_with_progress(
                 &dir,
                 &channel,
                 &HttpsTransport::default(),
                 &approved,
                 kind,
+                |progress| worker.report(progress),
             ))
         });
+    }
+
+    pub fn cancel_download(&mut self) {
+        if let Some(t) = self.job.as_ref().and_then(|job| job.transfer.as_ref()) {
+            t.cancelled.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn tick(&mut self, automatic: bool) -> Option<Duration> {
@@ -183,7 +265,19 @@ impl Client {
                     Outcome::Checked(Err(Error::Invalid("update worker stopped")))
                 }
             };
+            let cancelled = job
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.cancelled.load(Ordering::Relaxed));
             self.job = None;
+            // Even if Cancel raced the final successful chunk, the result is
+            // dropped with its private tempdir, never becoming installable.
+            if cancelled {
+                drop(result);
+                self.problem = Some(Problem::Cancelled);
+                self.due = Instant::now() + INTERVAL;
+                return Some(PENDING);
+            }
             match result {
                 Outcome::Checked(Ok(checked)) => {
                     let Check { checkpoint, offer } = *checked;
@@ -199,6 +293,7 @@ impl Client {
                     self.due = Instant::now() + RETRY;
                 }
                 Outcome::Staged(Ok(download)) => self.prepared = Some(download),
+                Outcome::Staged(Err(Error::Cancelled)) => self.problem = Some(Problem::Cancelled),
                 Outcome::Staged(Err(_)) => self.problem = Some(Problem::Download),
             }
         }
@@ -329,13 +424,69 @@ impl Client {
             Ok(Some(_)) => {}
         }
         if let Some(job) = &self.job {
-            ui.text(if job.download {
-                t("正在下载并验证…", "Downloading and verifying…")
-            } else {
-                t("正在检查并验证更新…", "Checking and verifying updates…")
-            })
-            .muted()
-            .text_sm();
+            if let Some(transfer) = &job.transfer {
+                if transfer.cancelled.load(Ordering::Relaxed) {
+                    ui.text(t("正在取消下载…", "Cancelling download…"))
+                        .muted()
+                        .text_sm();
+                    ui.progress(None).w_fill();
+                    return None;
+                }
+                let snapshot = transfer
+                    .snapshot
+                    .lock()
+                    .map(|p| *p)
+                    .unwrap_or(StageProgress::Connecting);
+                match snapshot {
+                    StageProgress::Connecting => {
+                        ui.text(t("正在连接更新源…", "Connecting to update source…"))
+                            .muted()
+                            .text_sm();
+                        ui.progress(None).w_fill();
+                    }
+                    StageProgress::Receiving { downloaded, total } => {
+                        let mib = |n: u64| n as f64 / 1_048_576.0;
+                        if let Some(total) = total.filter(|&size| size != 0) {
+                            let fraction = downloaded as f64 / total as f64;
+                            ui.text(format!(
+                                "{} {:.1} / {:.1} MiB · {:.0}%",
+                                t("正在下载", "Downloading"),
+                                mib(downloaded),
+                                mib(total),
+                                100.0 * fraction
+                            ))
+                            .text_sm();
+                            ui.progress(fraction).w_fill();
+                        } else {
+                            ui.text(format!(
+                                "{} {:.1} MiB",
+                                t("已下载", "Downloaded"),
+                                mib(downloaded)
+                            ))
+                            .text_sm();
+                            ui.progress(None).w_fill();
+                        }
+                    }
+                    StageProgress::Verifying => {
+                        ui.text(t(
+                            "下载完成，正在验证文件完整性…",
+                            "Download complete. Verifying file integrity…",
+                        ))
+                        .muted()
+                        .text_sm();
+                        ui.progress(None).w_fill();
+                    }
+                }
+                return ui
+                    .button(t("取消下载", "Cancel Download"))
+                    .outline()
+                    .small()
+                    .clicked()
+                    .then_some(Action::CancelDownload);
+            }
+            ui.text(t("正在检查并验证更新…", "Checking and verifying updates…"))
+                .muted()
+                .text_sm();
             return None;
         }
         if let Some(problem) = self.problem {
@@ -347,6 +498,10 @@ impl Client {
                 Problem::Download => t(
                     "下载或验证失败，未替换任何文件。可重新检查后重试。",
                     "Download or verification failed. No installed files changed. Check again to retry.",
+                ),
+                Problem::Cancelled => t(
+                    "已取消下载，未替换任何文件。可以重新下载。",
+                    "Download cancelled. No installed files changed. You can download again.",
                 ),
                 Problem::Open => t(
                     "无法打开已验证的下载目录。请重新检查。",

@@ -1259,6 +1259,70 @@ fn update_preferences_and_about_respect_an_offline_editor_session() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
+fn update_about_real_progress_indeterminate_and_cancelled_result() {
+    use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+    use notepadcp_updater::StageProgress;
+    let mut s = Desktop::new(1000., 750.);
+    let finish = s.app.updates.transfer_fixture();
+    s.shortcut("f1");
+    s.settle();
+    let progress = |s: &Desktop| {
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::ProgressIndicator)
+            .unwrap()
+            .1
+            .numeric_value()
+    };
+    assert_eq!(progress(&s), None);
+    s.app.updates.report_fixture(StageProgress::Receiving {
+        downloaded: 1_048_576,
+        total: Some(4_194_304),
+    });
+    s.settle();
+    assert_eq!(progress(&s), Some(0.25));
+    s.snapshot("update-download-progress");
+    s.app.updates.report_fixture(StageProgress::Receiving {
+        downloaded: 1_048_576,
+        total: None,
+    });
+    s.settle();
+    assert_eq!(progress(&s), None);
+    s.app.updates.report_fixture(StageProgress::Verifying);
+    s.settle();
+    assert_eq!(progress(&s), None);
+    let node = s
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("取消下载"))
+        .expect("cancel visible in about")
+        .0;
+    assert!(s.ctx.accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: node,
+        data: None
+    }));
+    s.settle();
+    // Cancellation raced a successful final result; it must never be offered.
+    finish();
+    s.settle();
+    assert!(!s.app.update_install_confirmable());
+    assert!(
+        s.ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.label() == Some("下载更新"))
+    );
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
 fn install_confirmation_and_dirty_exit_cancellation_keep_draft_and_disarm_setup() {
     fn click(s: &mut Desktop, text: &str) {
         let (node, _) = s

@@ -16,6 +16,8 @@ pub enum Action {
     #[cfg(all(windows, target_arch = "x86_64"))]
     Download,
     #[cfg(all(windows, target_arch = "x86_64"))]
+    CancelDownload,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     ShowDownload,
     #[cfg(all(windows, target_arch = "x86_64"))]
     ConfirmInstall,
@@ -36,6 +38,16 @@ impl Updates {
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     pub(crate) fn use_fixture(&mut self) {
         self.client.use_fixture();
+    }
+
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn transfer_fixture(&mut self) -> impl FnOnce() + use<> {
+        self.client.transfer_fixture()
+    }
+
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn report_fixture(&self, progress: notepadcp_updater::StageProgress) {
+        self.client.report_fixture(progress);
     }
 
     pub fn cancel_install(&mut self) {
@@ -124,6 +136,11 @@ impl Editor {
             #[cfg(all(windows, target_arch = "x86_64"))]
             Action::Download => {
                 self.updates.client.download();
+                ui.request_repaint();
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Action::CancelDownload => {
+                self.updates.client.cancel_download();
                 ui.request_repaint();
             }
             #[cfg(all(windows, target_arch = "x86_64"))]

@@ -7,7 +7,7 @@ Background checks run shortly after startup and then no more often than once
 per day on success (ten-minute retry on errors). A session-free start skips
 automatic network work. Offline or unconfigured editors remain fully usable. To download a release manually, use [GitHub Releases](https://github.com/cpnotepad/notepadcp/releases); this page is not an automatic update feed.
 
-Nothing is downloaded or installed from a metadata check alone. A verified
+Nothing is downloaded or installed from a metadata check alone. The download panel reports actual staged bytes, a percentage when Content-Length is present, an indeterminate bar while connecting or when the response length is unknown, and a separate integrity-verification stage. Cancel Download discards the temporary artifact (a blocked connection may take its normal network timeout to unwind); no installer becomes available if cancellation races completion. Retry remains explicit. A verified
 portable ZIP is offered in its own folder; extract it into a new folder next
 to the older copy. Its existing files are not touched. The per-user installer
 is recognized only at the fixed application path with a compatible NotepadCP

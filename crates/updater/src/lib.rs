@@ -21,12 +21,14 @@ const DOMAIN: &[u8] = b"NotepadCP Windows update manifest v1\0";
 pub enum Error {
     Invalid(&'static str),
     Io(std::io::Error),
+    Cancelled,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(s) => f.write_str(s),
             Self::Io(e) => e.fmt(f),
+            Self::Cancelled => f.write_str("update download cancelled"),
         }
     }
 }
@@ -40,6 +42,15 @@ impl From<std::io::Error> for Error {
 pub enum ArtifactKind {
     Installer,
     Portable,
+}
+
+/// Actual staged bytes; a response without Content-Length has indeterminate progress.
+/// The signed size remains the mandatory cap and final length in either case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageProgress {
+    Connecting,
+    Receiving { downloaded: u64, total: Option<u64> },
+    Verifying,
 }
 
 #[derive(Debug)]
@@ -377,17 +388,37 @@ impl UpdateChannel {
         dir: &Path,
         now_unix: u64,
     ) -> Result<PathBuf, Error> {
+        self.stage_with_progress(transport, offer, kind, dir, now_unix, |_| Ok(()))
+    }
+
+    /// Report values only from the authenticated artifact and bytes actually
+    /// written. A callback error aborts before making a staged file available.
+    pub fn stage_with_progress(
+        &self,
+        transport: &impl Transport,
+        offer: &Offer,
+        kind: ArtifactKind,
+        dir: &Path,
+        now_unix: u64,
+        mut progress: impl FnMut(StageProgress) -> Result<(), Error>,
+    ) -> Result<PathBuf, Error> {
         let a = self.approved_artifact(offer, kind, now_unix)?;
         if !dir.is_absolute() || !fs::symlink_metadata(dir)?.is_dir() {
             return Err(Error::Invalid(
                 "staging directory must be an existing absolute directory",
             ));
         }
+        progress(StageProgress::Connecting)?;
         let response = transport.get(&a.url, a.size)?;
         check_response(&response, &a.url, a.size)?;
         if response.content_length.is_some_and(|n| n != a.size) {
             return Err(Error::Invalid("artifact did not match signed length"));
         }
+        let total = response.content_length;
+        progress(StageProgress::Receiving {
+            downloaded: 0,
+            total,
+        })?;
         let mut src = response.body.take(a.size + 1);
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         let mut hasher = Sha256::new();
@@ -404,7 +435,12 @@ impl UpdateChannel {
             }
             hasher.update(&buffer[..n]);
             temp.write_all(&buffer[..n])?;
+            progress(StageProgress::Receiving {
+                downloaded: size,
+                total,
+            })?;
         }
+        progress(StageProgress::Verifying)?;
         let actual: [u8; 32] = hasher.finalize().into();
         if size != a.size || Some(actual) != hash_hex(&a.sha256) {
             return Err(Error::Invalid(
@@ -418,6 +454,7 @@ impl UpdateChannel {
                 .next()
                 .ok_or(Error::Invalid("invalid artifact name"))?,
         );
+        progress(StageProgress::Verifying)?;
         temp.persist_noclobber(&destination)
             .map_err(|e| Error::Io(e.error))?;
         Ok(destination)
@@ -650,6 +687,106 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn stage_progress_reports_real_bytes_and_unknown_length_without_weakening_checks() {
+        for header in [Some(SETUP.len() as u64), None] {
+            let offer = offer();
+            let channel = channel();
+            let dir = tempfile::tempdir().unwrap();
+            let a = offer.artifact(ArtifactKind::Installer);
+            let t = Mock::new(vec![(&a.url, header, SETUP.into())]);
+            let mut events = Vec::new();
+            let path = channel
+                .stage_with_progress(
+                    &t,
+                    &offer,
+                    ArtifactKind::Installer,
+                    dir.path(),
+                    NOW,
+                    |event| {
+                        events.push(event);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(events[0], StageProgress::Connecting);
+            assert_eq!(
+                events[1],
+                StageProgress::Receiving {
+                    downloaded: 0,
+                    total: header
+                }
+            );
+            assert_eq!(
+                events[2],
+                StageProgress::Receiving {
+                    downloaded: SETUP.len() as u64,
+                    total: header
+                }
+            );
+            assert!(
+                events[3..]
+                    .iter()
+                    .all(|event| *event == StageProgress::Verifying)
+            );
+            channel
+                .verify_staged(&offer, ArtifactKind::Installer, &path, NOW)
+                .unwrap();
+            assert_eq!(fs::read(path).unwrap(), SETUP);
+        }
+    }
+
+    #[test]
+    fn stage_cancellation_and_bad_length_leave_no_staged_artifact() {
+        let offer = offer();
+        let channel = channel();
+        let a = offer.artifact(ArtifactKind::Installer);
+        for stop in [
+            StageProgress::Connecting,
+            StageProgress::Receiving {
+                downloaded: SETUP.len() as u64,
+                total: Some(a.size),
+            },
+            StageProgress::Verifying,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let t = Mock::new(vec![(&a.url, Some(a.size), SETUP.into())]);
+            let result = channel.stage_with_progress(
+                &t,
+                &offer,
+                ArtifactKind::Installer,
+                dir.path(),
+                NOW,
+                |p| {
+                    if p == stop {
+                        Err(Error::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(matches!(result, Err(Error::Cancelled)));
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut invalid = SETUP.to_vec();
+        invalid.push(0);
+        let t = Mock::new(vec![(&a.url, None, invalid)]);
+        assert!(
+            channel
+                .stage_with_progress(
+                    &t,
+                    &offer,
+                    ArtifactKind::Installer,
+                    dir.path(),
+                    NOW,
+                    |_| Ok(())
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn stages_exact_installer_or_portable_and_reverifies() {
         let offer = offer();
