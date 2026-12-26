@@ -4,52 +4,9 @@ on:
     branches: ['qa/update-exit-progress-91a7492']
 permissions:
   contents: read
+  actions: read
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 45
-    env:
-      NOTEPADCP_UPDATE_PUBLIC_KEY: ${{ vars.NOTEPADCP_UPDATE_PUBLIC_KEY }}
-      NOTEPADCP_UPDATE_FEED_URL: ${{ vars.NOTEPADCP_UPDATE_FEED_URL }}
-      NOTEPADCP_UPDATE_ARTIFACT_ORIGIN: ${{ vars.NOTEPADCP_UPDATE_ARTIFACT_ORIGIN }}
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-        with:
-          persist-credentials: false
-      - name: Rust MSVC and Unicode NSIS
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup default stable
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup target add x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-            choco install nsis --no-progress --yes
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-      - name: Build actual candidate and execute native workspace tests and setup smoke
-        run: |
-          $env:NCP_TEST_OUTPUT = "$env:RUNNER_TEMP\rendered"
-          ./packaging/windows.ps1 -SmokeInstaller
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Retain only diagnostic setup, portable ZIP and rendered progress
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: qa-windows-update-91a7492
-          path: |
-            dist
-            ${{ runner.temp }}/rendered/update-download-progress.png
-          if-no-files-found: error
-          retention-days: 3
   real-upgrade:
-    needs: windows
     runs-on: windows-2025
     timeout-minutes: 12
     defaults:
@@ -63,11 +20,14 @@ jobs:
         with:
           name: qa-windows-update-91a7492
           path: candidate
+          run-id: 51891972358
+          github-token: ${{ github.token }}
       - name: Verify same-run diagnostic binaries and original public installer handoff
         run: |
           $setup=@(Get-ChildItem candidate -Recurse -File -Filter 'NotepadCP-0.3.6-windows-x64-setup.exe')
           $portable=@(Get-ChildItem candidate -Recurse -File -Filter 'NotepadCP-0.3.6-windows-x64.zip')
           if ($setup.Count -ne 1 -or $portable.Count -ne 1) { throw 'Expected exact diagnostic packages' }
+          if ((Get-FileHash $setup[0].FullName).Hash.ToLowerInvariant() -ne '6a35620614cf6f4de5a21c191225f75da999ff728314f07e4639d8aef720d55f' -or (Get-FileHash $portable[0].FullName).Hash.ToLowerInvariant() -ne '46fc52f91be1bfe06b3987996969139f5544b92856f1bb81ee68201e17ce7437') { throw 'Different diagnostic build' }
           $sums=Join-Path $setup[0].DirectoryName 'SHA256SUMS'
           foreach ($file in @($setup[0],$portable[0])) {
             $expected=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() + '  ' + $file.Name

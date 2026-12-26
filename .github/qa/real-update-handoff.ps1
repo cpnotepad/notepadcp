@@ -26,15 +26,26 @@ function Install-Old {
     $p=Start-Process -FilePath $old -ArgumentList '/S' -PassThru -Wait
     if ($p.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -ne $oldHash) { throw 'Actual 0.3.5 install failed' }
 }
-function Wait-Visible($p) {
-    $deadline=(Get-Date).AddSeconds(20)
+function Wait-Visible($p,[string]$expected='') {
+    $deadline=(Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 100
         $p.Refresh()
         if ($p.HasExited) { throw "editor exited $($p.ExitCode)" }
-        if ($p.MainWindowHandle -ne 0) { return }
+        $hwnd=$p.MainWindowHandle
+        $title=$p.MainWindowTitle
+        [uint32]$owner=0
+        if ($hwnd -ne [IntPtr]::Zero) { [void][WaitDiagnostic]::GetWindowThreadProcessId($hwnd,[ref]$owner) }
+        $ready=if ($expected) { $title -ceq ($expected + ' - NotepadCP') } else { $title -like '* - NotepadCP' }
+        if ($ready -and $owner -eq $p.Id -and [WaitDiagnostic]::IsWindowVisible($hwnd) -and [WaitDiagnostic]::IsWindowEnabled($hwnd)) { Write-Host "Ready: PID $owner HWND $hwnd title $title";return $hwnd }
     } while ((Get-Date) -lt $deadline)
-    throw 'Original editor no native window'
+    throw "Expected initialized original editor window; observed title $title"
+}
+function Close-Verified($p,$hwnd,[string]$profile) {
+    [uint32]$owner=0;[void][WaitDiagnostic]::GetWindowThreadProcessId($hwnd,[ref]$owner)
+    if ($p.HasExited -or $owner -ne $p.Id -or ![WaitDiagnostic]::IsWindowEnabled($hwnd) -or ![WaitDiagnostic]::PostMessageW($hwnd,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not send a normal close to the positively identified editor window' }
+    if (!$p.WaitForExit(30000)) { throw "Normal close not complete; current title $($p.MainWindowTitle)" }
+    if ($p.ExitCode -ne 0 -or !(Test-Path (Join-Path $profile 'preferences.json'))) { throw "Normal close did not persist profile; exit $($p.ExitCode)" }
 }
 function Wait-Setup([string]$setup,[string]$arg) {
     $p=Start-Process -FilePath $setup -ArgumentList $arg -PassThru
@@ -54,6 +65,14 @@ public static class WaitDiagnostic {
   public static extern uint WaitForSingleObject(IntPtr p, uint milliseconds);
   [DllImport("kernel32.dll", SetLastError=true)]
   public static extern bool CloseHandle(IntPtr p);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowEnabled(IntPtr hwnd);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
 }
 '@
 function Stop-ThenWait([string]$setup,[string]$name,[bool]$mustPass) {
@@ -63,16 +82,23 @@ function Stop-ThenWait([string]$setup,[string]$name,[bool]$mustPass) {
     [IO.File]::WriteAllText($file,"must survive $name")
     $doc=Join-Path $work ("user-document-"+$name+".txt")
     [IO.File]::WriteAllText($doc,'saved before normal close')
-    $p=Start-Process -FilePath $exe -ArgumentList ('"'+$doc+'"') -PassThru
+    $launch=[Diagnostics.ProcessStartInfo]::new($exe)
+    $launch.WorkingDirectory=$root
+    $launch.UseShellExecute=$false
+    $launch.ArgumentList.Add('--')
+    $launch.ArgumentList.Add($doc)
+    $launch.EnvironmentVariables['NOTEPADCP_CONFIG_DIR']=$env:NOTEPADCP_CONFIG_DIR
+    $profile=$env:NOTEPADCP_CONFIG_DIR
+    $p=[Diagnostics.Process]::Start($launch)
     $hold=[WaitDiagnostic]::OpenProcess(0x101000,$false,[uint32]$p.Id)
     if ($hold -eq [IntPtr]::Zero) { throw 'Could not hold exact process' }
     try {
-        Wait-Visible $p
+        $window=Wait-Visible $p $doc
         # Check the setup's actual access mask and exact image while alive.
         [uint32]$cap=1024; $text=[Text.StringBuilder]::new(1024)
         if (![WaitDiagnostic]::QueryFullProcessImageNameW($hold,0,$text,[ref]$cap) -or $text.ToString() -ine $exe) { throw 'Expected exact installed live editor image' }
-        if (![bool]$p.CloseMainWindow()) { throw 'Could not request normal editor close' }
-        if (!$p.WaitForExit(25000) -or $p.ExitCode -ne 0 -or [WaitDiagnostic]::WaitForSingleObject($hold,0) -ne 0) { throw 'Normal editor exit not confirmed' }
+        Close-Verified $p $window $profile
+        if ([WaitDiagnostic]::WaitForSingleObject($hold,0) -ne 0) { throw 'Held editor object not signaled' }
         # A retained process handle deliberately keeps the already terminated object
         # alive; cover the real post-exit window between the two installer APIs.
         $again=[WaitDiagnostic]::OpenProcess(0x101000,$false,[uint32]$p.Id)
@@ -89,11 +115,11 @@ function Stop-ThenWait([string]$setup,[string]$name,[bool]$mustPass) {
             $env:NOTEPADCP_CONFIG_DIR=Join-Path $work "second-live-profile"
             $second=Start-Process -FilePath $exe -PassThru
             try {
-                Wait-Visible $second
+                $secondWindow=Wait-Visible $second
                 $busy=Wait-Setup $setup "/S /WAITPID=$($p.Id)"
                 if ($busy -eq 0 -or $second.HasExited -or (Get-FileHash $exe).Hash.ToLowerInvariant() -ne $oldHash) { throw 'Did not reject second live editor after initial exit' }
                 Write-Host 'Fixed candidate rejects exact installation still in use after the earlier PID exited.'
-                if (!$second.CloseMainWindow() -or !$second.WaitForExit(25000) -or $second.ExitCode -ne 0) { throw 'Second editor did not exit normally' }
+                Close-Verified $second $secondWindow $env:NOTEPADCP_CONFIG_DIR
             } finally { $second.Dispose() }
         }
         $code=Wait-Setup $setup "/S /WAITPID=$($p.Id)"
