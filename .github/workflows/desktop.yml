@@ -24,12 +24,12 @@ jobs:
             package: linux-x86_64
             arch: x86_64
             cross: false
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
             package: macos-x86_64
             arch: x86_64
             cross: false
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: aarch64-apple-darwin
             package: macos-arm64
             arch: arm64
