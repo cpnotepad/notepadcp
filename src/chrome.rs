@@ -1303,7 +1303,7 @@ impl Editor {
         } else if !selection.is_empty() {
             cursor += &format!(
                 "    Sel : {} | {}",
-                selection.chars().count(),
+                d.selected_char_count(),
                 d.line_index(d.selection().end) - d.line_index(d.selection().start) + 1
             );
         } else if !small {

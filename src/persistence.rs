@@ -306,6 +306,12 @@ pub fn bounded_read(path: &Path, limit: u64) -> Option<Vec<u8>> {
         .flatten()
 }
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write(path, |output| output.write_all(bytes))
+}
+fn atomic_write(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("no parent directory"))?;
@@ -314,7 +320,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(bytes)?;
+    write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -323,7 +329,7 @@ pub const MAX_RECOVERY_DRAFTS: usize = 100;
 pub const MAX_BACKUP: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
-pub struct Backup {
+pub struct Backup<T = String> {
     #[serde(default)]
     pub on_exit: bool,
     #[serde(default)]
@@ -337,10 +343,39 @@ pub struct Backup {
     pub name: String,
     #[serde(default)]
     pub custom_name: Option<String>,
-    pub text: String,
+    pub text: T,
     pub cursor: usize,
     pub encoding: String,
     pub eol: String,
+}
+/// Keep the existing atomic, bounded JSON format but serialize the borrowed
+/// document through a small buffer rather than retaining two whole-size copies.
+pub fn write_backup(path: &Path, backup: &Backup<&str>) -> io::Result<()> {
+    struct Limited<W> {
+        inner: W,
+        bytes: usize,
+    }
+    impl<W: Write> Write for Limited<W> {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if b.len() > MAX_BACKUP - self.bytes {
+                return Err(io::Error::other("Serialized draft exceeds 64 MiB"));
+            }
+            let n = self.inner.write(b)?;
+            self.bytes += n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+    atomic_write(path, |out| {
+        let mut w = Limited {
+            inner: io::BufWriter::with_capacity(64 * 1024, out),
+            bytes: 0,
+        };
+        serde_json::to_writer(&mut w, backup)?;
+        w.flush()
+    })
 }
 /// Keep the lock separate from the atomically replaced JSON inode.
 /// A second editor must not claim, overwrite or delete a live editor's draft.
@@ -408,6 +443,38 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    fn streamed_checkpoint_keeps_previous_draft_if_serialized_budget_is_exceeded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.json");
+        let mut b = Backup {
+            on_exit: true,
+            disk_fingerprint: None,
+            language: None,
+            path: None,
+            marks: vec![],
+            name: "draft".into(),
+            custom_name: None,
+            text: "hi\r\n你好🙂",
+            cursor: 0,
+            encoding: "UTF-8".into(),
+            eol: "\r\n".into(),
+        };
+        write_backup(&path, &b).unwrap();
+        let expected = serde_json::to_vec(&b).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_slice::<Backup>(&expected).unwrap().text,
+            b.text
+        );
+        // Each control byte escapes to six serialized bytes; raw input fits the
+        // old precheck but the serialized file exceeds the cap.
+        let big = "\0".repeat(MAX_BACKUP / 6 + 3);
+        b.text = &big;
+        assert!(write_backup(&path, &b).is_err());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
     fn recovery_lease_across_editor_processes() {
         const DIR: &str = "NOTEPADCP_TEST_RECOVERY_LEASE_FIXTURE";
         const EXPECT: &str = "NOTEPADCP_TEST_EXPECT_RECOVERED";
@@ -440,7 +507,7 @@ mod tests {
         let claim = lease(&target).unwrap();
         write(
             &target,
-            &serde_json::to_vec(&Backup {
+            &serde_json::to_vec(&Backup::<String> {
                 on_exit: false,
                 disk_fingerprint: None,
                 language: None,

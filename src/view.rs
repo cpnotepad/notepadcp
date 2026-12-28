@@ -375,17 +375,14 @@ impl View {
             self.longest = 0;
             self.virtual_rows = cols == 0 && folded.is_empty();
             if self.virtual_rows {
-                self.longest = (0..doc.line_count())
-                    .map(|i| {
-                        let s = doc.line(i);
-                        if doc.text().len() > 2 * 1024 * 1024 {
-                            s.len()
-                        } else {
-                            columns(s, doc.tab_width())
-                        }
-                    })
-                    .max()
-                    .unwrap_or_default();
+                self.longest = if doc.text().len() > 2 * 1024 * 1024 {
+                    doc.longest_line_span()
+                } else {
+                    (0..doc.line_count())
+                        .map(|i| columns(doc.line(i), doc.tab_width()))
+                        .max()
+                        .unwrap_or_default()
+                };
             } else {
                 let mut line = 0;
                 while line < doc.line_count() {

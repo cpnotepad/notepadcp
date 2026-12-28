@@ -1154,6 +1154,47 @@ fn mixed_session_pins_stably_restore_active_and_secondary() {
 }
 
 #[test]
+fn large_document_editor_and_checkpoint_keep_contents_and_navigation() {
+    let mut desk = Desktop::new(1140., 760.);
+    let line = "log record: 中文 / 123 / ordinary text without wrapping\r\n";
+    let source = line.repeat(24 * 1024 * 1024 / line.len());
+    desk.app.prefs.wrap = false;
+    let path = desk.root.path().join("large-log.txt");
+    fs::write(&path, &source).unwrap();
+    assert!(desk.app.open_path(&path));
+    let now = std::time::Instant::now();
+    desk.settle();
+    let first = now.elapsed();
+    let start = desk.app.doc().text().len() - 16;
+    desk.app.doc_mut().set_selection(start, start).unwrap();
+    desk.app.tab_mut().reveal();
+    desk.settle();
+    let now = std::time::Instant::now();
+    desk.app
+        .doc_mut()
+        .move_cursor(notepadcp_core::Movement::WordLeft, false);
+    let motion = now.elapsed();
+    desk.app.doc_mut().set_selection(0, 0).unwrap();
+    desk.app.tab_mut().reveal();
+    desk.settle();
+    let now = std::time::Instant::now();
+    desk.text("新");
+    let input = now.elapsed();
+    assert!(desk.app.doc().text().starts_with("新log"));
+    desk.app.no_session = false;
+    desk.app.backup_dirty();
+    let snapshot = desk.app.tab().snapshot.as_ref().expect("large draft saved");
+    let payload = fs::read(snapshot).unwrap();
+    let draft: crate::persistence::Backup = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(draft.text, desk.app.doc().text());
+    assert!(desk.app.doc_mut().undo());
+    assert_eq!(desk.app.doc().text(), source);
+    println!(
+        "Large doc: first 3 frames {first:?}; ctrl-left {motion:?}; insert with frame {input:?}"
+    );
+}
+
+#[test]
 fn large_document_search_no_byte_ceiling() {
     let mut s = Desktop::new(840., 520.);
     let text = format!("first你{}\r\n末尾😀\nneedle", "x".repeat(9 * 1024 * 1024));

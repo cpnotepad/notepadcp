@@ -1348,7 +1348,7 @@ fn persist_tab_draft(tab: &mut crate::app::Tab, dest: PathBuf, on_exit: bool) ->
         language: tab.language.clone(),
         name: tab.name.clone(),
         custom_name: tab.custom_name.clone(),
-        text: tab.doc.text().to_owned(),
+        text: tab.doc.text(),
         cursor: tab.doc.cursor(),
         encoding: tab.doc.encoding().label().into(),
         eol: tab.doc.eol().as_str().into(),
@@ -1359,16 +1359,12 @@ fn persist_tab_draft(tab: &mut crate::app::Tab, dest: PathBuf, on_exit: bool) ->
             .map(Path::to_path_buf),
         marks: tab.doc.bookmarks().iter().copied().collect(),
     };
-    let data = serde_json::to_vec(&backup)?;
-    if data.len() > MAX_BACKUP {
-        return Err(io::Error::other("Serialized draft exceeds 64 MiB"));
-    }
     let new_lease = if tab.lease.is_none() {
         Some(persistence::lease(&dest)?)
     } else {
         None
     };
-    persistence::write(&dest, &data)?;
+    persistence::write_backup(&dest, &backup)?;
     if let Some(lease) = new_lease {
         tab.lease = Some(lease);
     }

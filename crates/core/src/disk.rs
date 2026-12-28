@@ -766,12 +766,44 @@ impl Document {
         // later pathname lookup which could already identify a replacement.
         let disk_marker = DiskMarker::from_open(&file).ok();
         let mut bytes = Vec::new();
+        // Reserve a small editing allowance for ordinary-size documents; avoids
+        // doubling the initial allocation on the first few typed characters.
+        let len = file.metadata()?.len();
+        if len >= 2 * 1024 * 1024 && len <= 128 * 1024 * 1024 {
+            bytes
+                .try_reserve_exact(len as usize + 64 * 1024)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+        }
         file.read_to_end(&mut bytes)?;
-        let (s, e) = decode(&bytes, encoding)?;
+        let hash = blake3::hash(&bytes);
+        // For the overwhelmingly common UTF-8 case, make the file's buffer
+        // the editable text rather than allocating and copying it a second time.
+        let (s, e) = match encoding {
+            None if !bytes.starts_with(&[0xef, 0xbb, 0xbf])
+                && !bytes.starts_with(&[0xff, 0xfe])
+                && !bytes.starts_with(&[0xfe, 0xff]) =>
+            {
+                match String::from_utf8(bytes) {
+                    Ok(text) => (text, Encoding::Utf8),
+                    Err(error) => decode(error.as_bytes(), None)?,
+                }
+            }
+            Some(Encoding::Utf8) => (
+                String::from_utf8(bytes).map_err(|_| CoreError::Encoding(Encoding::Utf8))?,
+                Encoding::Utf8,
+            ),
+            Some(Encoding::Utf8Bom) | None if bytes.starts_with(&[0xef, 0xbb, 0xbf]) => {
+                let mut text =
+                    String::from_utf8(bytes).map_err(|_| CoreError::Encoding(Encoding::Utf8Bom))?;
+                text.drain(..3);
+                (text, Encoding::Utf8Bom)
+            }
+            _ => decode(&bytes, encoding)?,
+        };
         let mut doc = Self::from_text(s);
         doc.meta.encoding = e;
         doc.path = Some(path);
-        doc.disk_hash = Some(blake3::hash(&bytes));
+        doc.disk_hash = Some(hash);
         #[cfg(unix)]
         {
             doc.disk_identity = disk_marker.as_ref().map(|marker| marker.identity);

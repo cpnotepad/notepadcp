@@ -3,7 +3,9 @@
 //! Coordinates are zero-based. Text offsets are UTF-8 bytes, not characters.
 mod disk;
 pub use disk::{local_watch_volume, DiskMarker};
+mod line_index;
 mod search;
+use line_index::{starts, LineIndex};
 
 pub use disk::{decode, encode, same_file, CopyOverwrite, Encoding, ProtectedExportFile};
 pub use search::SearchOptions;
@@ -117,7 +119,7 @@ struct PreparedMany {
 #[derive(Debug)]
 pub struct Document {
     text: String,
-    lines: Vec<usize>,
+    lines: LineIndex,
     meta: Meta,
     past: Vec<Edit>,
     future: Vec<Edit>,
@@ -135,31 +137,12 @@ pub struct Document {
     auto_indent: bool,
     vertical_col: Option<usize>,
     last_empty_find: std::cell::RefCell<Option<(String, SearchOptions, bool, usize)>>,
+    selected_count: std::cell::Cell<Option<(u64, usize, usize, usize)>>,
 }
 impl Default for Document {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn starts(text: &str) -> Vec<usize> {
-    let b = text.as_bytes();
-    let mut i = 0;
-    let mut out = vec![0];
-    while i < b.len() {
-        match b[i] {
-            b'\r' if b.get(i + 1) == Some(&b'\n') => {
-                i += 2;
-                out.push(i);
-            }
-            b'\r' | b'\n' => {
-                i += 1;
-                out.push(i);
-            }
-            _ => i += 1,
-        }
-    }
-    out
 }
 
 impl Document {
@@ -179,8 +162,8 @@ impl Document {
     }
     pub fn from_text(text: impl Into<String>) -> Self {
         let text = text.into();
-        let lines = starts(&text);
-        let eol = lines.get(1).map_or(Eol::Lf, |&end| {
+        let lines = LineIndex::new(&text);
+        let eol = lines.get(1).map_or(Eol::Lf, |end| {
             let prefix = &text[..end];
             if prefix.ends_with("\r\n") {
                 Eol::CrLf
@@ -216,6 +199,7 @@ impl Document {
             auto_indent: true,
             vertical_col: None,
             last_empty_find: Default::default(),
+            selected_count: Default::default(),
         }
     }
 
@@ -259,6 +243,27 @@ impl Document {
     pub fn selected_text(&self) -> &str {
         &self.text[self.selection()]
     }
+    /// Cached exact Unicode scalar count for the status bar. Dragging a
+    /// selection only counts entering/leaving bytes when its revision is unchanged.
+    pub fn selected_char_count(&self) -> usize {
+        let r = self.selection();
+        let count = if let Some((epoch, a, b, n)) = self.selected_count.get() {
+            if epoch == self.content_epoch && a <= r.end && r.start <= b {
+                let start = a.max(r.start);
+                let end = b.min(r.end);
+                n - self.text[a..start].chars().count() - self.text[end..b].chars().count()
+                    + self.text[r.start..start].chars().count()
+                    + self.text[end..r.end].chars().count()
+            } else {
+                self.text[r.clone()].chars().count()
+            }
+        } else {
+            self.text[r.clone()].chars().count()
+        };
+        self.selected_count
+            .set(Some((self.content_epoch, r.start, r.end, count)));
+        count
+    }
     pub fn set_selection(&mut self, anchor: usize, cursor: usize) -> Result<(), CoreError> {
         if !self.text.is_char_boundary(anchor) || !self.text.is_char_boundary(cursor) {
             return Err(CoreError::InvalidRange);
@@ -270,13 +275,15 @@ impl Document {
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
+    /// Maximum byte span of a logical line including its line ending.
+    pub fn longest_line_span(&self) -> usize {
+        self.lines.longest_span(self.text.len())
+    }
     pub fn line_index(&self, byte: usize) -> usize {
-        self.lines
-            .partition_point(|&start| start <= byte)
-            .saturating_sub(1)
+        self.lines.line_at(byte)
     }
     pub fn line_start(&self, line: usize) -> usize {
-        self.lines.get(line).copied().unwrap_or(self.text.len())
+        self.lines.get(line).unwrap_or(self.text.len())
     }
     pub fn line(&self, line: usize) -> &str {
         self.text[self.line_start(line)..self.line_start(line.saturating_add(1))]
@@ -481,17 +488,11 @@ impl Document {
         let scan_end = self.line_start(suffix_index) - old.len() + new.len();
         self.text.replace_range(patch.at..old_end, new);
         self.content_epoch = self.content_epoch.saturating_add(1);
-        let mut rescanned = starts(&self.text[scan_start..scan_end]);
-        if suffix_exists {
-            debug_assert_eq!(rescanned.pop(), Some(scan_end - scan_start));
-        }
-        for start in &mut self.lines[suffix_index..] {
-            *start = *start - old.len() + new.len();
-        }
-        self.lines.splice(
-            scan_index..suffix_index,
-            rescanned.into_iter().map(|i| i + scan_start),
-        );
+        let rescanned = starts(&self.text[scan_start..scan_end])
+            .map(|i| i + scan_start)
+            .filter(|&i| !suffix_exists || i < scan_end);
+        self.lines
+            .replace(scan_index..suffix_index, rescanned, old.len(), new.len());
     }
     pub fn undo(&mut self) -> bool {
         let Some(edit) = self.past.pop() else {
@@ -750,7 +751,7 @@ impl Document {
         if range.start != self.line_start(self.line_index(range.start))
             || range.end != self.line_end(self.line_index(range.end))
             || !old.bytes().filter(newline).eq(text.bytes().filter(newline))
-            || starts(old).len() != starts(text).len()
+            || starts(old).count() != starts(text).count()
             || cursor < range.start
             || !text.is_char_boundary(cursor - range.start)
         {
@@ -816,25 +817,21 @@ impl Document {
     }
 
     fn step_left(&self, pos: usize) -> usize {
-        let line = self.line_index(pos);
-        if pos == self.line_start(line) && line != 0 {
-            return self.line_end(line - 1);
+        if pos == 0 {
+            return 0;
         }
-        let slice = &self.text[self.line_start(line)..self.line_start(line + 1)];
-        slice
-            .grapheme_indices(true)
-            .map(|(i, _)| i + self.line_start(line))
-            .take_while(|&i| i < pos)
-            .last()
+        unicode_segmentation::GraphemeCursor::new(pos, self.text.len(), true)
+            .prev_boundary(&self.text, 0)
+            .ok()
+            .flatten()
             .unwrap_or(pos)
     }
     fn step_right(&self, pos: usize) -> usize {
-        let line = self.line_index(pos);
-        self.text[self.line_start(line)..self.line_start(line + 1)]
-            .grapheme_indices(true)
-            .map(|(i, _)| i + self.line_start(line))
-            .find(|&i| i > pos)
-            .unwrap_or(self.line_start(line + 1))
+        unicode_segmentation::GraphemeCursor::new(pos, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(pos)
     }
     pub fn word_range(&self, byte: usize) -> Range<usize> {
         let line = self.line_index(byte);
@@ -847,10 +844,38 @@ impl Document {
             .find(|r| r.contains(&byte))
             .unwrap_or(byte..byte)
     }
-    fn word_offsets(&self) -> impl DoubleEndedIterator<Item = (usize, &str)> {
-        self.text
-            .split_word_bound_indices()
-            .filter(|(_, s)| s.chars().any(|c| c.is_alphanumeric() || c == '_'))
+    fn word_movement(&self, pos: usize, backwards: bool) -> usize {
+        let line = self.line_index(pos);
+        let word = |s: &str| s.chars().any(|c| c.is_alphanumeric() || c == '_');
+        // Unicode word boundaries do not cross a logical CR/LF newline.
+        // Restrict the first scan to the caret's line, and proceed outward only
+        // when no adjacent word exists.
+        if backwards {
+            for i in (0..=line).rev() {
+                let base = self.line_start(i);
+                if let Some((offset, _)) = self
+                    .line(i)
+                    .split_word_bound_indices()
+                    .rev()
+                    .find(|(offset, s)| base + offset < pos && word(s))
+                {
+                    return base + offset;
+                }
+            }
+            0
+        } else {
+            for i in line..self.line_count() {
+                let base = self.line_start(i);
+                if let Some((offset, _)) = self
+                    .line(i)
+                    .split_word_bound_indices()
+                    .find(|(offset, s)| base + offset > pos && word(s))
+                {
+                    return base + offset;
+                }
+            }
+            self.text.len()
+        }
     }
     fn position_at_col(&self, line: usize, col: usize) -> usize {
         self.line(line)
@@ -873,15 +898,8 @@ impl Document {
             Movement::Right if !extend && !r.is_empty() => r.end,
             Movement::Left => self.step_left(p),
             Movement::Right => self.step_right(p),
-            Movement::WordLeft => self
-                .word_offsets()
-                .take_while(|(s, _)| *s < p)
-                .last()
-                .map_or(0, |(s, _)| s),
-            Movement::WordRight => self
-                .word_offsets()
-                .find(|(s, _)| *s > p)
-                .map_or(self.text.len(), |(s, _)| s),
+            Movement::WordLeft => self.word_movement(p, true),
+            Movement::WordRight => self.word_movement(p, false),
             Movement::LineStart => self.line_start(line),
             Movement::LineEnd => self.line_end(line),
             Movement::DocumentStart => 0,
