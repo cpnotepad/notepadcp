@@ -303,11 +303,18 @@ mod tests {
     #[test]
     fn picked_image_paints_only_editor_and_survives_restart_or_disable() {
         let root = tempfile::tempdir().unwrap();
-        let profile = root.path().join("profile");
+        // macOS tempdir may start with the /var symlink. The native picker
+        // delivers a real local path; retain the original Windows path to
+        // exercise a legitimate short DOS profile/selected-image spelling.
+        #[cfg(unix)]
+        let local = root.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let local = root.path().to_path_buf();
+        let profile = local.join("profile");
         let mut app = Editor::open(profile.clone(), true, vec![]);
         app.doc_mut().insert("中文😀: unsaved text");
         let id = "cpnotepad-background-image";
-        let manifest = root.path().join("plugin.json");
+        let manifest = local.join("plugin.json");
         std::fs::write(
             &manifest,
             include_bytes!("../crates/plugins/tests/fixtures/background-image-sdk2.json"),
@@ -317,7 +324,7 @@ mod tests {
         app.finish_plugin_review().unwrap();
         app.modal = Modal::None;
         app.show_modal = false;
-        let image = root.path().join("wall.png");
+        let image = local.join("wall.png");
         let data = {
             let mut bytes = Vec::new();
             {

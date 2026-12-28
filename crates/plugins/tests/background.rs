@@ -46,3 +46,38 @@ fn sdk2_addon_is_external_reviewed_and_version_gated() {
         assert!(mgr.prepare_local_install_or_replace(&path).is_err());
     }
 }
+
+#[test]
+fn image_reader_enforces_link_and_size_bounds_and_accepts_local_host_path() {
+    use notepadcp_plugins::read_background_image;
+    let root = tempfile::tempdir().unwrap();
+    let actual = root.path().canonicalize().unwrap();
+    #[cfg(windows)]
+    let chosen = root.path().to_path_buf();
+    #[cfg(not(windows))]
+    let chosen = actual.clone();
+    let image = chosen.join("wall.png");
+    std::fs::write(&image, b"local image test").unwrap();
+    assert_eq!(read_background_image(&image).unwrap(), b"local image test");
+    assert_eq!(
+        read_background_image(&actual.join("wall.png")).unwrap(),
+        b"local image test"
+    );
+    let large = chosen.join("large.png");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(read_background_image(&large).is_err());
+    assert!(read_background_image(&chosen).is_err());
+    let alias = chosen.join("alias.png");
+    std::fs::hard_link(&image, &alias).unwrap();
+    assert!(read_background_image(&alias).is_err());
+    assert!(read_background_image(&image).is_err());
+    #[cfg(unix)]
+    {
+        let link = chosen.join("link.png");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        assert!(read_background_image(&link).is_err());
+    }
+}

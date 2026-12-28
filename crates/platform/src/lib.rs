@@ -768,6 +768,20 @@ mod legacy_import_tests {
 /// the opened mount; Windows compares the normalized handle path to the exact
 /// selected local path, preventing an ancestor reparse substitution.
 pub fn safe_opened_plugin_file(path: &Path, file: &std::fs::File) -> bool {
+    safe_opened_local_file(path, file, false)
+}
+
+/// The editor itself consumes selected background image bytes. No guest
+/// receives the path or contents. Unlike the guest-text import policy, a
+/// Windows chooser or profile can legitimately use a DOS 8.3 spelling.
+/// Preserve the same drive, path components, regular-file and reparse guards.
+pub fn safe_opened_background_file(path: &Path, file: &std::fs::File) -> bool {
+    safe_opened_local_file(path, file, true)
+}
+
+fn safe_opened_local_file(path: &Path, file: &std::fs::File, allow_dos_alias: bool) -> bool {
+    #[cfg(not(windows))]
+    let _ = allow_dos_alias;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return false;
     }
@@ -805,7 +819,7 @@ pub fn safe_opened_plugin_file(path: &Path, file: &std::fs::File) -> bool {
             path::{Component, Prefix},
         };
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+            GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, GetLongPathNameW,
             BY_HANDLE_FILE_INFORMATION, FILE_TYPE_DISK,
         };
         let handle = file.as_raw_handle();
@@ -848,7 +862,46 @@ pub fn safe_opened_plugin_file(path: &Path, file: &std::fs::File) -> bool {
             }
             Some(out)
         };
-        normalize(path).is_some_and(|expected| normalize(&actual).as_ref() == Some(&expected))
+        let (Some(expected), Some(opened)) = (normalize(path), normalize(&actual)) else {
+            return false;
+        };
+        if expected == opened {
+            return true;
+        }
+        // A temporary directory may be supplied as C:\Users\RUNNER~1 while
+        // GetFinalPathNameByHandleW reports its long spelling. Expand name
+        // aliases, not links: never canonicalize through a reparse point, and
+        // leave the guest text import path policy strictly unchanged.
+        if !allow_dos_alias
+            || !expected.iter().any(|part| part.contains(&u16::from(b'~')))
+            || !safe_plugin_file(path)
+            || !safe_plugin_file(&actual)
+        {
+            return false;
+        }
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        if wide[..wide.len() - 1].contains(&0) {
+            return false;
+        }
+        let mut long = vec![0u16; 32768];
+        // SAFETY: the input path and output buffer remain valid during the call.
+        let count = unsafe { GetLongPathNameW(wide.as_ptr(), long.as_mut_ptr(), long.len() as u32) }
+            as usize;
+        if count == 0 || count >= long.len() {
+            return false;
+        }
+        let expanded = std::path::PathBuf::from(OsString::from_wide(&long[..count]));
+        let Some(expanded_parts) = normalize(&expanded) else {
+            return false;
+        };
+        expanded_parts == opened
+            && expected.len() == expanded_parts.len()
+            && expected
+                .iter()
+                .zip(&expanded_parts)
+                .all(|(short, full)| short == full || short.contains(&u16::from(b'~')))
+            && safe_plugin_file(&expanded)
+            && safe_plugin_file(path)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

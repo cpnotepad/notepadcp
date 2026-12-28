@@ -30,7 +30,10 @@ mod settings;
 pub fn read_background_image(path: &Path) -> Result<Vec<u8>, PluginError> {
     const MAX: u64 = 16 * 1024 * 1024;
     let file = json_import::regular_file(path).map_err(error)?;
-    if !notepadcp_platform::safe_opened_plugin_file(path, &file) || file.metadata()?.len() > MAX {
+    if !notepadcp_platform::safe_opened_background_file(path, &file) {
+        return Err(error("Could not verify the selected local image path"));
+    }
+    if file.metadata()?.len() > MAX {
         return Err(error("Expected a local image of at most 16 MiB"));
     }
     let mut bytes = Vec::new();
