@@ -1158,6 +1158,7 @@ impl Editor {
         let first = (v.y / v.height).floor().max(0.) as usize;
         let last = (first + v.visible() + 2).min(v.count(d));
         f.rect(area, sk.paper);
+        self.paint_background(f, body);
         f.rect(gutter, sk.gutter);
         if v.gutter > 0. {
             f.rect(Rect::new(left - 1., area.y, 1., body.h), sk.line);

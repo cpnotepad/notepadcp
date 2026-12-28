@@ -1,0 +1,11 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "cpnotepad-background-image",
+  "name": "Background Image",
+  "version": "1.0.0",
+  "sdk": 2,
+  "permissions": [
+    "editor_background"
+  ],
+  "editor_background": true
+}

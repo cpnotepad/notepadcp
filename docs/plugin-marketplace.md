@@ -80,3 +80,14 @@ platform-specific certificate/proxy behavior require later end-to-end testing.
 ## Manual local replacements
 
 Importing a local JSON manifest with an existing non-built-in ID opens a review of both versions, SHA-256 digests, permission changes and the local source. A labeled upgrade, downgrade or same-version replacement requires another explicit click; identical installed bytes need no reinstall. Cancel, stale approval, identity conflict and write failure preserve the old managed file. An arbitrary local package cannot claim a registry verified badge or privileged first-party commands. Installation and retrieval feedback stays inside Plugins Admin.
+
+## SDK 2: editor background (NotepadCP 0.3.7)
+
+The manifest and registry both declare the required SDK. Missing manifest SDK means
+SDK 1. SDK 2 hosts continue to run SDK 1 packages. The optional **Background Image**
+package declares `"sdk": 2, "editor_background": true` and only the
+`editor_background` permission. SDK 1 hosts list it as incompatible and reject
+the local package; SDK 2 also rejects mismatched catalog metadata. The editor owns
+the native PNG/JPEG picker and a single private cached image. No plugin code
+receives a path, pixels, network access, or document data. Either split pane
+uses the image, behind text and selections; other UI surfaces are unchanged.

@@ -7,7 +7,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Read, time::Duration};
 
-pub const SDK: u16 = 1;
+pub const SDK: u16 = 2;
+pub const fn supports_sdk(required: u16) -> bool {
+    required >= 1 && required <= SDK
+}
 pub const REGISTRY: &str = "https://raw.githubusercontent.com/cpnotepad/plugin-registry/main";
 const INDEX_BYTES: usize = 1024 * 1024;
 const PLATFORMS: &[&str] = &[
@@ -178,7 +181,7 @@ impl Entry {
         if self.status == Status::Revoked {
             return Err(Incompatibility::Revoked);
         }
-        if self.sdk != SDK {
+        if !supports_sdk(self.sdk) {
             return Err(Incompatibility::Sdk);
         }
         if !self.platforms.iter().any(|p| p == "all" || p == target) {

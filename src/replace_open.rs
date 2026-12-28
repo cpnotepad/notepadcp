@@ -1,7 +1,9 @@
 //! Bounded, user-confirmed replacement of unique, already-open buffers.
 use crate::{
     app::{Editor, Modal},
-    search::{DOC_MAX, OPEN_BYTES, OPEN_DOCS, QUERY_MAX, REPLACE_MAX, SCOPED_EDITS, allowed},
+    search::{
+        OPEN_BYTES, OPEN_DOCS, QUERY_MAX, REPLACE_DOC_MAX, REPLACE_MAX, SCOPED_EDITS, allowed,
+    },
     search_dialect::Dialect,
 };
 use notepadcp_core::{Document, SearchOptions};
@@ -67,7 +69,7 @@ impl Editor {
             self.notify(self.tr("请先关闭「在选区中」", "Turn off In Selection first"));
             return;
         }
-        let Some((_, options, re)) = self.checked_query(false) else {
+        let Some((_, options, re)) = self.checked_query() else {
             return;
         };
         let request = self.replace_open_request();
@@ -97,7 +99,7 @@ impl Editor {
             || self
                 .tabs
                 .iter()
-                .any(|t| !t.read_only && t.doc.text().len() > DOC_MAX)
+                .any(|t| !t.read_only && t.doc.text().len() > REPLACE_DOC_MAX)
         {
             self.notify(too_large);
             return;

@@ -6,6 +6,7 @@ mod actions;
 mod app;
 mod appearance_io;
 mod auto_pairs;
+mod background;
 mod chrome;
 mod chrome_preferences;
 mod column;
@@ -66,6 +67,7 @@ static APP_ICON: LazyLock<Bitmap> =
 #[derive(Debug, Default)]
 struct Launch {
     no_session: bool,
+    new_instance: bool,
     line: Option<usize>,
     paths: Vec<std::path::PathBuf>,
     print: Option<LaunchInfo>,
@@ -84,6 +86,7 @@ fn parse_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> Launch {
     for arg in args {
         match arg.to_str().unwrap_or_default() {
             "--" if flags => flags = false,
+            "--new-instance" | "-multiInst" if flags => launch.new_instance = true,
             "--no-session" | "-nosession" if flags => launch.no_session = true,
             #[cfg(all(windows, feature = "winpe-fonts"))]
             "--font-licenses" if flags => {
@@ -121,6 +124,21 @@ fn main() -> Result<(), cpui::Error> {
         }
         None => {}
     }
+    let profile = persistence::config_dir();
+    #[cfg(windows)]
+    let _shell = if !launch.no_session && !launch.new_instance && profile.is_absolute() {
+        use notepadcp_platform::shell_instance::{Claim, claim};
+        match claim(&profile, &launch.paths, launch.line) {
+            Ok(Claim::Forwarded) => return Ok(()),
+            Ok(Claim::Primary(guard)) => Some(guard),
+            Err(e) => {
+                notepadcp_platform::shell_instance::show_error(&e.to_string());
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     let mut options = Options::new("NotepadCP")
         .app_id("org.notepadcp.editor")
         .size(1140, 760)
@@ -128,7 +146,7 @@ fn main() -> Result<(), cpui::Error> {
         .centered()
         .fonts(appearance_io::editor_fonts())
         .icon(APP_ICON.clone());
-    let mut editor = Editor::open(persistence::config_dir(), launch.no_session, launch.paths);
+    let mut editor = Editor::open(profile, launch.no_session, launch.paths);
     if let Some(n) = launch.line {
         editor.doc_mut().jump(n.saturating_sub(1), 0, false);
         editor.tab_mut().view.reveal = true;

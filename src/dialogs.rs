@@ -27,6 +27,7 @@ enum Action {
     Accept,
     Discard,
     Program,
+    ChooseBackground,
     Install,
     Update(crate::updates::Action),
     ProjectLink(ProjectLink),
@@ -115,6 +116,7 @@ fn modal_title(english: bool, mode: Modal) -> &'static str {
         Modal::ReviewPlugin => ("审核插件", "Review plugin"),
         Modal::Settings => ("首选项", "Preferences"),
         Modal::JsonTools => ("JSON 工具", "JSON Tools"),
+        Modal::Background => ("编辑区背景图", "Editor background image"),
         Modal::ConverterTools => ("转换工具", "Conversion Tools"),
         Modal::Plugins => ("插件管理", "Plugin Manager"),
         Modal::About => ("关于 NotepadCP", "About NotepadCP"),
@@ -281,6 +283,7 @@ impl Editor {
                     ui.scroll().w_fill().h(height).scrollbar_gutter().children(|ui| {
                     ui.text(&info.name).font_semibold().truncate().w_fill();
                     stat(ui,tr("插件 ID","Plugin ID"),&info.id);
+                    if info.permissions.contains("editor_background") {ui.text(tr("只在编辑区显示你手动选择的本地图片，插件不能读取图片、路径或文档。","Displays a manually chosen local image behind the editor. The plugin receives no pixels, path or document content.")).text_sm().w_fill();}
                     stat(ui,tr("插件版本","Plugin version"),&info.version);
                     if let Some(old)=review.previous_info(){
                         ui.text(format!("{}: {} → {}",tr("替换版本","Replace version"),old.version,info.version)).font_semibold().w_fill();
@@ -326,6 +329,7 @@ impl Editor {
                         "file_import"=>tr("主动选择 UTF-8 文本","Explicit native-picked UTF-8 text"),
                         "file_export"=>tr("主动另存 UTF-8 文本","Explicit UTF-8 text export"),
                         "clipboard_write"=>tr("预览确认后写入系统剪贴板","Preview-confirmed system clipboard write"),
+                        "editor_background"=>tr("编辑区背景图","Editor background image"),
                         "plugin_settings"=>tr("本插件的本地配置","This plugin's local settings"),
                         _=>tr("不支持的能力","Unsupported"),
                     }).collect::<Vec<_>>().join(" · ");
@@ -452,6 +456,7 @@ impl Editor {
                 Modal::OpenDocuments => self.document_manager_view(ui).map_or(Action::Wait, Action::Documents),
                 Modal::Settings => Action::Wait,
                 Modal::JsonTools => {self.render_json_tools(ui); Action::Wait},
+                Modal::Background => {if self.background_controls(ui) {Action::ChooseBackground} else {dismiss_button(ui,done)}},
                 Modal::ConverterTools => {self.render_converter_tools(ui); dismiss_button(ui, done)},
                 Modal::Plugins => self.plugins_dialog(ui, done),
                 Modal::About => {
@@ -809,6 +814,10 @@ impl Editor {
                 self.prompt(Modal::ConfirmPlugin);
             }
             Action::Update(action) => self.update_action(ui, action),
+            Action::ChooseBackground => {
+                ui.close_dialog(DIALOG);
+                self.start_background_pick();
+            }
             Action::ProjectLink(link) => self.open_project_link(link),
             Action::Program | Action::Install => {
                 close(self, ui);

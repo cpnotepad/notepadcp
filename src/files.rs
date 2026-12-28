@@ -35,6 +35,7 @@ pub enum Picker {
     SaveCopy,
     Export,
     PluginTextImport,
+    Background,
     JsonFiles,
     JsonFolder,
     JsonSchema,
@@ -65,7 +66,14 @@ impl Editor {
             ));
             return;
         }
-        let dialog_key = if picker == Picker::PluginTextImport {
+        let bg_key = format!("{DIALOG}-background-{}", self.background.generation);
+        if picker == Picker::Background && !self.background_pick_valid() {
+            self.cancel_flow();
+            return;
+        }
+        let dialog_key = if picker == Picker::Background {
+            bg_key.as_str()
+        } else if picker == Picker::PluginTextImport {
             import_key.as_str()
         } else if matches!(
             picker,
@@ -87,6 +95,9 @@ impl Editor {
                 Picker::SearchRoot => FileDialog::open_folder()
                     .title(self.tr("选择查找目录", "Choose search directory")),
                 Picker::Export => self.export_dialog(),
+                Picker::Background => FileDialog::open_file()
+                    .title(self.tr("选择编辑区背景图", "Choose editor background image"))
+                    .filter("PNG / JPEG", &["png", "jpg", "jpeg"]),
                 Picker::PluginTextImport => self.plugin_text_import_dialog(),
                 Picker::JsonFiles => FileDialog::open_files()
                     .title(self.tr("选择 JSON 文件", "Choose JSON files"))
@@ -149,7 +160,9 @@ impl Editor {
         match ui.file_dialog_outcome(dialog_key) {
             Some(FileDialogOutcome::Chosen(paths)) => {
                 let paths = paths.to_vec();
-                if picker == Picker::Plugin && paths.len() != 1 {
+                if picker == Picker::Background {
+                    self.finish_background_pick(paths);
+                } else if picker == Picker::Plugin && paths.len() != 1 {
                     self.cancel_flow();
                     self.market.operation_notice = Some((
                         false,
@@ -186,6 +199,13 @@ impl Editor {
             }
             Some(FileDialogOutcome::Cancelled) => self.cancel_flow(),
             Some(FileDialogOutcome::Unavailable) => {
+                if picker == Picker::Background {
+                    self.cancel_flow();
+                    self.background.error = self
+                        .tr("系统图片选择器不可用", "Native image picker unavailable")
+                        .to_owned();
+                    return;
+                }
                 if picker == Picker::Plugin {
                     self.cancel_flow();
                     self.market.operation_notice = Some((
@@ -236,11 +256,11 @@ impl Editor {
                 return false;
             }
         };
-        if let Some(idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.doc.path() == Some(canonical.as_path()))
-        {
+        if let Some(idx) = self.tabs.iter().position(|t| {
+            t.doc
+                .path()
+                .is_some_and(|open| notepadcp_core::same_file(open, &canonical).unwrap_or(false))
+        }) {
             self.activate(idx);
             self.prefs.touch(&canonical);
             self.changed_settings = true;
@@ -622,7 +642,7 @@ impl Editor {
                 self.finish_json_picker(picker, vec![path])
             }
             Picker::Export => self.finish_export_save(path),
-            Picker::PluginTextImport => self.cancel_flow(),
+            Picker::Background | Picker::PluginTextImport => self.cancel_flow(),
             Picker::SaveAs => self.save_destination(ui, path, false),
             Picker::SaveCopy => self.copy_destination(path, None),
             Picker::Rename => self.rename_destination(path),
@@ -1131,11 +1151,13 @@ impl Editor {
 
     pub fn cancel_flow(&mut self) {
         self.export_tools.cancel();
+        self.background.pending = None;
         self.plugin_text_import.cancel();
         self.updates.cancel_install();
         self.exit_draft_failed = false;
         let reopen = match self.picker {
             Some(Picker::Program) => Modal::Run,
+            Some(Picker::Background) => Modal::Background,
             Some(Picker::Plugin) => Modal::Plugins,
             Some(Picker::JsonFiles | Picker::JsonFolder | Picker::JsonSchema) => Modal::JsonTools,
             _ => Modal::None,

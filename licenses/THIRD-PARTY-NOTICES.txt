@@ -15,7 +15,7 @@ the app does not use a CPUI logo or imply endorsement. No font file is shipped.
 Font parsing/shaping and Unicode data may be present; see their component licenses.
 Published author contact details below originate in public upstream release files.
 
-Locked Cargo normal-dependency inventory (198 registry packages)
+Locked Cargo normal-dependency inventory (200 registry packages)
 The SHA-256 keys below reference complete, exactly deduplicated text bodies.
 - accesskit 0.25.2 | MIT OR Apache-2.0
   Published authors: The AccessKit contributors
@@ -963,6 +963,17 @@ The SHA-256 keys below reference complete, exactly deduplicated text bodies.
   Published authors: David Tolnay <dtolnay@gmail.com>
   Published source: https://github.com/dtolnay/zmij
   LICENSE-MIT: 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
+- zune-core 0.5.6 | MIT OR Apache-2.0 OR Zlib
+  Published source: https://github.com/etemesi254/zune-image
+  LICENSE-APACHE: 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b
+  LICENSE-MIT: 4ae441972cdd6fe41abb11d67cf6ae8731271a82cd0c864cc450b55248e4966c
+  LICENSE-ZLIB: b8cba0284c86612bc1113ef3dc114b47d70fdcfb923498c07569d09ffcda5a30
+- zune-jpeg 0.5.19 | MIT OR Apache-2.0 OR Zlib
+  Published authors: caleb <etemesicaleb@gmail.com>
+  Published source: https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
+  LICENSE-APACHE: 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b
+  LICENSE-MIT: 4ae441972cdd6fe41abb11d67cf6ae8731271a82cd0c864cc450b55248e4966c
+  LICENSE-ZLIB: b8cba0284c86612bc1113ef3dc114b47d70fdcfb923498c07569d09ffcda5a30
 
 Toolchain and installer components
 Rust standard library documented by the exact installed Rust toolchain:
@@ -3873,6 +3884,30 @@ limitations under the Licenses.
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 END TEXT 48fb3f740d1502eabf5dcfae443b6f6a54221e5e4d0f606eb4513e4b6a545e98
+
+BEGIN TEXT 4ae441972cdd6fe41abb11d67cf6ae8731271a82cd0c864cc450b55248e4966c
+MIT License
+
+Copyright (c) zune-image developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+END TEXT 4ae441972cdd6fe41abb11d67cf6ae8731271a82cd0c864cc450b55248e4966c
 
 BEGIN TEXT 4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe
 Apache License
@@ -9933,6 +9968,28 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 END TEXT b733dbc79d3d600997bfe6891153f39fcdb27d753b608dfbbcdfd6be8f9efb64
+
+BEGIN TEXT b8cba0284c86612bc1113ef3dc114b47d70fdcfb923498c07569d09ffcda5a30
+zlib License
+
+(C) zune-image developers
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+END TEXT b8cba0284c86612bc1113ef3dc114b47d70fdcfb923498c07569d09ffcda5a30
 
 BEGIN TEXT bdcf37a4554aff6459fa3b548273030a8d278f4d657f5258c11858b976034cc9
 Copyright 2022 Martin Algesten

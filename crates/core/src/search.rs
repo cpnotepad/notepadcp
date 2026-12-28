@@ -66,7 +66,11 @@ impl Document {
         opt: SearchOptions,
         backwards: bool,
     ) -> Result<Option<Range<usize>>, CoreError> {
-        let matches = self.find_all(pattern, opt)?;
+        if pattern.is_empty() {
+            return Ok(None);
+        }
+        let re = matcher(pattern, opt)?;
+        let text = self.text();
         let sel = self.selection();
         let last = self.last_empty_find.borrow();
         let excluded = last
@@ -76,22 +80,32 @@ impl Document {
             })
             .map(|(_, _, _, i)| *i);
         drop(last);
-        let valid = |r: &&Range<usize>| !r.is_empty() || Some(r.start) != excluded;
-        let found = if backwards {
-            matches
-                .iter()
-                .rev()
-                .filter(valid)
-                .find(|r| r.end <= sel.start)
-                .or_else(|| opt.wrap.then(|| matches.iter().rev().find(valid)).flatten())
-        } else {
-            matches
-                .iter()
-                .filter(valid)
-                .find(|r| r.start >= sel.end)
-                .or_else(|| opt.wrap.then(|| matches.iter().find(valid)).flatten())
+        // Keep constant match storage. Iterating the original haystack preserves
+        // global non-overlap, anchors and zero-width behavior even at the caret.
+        let mut wrap_candidate = None;
+        let mut found = None;
+        for m in re.find_iter(text) {
+            let r = m.range();
+            if (r.is_empty() && Some(r.start) == excluded) || !accepted(text, opt, &r) {
+                continue;
+            }
+            if backwards {
+                if r.end <= sel.start {
+                    found = Some(r.clone());
+                } else if found.is_some() || !opt.wrap {
+                    break;
+                }
+                if opt.wrap {
+                    wrap_candidate = Some(r);
+                }
+            } else if r.start >= sel.end {
+                found = Some(r);
+                break;
+            } else if opt.wrap && wrap_candidate.is_none() {
+                wrap_candidate = Some(r);
+            }
         }
-        .cloned();
+        let found = found.or(wrap_candidate);
         *self.last_empty_find.borrow_mut() = found
             .as_ref()
             .filter(|r| r.is_empty())

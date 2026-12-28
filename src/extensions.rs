@@ -167,6 +167,9 @@ impl Editor {
     pub fn remove_plugin(&mut self, id: &str) -> Result<(), notepadcp_plugins::PluginError> {
         let commands = self.plugins.command_ids_for(id);
         self.plugins.uninstall(id)?;
+        if self.prefs.background.provider == id {
+            self.clear_background();
+        }
         self.prefs.plugin_settings.remove_plugin(id);
         self.prefs.disabled.retain(|p| p != id);
         self.prefs.plugin_approvals.remove(id);
@@ -179,6 +182,23 @@ impl Editor {
     }
     pub fn plugins_menu(&mut self, ui: &mut Ui<'_>) {
         self.plugin_event_permissions_menu(ui);
+        let backgrounds: Vec<_> = self
+            .plugins
+            .background_providers()
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect();
+        for (id, name) in backgrounds {
+            ui.submenu(name).children(|ui| {
+                if ui
+                    .menu_item(self.tr("设置编辑区背景图…", "Configure editor background…"))
+                    .clicked()
+                {
+                    self.background.configuring = id;
+                    self.background.error.clear();
+                    self.prompt(crate::app::Modal::Background);
+                }
+            });
+        }
         let mut groups: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
         for command in self.plugins.commands() {
             let group = groups

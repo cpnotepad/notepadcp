@@ -11,7 +11,8 @@ use regex::{Regex, RegexBuilder};
 use std::{collections::BTreeSet, ops::Range, path::PathBuf, sync::OnceLock};
 
 pub(crate) const QUERY_MAX: usize = 4096;
-pub(crate) const DOC_MAX: usize = 8 * 1024 * 1024;
+/// Batch mutation guard, not a limit on read-only document search.
+pub(crate) const REPLACE_DOC_MAX: usize = 8 * 1024 * 1024;
 const LOCAL_MAX: usize = 5_000;
 const PAGE: usize = 100;
 pub(crate) const REPLACE_MAX: usize = 32 * 1024 * 1024;
@@ -64,7 +65,7 @@ fn buffer_hits(
                 buffer,
                 range: m.range(),
                 line,
-                preview: tab.doc.line(line).trim_start().chars().take(240).collect(),
+                preview: tab.doc.line(line).chars().take(240).collect(),
             }
         })
         .collect();
@@ -240,7 +241,7 @@ impl Editor {
             self.start_search(SearchMode::Find);
             return;
         }
-        let Some((query, options, _)) = self.checked_query(true) else {
+        let Some((query, options, _)) = self.checked_query() else {
             return;
         };
         match self.doc().find(&query, options, backwards) {
@@ -275,20 +276,13 @@ impl Editor {
             ));
         }
     }
-    pub(crate) fn checked_query(&mut self, local: bool) -> Option<(String, SearchOptions, Regex)> {
+    pub(crate) fn checked_query(&mut self) -> Option<(String, SearchOptions, Regex)> {
         if self.search.value.is_empty() {
             self.notify(self.tr("请输入查找内容", "Enter something to find"));
             return None;
         }
         if self.search.value.len() > QUERY_MAX {
             self.notify(self.tr("查找内容过长", "Search query is too long"));
-            return None;
-        }
-        if local && self.doc().text().len() > DOC_MAX {
-            self.notify(self.tr(
-                "文档搜索上限为 8 MiB",
-                "Document search is limited to 8 MiB",
-            ));
             return None;
         }
         let raw = self.search.value.clone();
@@ -758,7 +752,7 @@ impl Editor {
     }
 
     pub(crate) fn count_matches(&mut self) {
-        let Some((_, opt, re)) = self.checked_query(true) else {
+        let Some((_, opt, re)) = self.checked_query() else {
             return;
         };
         let Some(scope) = self.scoped_range() else {
@@ -783,7 +777,7 @@ impl Editor {
         self.notify(label);
     }
     pub(crate) fn open_results(&mut self) {
-        let Some((_, opt, re)) = self.checked_query(false) else {
+        let Some((_, opt, re)) = self.checked_query() else {
             return;
         };
         let mut hits = Vec::new();
@@ -793,7 +787,7 @@ impl Editor {
         let mut capped = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let len = tab.doc.text().len();
-            if i >= OPEN_DOCS || len > DOC_MAX || bytes.saturating_add(len) > OPEN_BYTES {
+            if i >= OPEN_DOCS || bytes.saturating_add(len) > OPEN_BYTES {
                 skipped += 1;
                 capped = true;
                 continue;
@@ -832,7 +826,7 @@ impl Editor {
         self.search.results = true;
     }
     fn local_results(&mut self, mark: bool) {
-        let Some((_, options, r)) = self.checked_query(true) else {
+        let Some((_, options, r)) = self.checked_query() else {
             return;
         };
         let (ranges, hits, truncated) = if mark {
@@ -882,9 +876,16 @@ impl Editor {
             self.notify(self.tr("此文档为只读", "Document is read-only"));
             return;
         }
-        let Some((query, options, re)) = self.checked_query(true) else {
+        let Some((query, options, re)) = self.checked_query() else {
             return;
         };
+        if all && self.doc().text().len() > REPLACE_DOC_MAX {
+            self.notify(self.tr(
+                "批量替换单文档上限为 8 MiB，文档未修改",
+                "Bulk replacement is limited to 8 MiB per document; no changes made",
+            ));
+            return;
+        }
         let replacement = self.search.replacement.clone();
         if replacement.len() > QUERY_MAX {
             self.notify(self.tr("替换内容过长", "Replacement is too long"));
@@ -1078,7 +1079,7 @@ impl Editor {
     }
 
     pub(crate) fn run_folder_search(&mut self) {
-        let Some((query, options, _)) = self.checked_query(false) else {
+        let Some((query, options, _)) = self.checked_query() else {
             return;
         };
         if self.search.files.trim().is_empty() {

@@ -1,6 +1,9 @@
 //! Helpers for NotepadCP's import-free Wasm selection command ABI.
 #![no_std]
 
+/// Current declarative manifest capability level; legacy SDK 1 packages remain compatible.
+pub const MANIFEST_SDK_VERSION: u16 = 2;
+
 /// Defines a single private guest buffer and exports named selection commands.
 ///
 /// Each command takes a mutable UTF-8 buffer and input byte length and returns

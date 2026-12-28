@@ -30,7 +30,7 @@ fn index_compatibility_and_bad_metadata() {
         Err(Incompatibility::Revoked)
     );
     let mut future = p.clone();
-    future.sdk = 2;
+    future.sdk = 3;
     assert_eq!(
         future.compatibility("0.3.5", "windows-x86_64"),
         Err(Incompatibility::Sdk)

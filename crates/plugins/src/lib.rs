@@ -25,6 +25,22 @@ pub use theme::{Palette, Theme};
 mod panels;
 mod portable;
 mod settings;
+/// Read only a bounded regular local file. The host calls this only for a
+/// native-picked image or its own fixed cache path; no guest receives data.
+pub fn read_background_image(path: &Path) -> Result<Vec<u8>, PluginError> {
+    const MAX: u64 = 16 * 1024 * 1024;
+    let file = json_import::regular_file(path).map_err(error)?;
+    if !notepadcp_platform::safe_opened_plugin_file(path, &file) || file.metadata()?.len() > MAX {
+        return Err(error("Expected a local image of at most 16 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err(error("Image exceeds 16 MiB"));
+    }
+    Ok(bytes)
+}
+
 use commands::TextCommand;
 pub use commands::{
     CommandInfo, CommandInput, CommandOutput, ContextMenu, PluginToolbarButton, MAX_COMMAND_INPUT,
@@ -196,6 +212,10 @@ enum ManifestFormat {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    #[serde(default = "legacy_sdk")]
+    sdk: u16,
+    #[serde(default)]
+    editor_background: bool,
     #[serde(rename = "format")]
     _format: ManifestFormat,
     id: String,
@@ -218,6 +238,10 @@ struct Manifest {
     wasm_hex: Option<String>,
     #[serde(skip)]
     portable: Option<portable::Portable>,
+}
+
+fn legacy_sdk() -> u16 {
+    1
 }
 
 fn string_when_present<'de, D>(value: D) -> Result<Option<String>, D::Error>
@@ -304,7 +328,16 @@ impl Manifest {
         if !id(&m.id) || !label(&m.name) || !label(&m.version) {
             return Err(error("expected valid plugin id, name and version"));
         }
+        if !market::supports_sdk(m.sdk) {
+            return Err(error("unsupported plugin SDK version"));
+        }
+        if m.editor_background && (m.sdk < 2 || m.permissions.as_slice() != ["editor_background"]) {
+            return Err(error(
+                "background images require SDK 2 and the standalone editor_background permission",
+            ));
+        }
         let required: BTreeSet<String> = [
+            m.editor_background.then_some("editor_background"),
             (!m.themes.is_empty()).then_some("themes"),
             (!m.languages.is_empty()).then_some("syntax"),
             (!m.commands.is_empty()).then_some("commands"),
@@ -516,7 +549,8 @@ impl Manifest {
     }
 
     fn requires_approval(&self) -> bool {
-        self.executes_wasm()
+        self.editor_background
+            || self.executes_wasm()
             || !self.panels.is_empty()
             || !self.settings.is_empty()
             || self.permissions.iter().any(|p| {
@@ -621,7 +655,8 @@ struct ReplacementSnapshot {
 }
 impl PluginInfo {
     pub fn requires_approval(&self) -> bool {
-        self.executes_wasm
+        self.permissions.contains("editor_background")
+            || self.executes_wasm
             || self.permissions.contains("document_context")
             || self.permissions.contains("panels")
             || self.permissions.contains("file_export")
@@ -765,6 +800,17 @@ impl PluginManager {
         self.approval_epoch = next_approval_epoch();
         self.revoke_events(id);
         true
+    }
+    /// No guest code, paths, image bytes or document context cross this capability.
+    pub fn background_providers(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.plugins
+            .values()
+            .filter(|e| e.enabled && e.approved && e.manifest.editor_background)
+            .map(|e| (e.manifest.id.as_str(), e.manifest.name.as_str()))
+    }
+    pub fn background_fingerprint(&self, id: &str) -> Option<&str> {
+        let e = self.plugins.get(id)?;
+        (e.enabled && e.approved && e.manifest.editor_background).then_some(&e.fingerprint)
     }
     pub fn themes(&self) -> impl Iterator<Item = &Theme> {
         self.plugins
@@ -1279,7 +1325,8 @@ impl PluginManager {
             .compatibility(app, platform)
             .map_err(|_| error("incompatible or revoked marketplace version"))?;
         let manifest = Manifest::parse(&bytes)?;
-        if manifest.id != entry.id
+        if manifest.sdk != entry.sdk
+            || manifest.id != entry.id
             || manifest.name != entry.name
             || manifest.version != entry.version
         {

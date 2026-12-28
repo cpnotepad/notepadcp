@@ -1154,6 +1154,23 @@ fn mixed_session_pins_stably_restore_active_and_secondary() {
 }
 
 #[test]
+fn large_document_search_no_byte_ceiling() {
+    let mut s = Desktop::new(840., 520.);
+    let text = format!("first你{}\r\n末尾😀\nneedle", "x".repeat(9 * 1024 * 1024));
+    s.app.tabs[0].doc = notepadcp_core::Document::from_text(text);
+    s.app.search.options.regex = true;
+    s.app.search.value = "(?m)^末尾😀$".into();
+    s.app.find_next(false);
+    assert_eq!(s.app.doc().selected_text(), "末尾😀");
+    s.app.find_next(true);
+    assert_eq!(s.app.doc().selected_text(), "末尾😀");
+    s.app.count_matches();
+    assert!(s.app.message.starts_with('1'));
+    s.app.open_results();
+    assert_eq!(s.app.search.hits.len(), 1);
+    assert!(s.app.open_search_hit(0));
+}
+#[test]
 fn all_open_search_handles_unsaved_tabs_and_stale_matches_without_switching() {
     let mut s = Desktop::new(840., 520.);
     s.app.doc_mut().insert("青 needle");
@@ -5539,7 +5556,7 @@ fn marketplace_tabs_verified_badges_install_update_export_and_narrow_layout() {
         entries.push(json!({"id":name,"name":manifest["name"],"owner":"cpnotepad","official":true,"description":"Portable text transformation","license":"MIT","version":version,"sdk":1,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":format!("https://github.com/cpnotepad/{name}/releases/download/v{version}/{name}.json"),"size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"status":"active"}));
         s.app.market.fixtures.insert(name.into(), bytes);
     }
-    entries.push(json!({"id":"thirdparty-future","name":"Future plugin","owner":"thirdparty","official":false,"description":"Requires newer SDK","license":"MIT","version":"1.0.0","sdk":2,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":"https://github.com/thirdparty/plugin/releases/download/v1.0.0/thirdparty-future.json","size":1,"sha256":"0".repeat(64),"status":"active"}));
+    entries.push(json!({"id":"thirdparty-future","name":"Future plugin","owner":"thirdparty","official":false,"description":"Requires newer SDK","license":"MIT","version":"1.0.0","sdk":3,"min_app":"0.3.5","max_app_exclusive":null,"platforms":["all"],"source":"https://github.com/thirdparty/plugin/releases/download/v1.0.0/thirdparty-future.json","size":1,"sha256":"0".repeat(64),"status":"active"}));
     let catalog =
         Catalog::parse(&serde_json::to_vec(&json!({"schema":1,"plugins":entries})).unwrap())
             .unwrap();
@@ -6561,3 +6578,24 @@ fn real_picker_reviews_local_plugin_replacement_and_preserves_old_until_confirma
 
 #[path = "first_party_command_dispatch_tests.rs"]
 pub(crate) mod first_party_command_dispatch_tests;
+
+#[test]
+fn shell_reopen_preserves_dirty_document_and_hardlink_alias() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("例 子.txt");
+    std::fs::write(&file, "disk").unwrap();
+    let alias = root.path().join("alias.txt");
+    std::fs::hard_link(&file, &alias).unwrap();
+    let mut app = Editor::open(root.path().join("profile"), true, vec![file.clone()]);
+    app.doc_mut().insert("edited ");
+    let id = app.tab().id;
+    let before = app.doc().text().to_owned();
+    app.new_tab();
+    assert!(app.open_path(&alias));
+    assert_eq!(app.tab().id, id);
+    assert_eq!(app.doc().text(), before);
+    let tabs = app.tabs.len();
+    assert!(app.open_path(&file));
+    assert_eq!(app.tabs.len(), tabs);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "disk");
+}

@@ -52,6 +52,7 @@ pub enum Modal {
     Plugins,
     JsonTools,
     ConverterTools,
+    Background,
     About,
     ConfirmUpdate,
     Run,
@@ -215,6 +216,7 @@ pub struct Editor {
     pub sync_horizontal_scroll: bool,
     pub icons: Icons,
     pub plugins: PluginManager,
+    pub(crate) background: crate::background::State,
     pub market: crate::marketplace::Market,
     pub(crate) user_languages: crate::user_languages::UserLanguages,
     pub prefs: Preferences,
@@ -247,6 +249,8 @@ pub struct Editor {
     pub picker: Option<Picker>,
     pub pending_picker: bool,
     system_open_files: Vec<PathBuf>,
+    #[cfg(windows)]
+    shell_requests: Vec<notepadcp_platform::shell_instance::Request>,
     pub flow: Flow,
     pub file_watch: crate::file_watch::Watch,
     pub destination: PathBuf,
@@ -346,6 +350,7 @@ impl Editor {
             sync_horizontal_scroll: false,
             icons: Icons::new(),
             plugins,
+            background: Default::default(),
             market: Default::default(),
             user_languages,
             prefs,
@@ -392,6 +397,8 @@ impl Editor {
             picker: None,
             pending_picker: false,
             system_open_files: Vec::new(),
+            #[cfg(windows)]
+            shell_requests: Vec::new(),
             flow: Flow::default(),
             file_watch: crate::file_watch::Watch::new(now),
             destination: PathBuf::new(),
@@ -478,6 +485,7 @@ impl Editor {
                 failures[0]
             ));
         }
+        app.sync_background();
         app
     }
     pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
@@ -609,6 +617,7 @@ impl Editor {
         self.tabs[index].apply_indentation(&self.prefs, &self.plugins);
     }
     pub fn apply_settings(&mut self) {
+        self.sync_background();
         self.sync_plugin_panel();
         self.sync_converter_panel();
         self.sync_json_tree_dock();
@@ -725,6 +734,26 @@ impl Editor {
     }
 }
 impl App for Editor {
+    #[cfg(windows)]
+    fn update(&mut self, app: &mut cpui::AppControl<'_>) {
+        use notepadcp_platform::shell_instance;
+        if self.closing || app.windows().is_empty() {
+            shell_instance::stop_accepting();
+            if app.windows().is_empty() {
+                app.quit();
+            }
+            return;
+        }
+        let waker = app.waker();
+        shell_instance::set_waker(move || waker.wake());
+        if self.shell_requests.len() < 64 {
+            let new = shell_instance::drain(64 - self.shell_requests.len());
+            if !new.is_empty() {
+                self.shell_requests.extend(new);
+                app.focus_window(cpui::Window::MAIN);
+            }
+        }
+    }
     fn open_files(&mut self, files: Vec<PathBuf>) {
         self.system_open_files.extend(files);
     }
@@ -796,6 +825,29 @@ impl App for Editor {
             // switching the active document beneath that dialog or silently dropping the files.
             if !self.system_open_files.is_empty() || !ui.dropped_files().is_empty() {
                 self.reset_document_switcher();
+            }
+            #[cfg(windows)]
+            {
+                let requests = std::mem::take(&mut self.shell_requests);
+                if !requests.is_empty() {
+                    self.reset_document_switcher();
+                    ui.waker().wake();
+                }
+                for msg in requests {
+                    let mut opened = false;
+                    for path in msg.paths {
+                        if path.is_dir() {
+                            self.open_folder(&path);
+                            opened = false;
+                        } else {
+                            opened = self.open_path(&path);
+                        }
+                    }
+                    if opened && let Some(line) = msg.line {
+                        self.doc_mut().jump(line.saturating_sub(1), 0, false);
+                        self.tab_mut().reveal();
+                    }
+                }
             }
             for path in std::mem::take(&mut self.system_open_files) {
                 self.open_path(&path);
